@@ -37,6 +37,8 @@ jobs:
           node-version-file: apps/gateway/release/node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Write the tag's version into the gateway source
+        run: node apps/gateway/release/stamp-version.mjs "${{ github.ref_name }}"
       - name: Build the single executable (prints its size and runs it once)
         run: pnpm --filter @fivo/gateway build:sea
       - name: Collect the Windows files; fetch WinSW and check its upstream SHA-256
@@ -75,9 +77,12 @@ jobs:
           node-version-file: apps/gateway/release/node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Write the tag's version into the gateway source
+        run: node apps/gateway/release/stamp-version.mjs "$TAG"
       - name: Build the Linux bundle
         run: |
           pnpm --filter @fivo/gateway build
+          node apps/gateway/dist/fivo-gateway.cjs version | grep -q "^${TAG#gateway-v} "
           mkdir -p release
           cp apps/gateway/dist/fivo-gateway.cjs release/fivo-gateway-linux-x64.cjs
       - uses: actions/download-artifact@v8

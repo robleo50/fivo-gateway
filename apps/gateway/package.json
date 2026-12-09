@@ -1,6 +1,6 @@
 {
   "name": "@fivo/gateway",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "description": "Engine gateway: the one service on a site's network that talks to its engines.",

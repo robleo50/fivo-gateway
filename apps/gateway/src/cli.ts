@@ -20,7 +20,7 @@ import { runSealPrompt } from './seal-prompt';
 import type { TerminalInput } from './seal-prompt';
 import { FILES, StateDir, defaultStateDir } from './state';
 
-export const VERSION = '0.1.0';
+export const VERSION = '0.1.1';
 
 const USAGE = `fivo-gateway ${VERSION}
 
