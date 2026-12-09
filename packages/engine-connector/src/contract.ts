@@ -67,7 +67,9 @@ export const dashboardStatusSchema = z
   .object({
     ...statusFields,
     deployedRevisionDelta: z.number().int(),
-    deployedDate: mirthDateSchema,
+    // Absent on an undeployed channel (state UNDEPLOYED), which the poller asks for with
+    // includeUndeployed=true. Seen on the test Mirth 4.5.2 on 9 Dec 2026.
+    deployedDate: mirthDateSchema.optional(),
     childStatuses: z.object({ dashboardStatus: mirthList(connectorStatusSchema) }).nullable(),
   })
   .transform(({ childStatuses, ...status }) => ({

@@ -205,6 +205,24 @@ describe('live fixtures from the test Mirth 4.5.2', () => {
     expect(Object.keys(single).sort()).toEqual(Object.keys(channel ?? {}).sort());
   });
 
+  it('quirk: an undeployed channel in the statuses list has no deployedDate', () => {
+    // The poller asks with includeUndeployed=true. Mirth then lists an undeployed channel
+    // with state UNDEPLOYED and no deployedDate; one such channel must not fail the poll.
+    const deployed = (
+      load(LIVE, 'phase-a/a07-channel-statuses.json').shape as {
+        list: { dashboardStatus: Record<string, unknown> };
+      }
+    ).list.dashboardStatus;
+    const undeployed: Record<string, unknown> = { ...deployed, state: 'UNDEPLOYED' };
+    delete undeployed.deployedDate;
+    const channels = channelStatusesResponseSchema.parse({
+      list: { dashboardStatus: [deployed, undeployed] },
+    });
+    expect(channels.map((channel) => channel.state)).toEqual(['string', 'UNDEPLOYED']);
+    expect(channels[1]?.deployedDate).toBeUndefined();
+    expect(channels[0]?.deployedDate).toEqual({ time: 0, timezone: 'string' });
+  });
+
   it('the states after each control step are the ones the run reported', () => {
     const text = summary('phase-b');
     const states = ['deploy', 'pause', 'resume', 'stop', 'start', 'redeploy'].map(
