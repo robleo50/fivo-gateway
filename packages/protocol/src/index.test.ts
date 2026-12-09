@@ -1,0 +1,137 @@
+import { describe, expect, it } from 'vitest';
+import {
+  AddMemberRequestSchema,
+  ChannelChangesQuerySchema,
+  ChannelChangesResponseSchema,
+  CommandSchema,
+  LIVE_EVENT_NAMES,
+  LiveChannelsEventSchema,
+  LiveCommandEventSchema,
+  LiveEnginesEventSchema,
+  LiveHelloEventSchema,
+  HealthResponseSchema,
+  MembersResponseSchema,
+  SESSION_COOKIE_NAME,
+  SignInRequestSchema,
+  buildSha,
+} from './index';
+
+describe('@fivo/protocol', () => {
+  it('accepts a health response and rejects other shapes', () => {
+    expect(HealthResponseSchema.parse({ status: 'ok', build: 'abc123' })).toEqual({
+      status: 'ok',
+      build: 'abc123',
+    });
+    expect(HealthResponseSchema.safeParse({ status: 'up' }).success).toBe(false);
+  });
+
+  it('reads BUILD_SHA and falls back to unknown', () => {
+    expect(buildSha({ BUILD_SHA: 'abc123' })).toBe('abc123');
+    expect(buildSha({})).toBe('unknown');
+    expect(buildSha({ BUILD_SHA: '  ' })).toBe('unknown');
+  });
+});
+
+describe('@fivo/protocol M3 schemas', () => {
+  const id = '00000000-0000-7000-8000-000000000011';
+
+  it('sign-in takes exactly an e-mail and a password', () => {
+    expect(
+      SignInRequestSchema.safeParse({ email: 'a@example.invalid', password: 'x' }).success,
+    ).toBe(true);
+    for (const bad of [
+      { email: 'a@example.invalid' },
+      { email: 'a@example.invalid', password: '' },
+      { email: 'a@example.invalid', password: 'x', remember: true },
+      { email: 'a@example.invalid', password: 'x'.repeat(1025) },
+    ]) {
+      expect(SignInRequestSchema.safeParse(bad).success).toBe(false);
+    }
+  });
+
+  it('add-member lower-cases and trims the e-mail and refuses unknown roles and fields', () => {
+    expect(
+      AddMemberRequestSchema.parse({ email: '  New@Example.invalid ', role: 'analyst' }),
+    ).toEqual({ email: 'new@example.invalid', role: 'analyst' });
+    for (const bad of [
+      { email: 'not-an-email', role: 'analyst' },
+      { email: 'a@example.invalid', role: 'owner' },
+      { email: 'a@example.invalid', role: 'admin', level: 'operator' },
+      { email: 'a@example.invalid', role: 'admin', facilityId: 'x' },
+    ]) {
+      expect(AddMemberRequestSchema.safeParse(bad).success).toBe(false);
+    }
+  });
+
+  it('a member answer has no room for a password field', () => {
+    const member = {
+      membershipId: id,
+      userId: id,
+      email: 'a@example.invalid',
+      displayName: 'Made-up',
+      disabled: false,
+      level: 'organization',
+      facilityId: null,
+      role: 'admin',
+    };
+    expect(MembersResponseSchema.safeParse({ members: [member] }).success).toBe(true);
+    expect(
+      MembersResponseSchema.safeParse({ members: [{ ...member, password_hash: 'x' }] }).success,
+    ).toBe(false);
+  });
+
+  it('names the session cookie with the __Host- prefix', () => {
+    expect(SESSION_COOKIE_NAME).toBe('__Host-fivo_session');
+  });
+});
+
+describe('@fivo/protocol M5b live schemas', () => {
+  const id = '00000000-0000-7000-8000-000000000011';
+  const time = '2026-12-07T12:00:00.000Z';
+  const channel = {
+    id,
+    channelId: 'made-up-channel',
+    name: 'Made-up channel',
+    state: 'STARTED',
+    received: 1,
+    filtered: 0,
+    sent: 1,
+    errored: 0,
+    queued: 0,
+    updatedAt: time,
+  };
+
+  it('names the five events', () => {
+    expect(LIVE_EVENT_NAMES).toEqual(['hello', 'channels', 'command', 'engines', 'gateways']);
+  });
+
+  it('accepts each event and refuses extra fields', () => {
+    expect(LiveHelloEventSchema.safeParse({ serverTime: time }).success).toBe(true);
+    expect(LiveHelloEventSchema.safeParse({ serverTime: time, org: id }).success).toBe(false);
+    expect(LiveChannelsEventSchema.safeParse({ engineId: id, channels: [channel] }).success).toBe(
+      true,
+    );
+    expect(
+      LiveChannelsEventSchema.safeParse({ engineId: id, channels: [{ ...channel, engineId: id }] })
+        .success,
+    ).toBe(false);
+    expect(LiveEnginesEventSchema.safeParse({ engineIds: [id] }).success).toBe(true);
+    expect(LiveEnginesEventSchema.safeParse({ engineIds: ['made-up name'] }).success).toBe(false);
+    expect(LiveCommandEventSchema).toBe(CommandSchema);
+  });
+
+  it('a polled channel carries its engine; since is an ISO time', () => {
+    expect(
+      ChannelChangesResponseSchema.safeParse({
+        serverTime: time,
+        channels: [{ ...channel, engineId: id }],
+      }).success,
+    ).toBe(true);
+    expect(
+      ChannelChangesResponseSchema.safeParse({ serverTime: time, channels: [channel] }).success,
+    ).toBe(false);
+    expect(ChannelChangesQuerySchema.safeParse({}).success).toBe(true);
+    expect(ChannelChangesQuerySchema.safeParse({ since: time }).success).toBe(true);
+    expect(ChannelChangesQuerySchema.safeParse({ since: 'yesterday' }).success).toBe(false);
+  });
+});

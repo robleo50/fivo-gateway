@@ -1,0 +1,21 @@
+{
+  "call": "a07-channel-statuses",
+  "allowListEntry": "channel-statuses",
+  "method": "GET",
+  "path": "/api/channels/statuses",
+  "query": {
+    "includeUndeployed": "true"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "timing": {
+    "connectMs": 2.9,
+    "responseMs": 5.1
+  },
+  "bodyKind": "json",
+  "shape": {
+    "list": null
+  }
+}

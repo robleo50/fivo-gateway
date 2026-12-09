@@ -1,0 +1,17 @@
+{
+  "call": "b02-server-id",
+  "allowListEntry": "server-id",
+  "method": "GET",
+  "path": "/api/server/id",
+  "query": {},
+  "status": 200,
+  "headers": {
+    "content-type": "text/plain"
+  },
+  "timing": {
+    "connectMs": 4.7,
+    "responseMs": 1.6
+  },
+  "bodyKind": "text",
+  "shape": "string"
+}

@@ -1,0 +1,21 @@
+<!-- WinSW configuration. Keep this file next to the WinSW executable, both named
+     fivo-gateway-service (.exe and .xml), in the same folder as fivo-gateway.exe. -->
+<service>
+  <id>FivoGateway</id>
+  <name>Fivo Gateway</name>
+  <description>Connects this site's integration engines to Fivo. Dials out only.</description>
+  <executable>%BASE%\fivo-gateway.exe</executable>
+  <arguments>run</arguments>
+  <startmode>Automatic</startmode>
+  <delayedAutoStart>true</delayedAutoStart>
+  <onfailure action="restart" delay="10 sec" />
+  <onfailure action="restart" delay="60 sec" />
+  <resetfailure>1 hour</resetfailure>
+  <stoptimeout>30 sec</stoptimeout>
+  <!-- The gateway writes its own log in the state folder; this is only the console output. -->
+  <logpath>%ProgramData%\Fivo\Gateway\service-logs</logpath>
+  <log mode="roll-by-size">
+    <sizeThreshold>10240</sizeThreshold>
+    <keepFiles>5</keepFiles>
+  </log>
+</service>

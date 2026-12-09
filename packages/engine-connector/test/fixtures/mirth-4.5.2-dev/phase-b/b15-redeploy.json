@@ -1,0 +1,17 @@
+{
+  "call": "b15-redeploy",
+  "allowListEntry": "deploy-channel",
+  "method": "POST",
+  "path": "/api/channels/{channelId}/_deploy",
+  "query": {
+    "returnErrors": "true"
+  },
+  "status": 204,
+  "headers": {},
+  "timing": {
+    "connectMs": 2.7,
+    "responseMs": 508.9
+  },
+  "bodyKind": "empty",
+  "shape": null
+}

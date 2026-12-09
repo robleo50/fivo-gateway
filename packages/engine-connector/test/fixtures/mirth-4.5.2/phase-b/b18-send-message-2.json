@@ -1,0 +1,21 @@
+{
+  "call": "b18-send-message-2",
+  "allowListEntry": "send-message-to-destination",
+  "method": "POST",
+  "path": "/api/channels/{channelId}/messages",
+  "query": {
+    "destinationMetaDataId": "1"
+  },
+  "status": 201,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "timing": {
+    "connectMs": 5,
+    "responseMs": 24.9
+  },
+  "bodyKind": "json",
+  "shape": {
+    "long": 0
+  }
+}

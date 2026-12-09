@@ -1,0 +1,19 @@
+{
+  "call": "b24-channel-ids-after",
+  "allowListEntry": "channel-ids-and-names",
+  "method": "GET",
+  "path": "/api/channels/idsAndNames",
+  "query": {},
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "timing": {
+    "connectMs": 4.4,
+    "responseMs": 4.7
+  },
+  "bodyKind": "json",
+  "shape": {
+    "map": null
+  }
+}

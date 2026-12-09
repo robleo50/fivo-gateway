@@ -1,0 +1,22 @@
+{
+  "call": "b22-status-after-undeploy",
+  "allowListEntry": "channel-status",
+  "method": "GET",
+  "path": "/api/channels/{channelId}/status",
+  "query": {},
+  "status": 404,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "timing": {
+    "connectMs": 4.7,
+    "responseMs": 3
+  },
+  "bodyKind": "json",
+  "shape": {
+    "servlet": "string",
+    "message": "string",
+    "url": "string",
+    "status": "string"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "call": "b09-resume",
+  "allowListEntry": "resume-channel",
+  "method": "POST",
+  "path": "/api/channels/{channelId}/_resume",
+  "query": {
+    "returnErrors": "true"
+  },
+  "status": 204,
+  "headers": {},
+  "timing": {
+    "connectMs": 3.2,
+    "responseMs": 3.4
+  },
+  "bodyKind": "empty",
+  "shape": null
+}

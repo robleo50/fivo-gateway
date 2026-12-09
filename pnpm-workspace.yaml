@@ -1,0 +1,6 @@
+packages:
+  - apps/gateway
+  - packages/protocol
+  - packages/engine-connector
+allowBuilds:
+  esbuild: true

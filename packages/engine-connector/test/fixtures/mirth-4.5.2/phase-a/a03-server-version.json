@@ -1,0 +1,17 @@
+{
+  "call": "a03-server-version",
+  "allowListEntry": "server-version",
+  "method": "GET",
+  "path": "/api/server/version",
+  "query": {},
+  "status": 200,
+  "headers": {
+    "content-type": "text/plain"
+  },
+  "timing": {
+    "connectMs": 4.5,
+    "responseMs": 1.5
+  },
+  "bodyKind": "text",
+  "shape": "string"
+}

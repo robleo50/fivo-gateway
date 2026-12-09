@@ -1,0 +1,30 @@
+{
+  "call": "a06-system-stats",
+  "allowListEntry": "system-stats",
+  "method": "GET",
+  "path": "/api/system/stats",
+  "query": {},
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "timing": {
+    "connectMs": 4.2,
+    "responseMs": 72
+  },
+  "bodyKind": "json",
+  "shape": {
+    "com.mirth.connect.model.SystemStats": {
+      "timestamp": {
+        "time": 0,
+        "timezone": "string"
+      },
+      "cpuUsagePct": 0,
+      "allocatedMemoryBytes": 0,
+      "freeMemoryBytes": 0,
+      "maxMemoryBytes": 0,
+      "diskFreeBytes": 0,
+      "diskTotalBytes": 0
+    }
+  }
+}

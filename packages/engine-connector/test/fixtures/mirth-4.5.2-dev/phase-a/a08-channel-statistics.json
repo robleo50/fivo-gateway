@@ -1,0 +1,21 @@
+{
+  "call": "a08-channel-statistics",
+  "allowListEntry": "channel-statistics",
+  "method": "GET",
+  "path": "/api/channels/statistics",
+  "query": {
+    "includeUndeployed": "true"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "timing": {
+    "connectMs": 2.9,
+    "responseMs": 2.9
+  },
+  "bodyKind": "json",
+  "shape": {
+    "list": null
+  }
+}

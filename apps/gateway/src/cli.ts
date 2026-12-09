@@ -1,0 +1,346 @@
+/**
+ * `fivo-gateway`: run, enroll, status, diagnose, rotate-cert, seal-credentials,
+ * support-bundle, version.
+ */
+import dns from 'node:dns/promises';
+import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import tls from 'node:tls';
+import { PinMismatchError, connectPinned, parseTarget } from '@fivo/engine-connector';
+import { buildSha, configBodySchema } from '@fivo/protocol';
+import type { ConfigBody } from '@fivo/protocol';
+import { enroll, renewCertificate } from './enroll';
+import { CodeRefusal, readEnrollmentCode } from './enroll-code';
+import { Gateway } from './gateway';
+import { fileLogger } from './log';
+import { describeProxy, openTunnel, proxyFor } from './proxy';
+import type { ProxyChoice } from './proxy';
+import { runSealPrompt } from './seal-prompt';
+import type { TerminalInput } from './seal-prompt';
+import { FILES, StateDir, defaultStateDir } from './state';
+
+export const VERSION = '0.1.0';
+
+const USAGE = `fivo-gateway ${VERSION}
+
+  fivo-gateway run                         start the gateway (the default)
+  fivo-gateway enroll --url <fivo> [--ca <pem file>]
+                                           enroll with the one-time code: asked for at a
+                                           prompt (hidden), or one line read from standard
+                                           input when it is piped
+  fivo-gateway enroll <code> --url <fivo> [--ca <pem file>]
+                                           the older form; prefer the prompt: a code on the
+                                           command line shows in the process list and history
+  fivo-gateway status [--json]             what the running gateway reports
+  fivo-gateway diagnose                    DNS, proxy, TLS to Fivo, reach and pin of each engine
+  fivo-gateway rotate-cert                 renew the client certificate now
+  fivo-gateway seal-credentials --engine <engine id>
+                                           seal an engine login typed at the prompt
+  fivo-gateway support-bundle [--out <file>]
+  fivo-gateway version
+
+Environment: FIVO_GATEWAY_STATE (state folder), FIVO_GATEWAY_STATUS_PORT (default 8377),
+FIVO_GATEWAY_STATUS_LAN=1 (status page on the LAN instead of 127.0.0.1 only).`;
+
+export interface CliIo {
+  env: NodeJS.ProcessEnv;
+  out: (line: string) => void;
+  /** Standard error, written as given: the prompts of `seal-credentials` and `enroll`. */
+  err?: (text: string) => void;
+  /** Where `seal-credentials` reads the login and `enroll` reads the one-time code. */
+  stdin?: TerminalInput;
+}
+
+function flag(args: string[], name: string): string | undefined {
+  const at = args.indexOf(name);
+  return at === -1 ? undefined : args[at + 1];
+}
+
+function statusPort(env: NodeJS.ProcessEnv): number {
+  const port = Number(env.FIVO_GATEWAY_STATUS_PORT ?? 8377);
+  if (!Number.isInteger(port) || port < 0 || port > 65535)
+    throw new Error('bad FIVO_GATEWAY_STATUS_PORT');
+  return port;
+}
+
+/** The config on disk, unverified: enough for diagnose and the bundle, which only read it. */
+function storedConfig(state: StateDir): ConfigBody | undefined {
+  const stored = state.readJson<{ body?: unknown }>(FILES.config);
+  const parsed = configBodySchema.safeParse(stored?.body);
+  return parsed.success ? parsed.data : undefined;
+}
+
+function fetchStatus(port: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const request = http.get(
+      { host: '127.0.0.1', port, path: '/status.json', timeout: 5000 },
+      (response) => {
+        const chunks: Buffer[] = [];
+        response.on('data', (chunk: Buffer) => chunks.push(chunk));
+        response.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+      },
+    );
+    request.on('timeout', () => request.destroy(new Error('timeout')));
+    request.on('error', reject);
+  });
+}
+
+async function diagnose(state: StateDir, io: CliIo): Promise<number> {
+  const identity = state.identity();
+  if (identity === undefined) {
+    io.out('FAIL  not enrolled: run `fivo-gateway enroll --url <fivo>`');
+    return 1;
+  }
+  let failures = 0;
+  const report = (ok: boolean, text: string): void => {
+    if (!ok) failures++;
+    io.out(`${ok ? 'ok  ' : 'FAIL'}  ${text}`);
+  };
+  const hub = new URL(identity.hub_url);
+  try {
+    const found = await dns.lookup(hub.hostname);
+    report(true, `DNS: ${hub.hostname} resolves (${found.address})`);
+  } catch {
+    report(false, `DNS: ${hub.hostname} does not resolve`);
+  }
+  // Which proxy the link to Fivo uses. The address is printed without its credentials.
+  let proxy: ProxyChoice | undefined;
+  let tunnel: net.Socket | undefined;
+  try {
+    proxy = proxyFor(identity.hub_url, io.env);
+    if (proxy === undefined) {
+      const set = ['HTTPS_PROXY', 'https_proxy'].some((name) => io.env[name]);
+      io.out(
+        set
+          ? 'ok    proxy: NO_PROXY excludes the Fivo address; the gateway connects directly'
+          : 'ok    proxy: HTTPS_PROXY is not set; the gateway connects directly',
+      );
+    } else {
+      tunnel = await openTunnel(proxy.url, hub.hostname, Number(hub.port || 443), 10_000);
+      report(true, `proxy: using ${describeProxy(proxy)}; it opened a tunnel to Fivo`);
+    }
+  } catch (error) {
+    report(
+      false,
+      proxy === undefined
+        ? `proxy: ${(error as Error).message}`
+        : `proxy: using ${describeProxy(proxy)}; ${(error as Error).message}`,
+    );
+  }
+  if (proxy !== undefined && tunnel === undefined) return 1;
+  await new Promise<void>((resolve) => {
+    const material = state.tls();
+    const socket = tls.connect(
+      {
+        // Through a proxy, TLS runs inside the tunnel; the host still names whose
+        // certificate is expected.
+        host: hub.hostname,
+        port: Number(hub.port || 443),
+        ...(tunnel === undefined ? {} : { socket: tunnel }),
+        // A server name is only for DNS names: Node refuses an IP address here.
+        ...(net.isIP(hub.hostname) === 0 ? { servername: hub.hostname } : {}),
+        ...material,
+        timeout: 10_000,
+      },
+      () => {
+        report(
+          true,
+          `TLS to Fivo: ${socket.getProtocol() ?? 'connected'}, server certificate trusted`,
+        );
+        socket.destroy();
+        resolve();
+      },
+    );
+    socket.on('timeout', () => socket.destroy(new Error('timeout')));
+    socket.on('error', (error: NodeJS.ErrnoException) => {
+      report(false, `TLS to Fivo: ${error.code ?? error.message}`);
+      resolve();
+    });
+  });
+  const days = Math.floor(
+    (new Date(state.certificate()?.validTo ?? 0).getTime() - Date.now()) / 86_400_000,
+  );
+  report(days > 0, `client certificate: ${days} days left`);
+  for (const engine of storedConfig(state)?.engines ?? []) {
+    try {
+      const socket = await connectPinned({
+        ...parseTarget(engine.base_url),
+        fingerprint: engine.fingerprint,
+        timeoutMs: 10_000,
+      });
+      socket.destroy();
+      report(true, `engine ${engine.engine_id}: reachable, certificate matches the pin`);
+    } catch (error) {
+      const pin = error instanceof PinMismatchError;
+      report(
+        false,
+        `engine ${engine.engine_id}: ${pin ? 'certificate does NOT match the pin' : 'not reachable'}`,
+      );
+    }
+  }
+  return failures === 0 ? 0 : 1;
+}
+
+/** Logs and config for customer IT to send: no secrets, no channel names, no message content. */
+export function supportBundle(state: StateDir, liveStatus: unknown): Record<string, unknown> {
+  const identity = state.identity();
+  const config = storedConfig(state);
+  const log = (state.read(FILES.log) ?? '').split('\n').filter(Boolean).slice(-2000);
+  return {
+    created_at: new Date().toISOString(),
+    version: VERSION,
+    platform: `${process.platform} ${process.arch}, node ${process.version}`,
+    identity: identity && {
+      gateway_id: identity.gateway_id,
+      org_id: identity.org_id,
+      hub_url: identity.hub_url,
+    },
+    certificate_expires_at: state.certificate()?.validTo ?? null,
+    status: liveStatus,
+    config: config && {
+      seq: config.seq,
+      heartbeat_interval_s: config.heartbeat_interval_s,
+      engines: config.engines.map((engine) => ({
+        engine_id: engine.engine_id,
+        base_url: engine.base_url,
+        fingerprint: engine.fingerprint,
+        poll_interval_s: engine.poll_interval_s,
+        controls_enabled: engine.controls_enabled,
+        credentials: engine.credentials === null ? 'absent' : 'present (sealed, not included)',
+      })),
+    },
+    queue_bytes: fs.existsSync(state.path(FILES.queue))
+      ? fs.statSync(state.path(FILES.queue)).size
+      : 0,
+    log,
+  };
+}
+
+/** Runs one CLI command and returns the exit code. `run` returns only on a signal. */
+export async function runCli(args: string[], io: CliIo): Promise<number> {
+  const command = args[0] ?? 'run';
+  if (command === 'version' || command === '--version') {
+    io.out(`${VERSION} (${buildSha(io.env)})`);
+    return 0;
+  }
+  if (command === 'help' || command === '--help') {
+    io.out(USAGE);
+    return 0;
+  }
+  const state = new StateDir(defaultStateDir(io.env));
+  switch (command) {
+    case 'run': {
+      const gateway = new Gateway({
+        state,
+        version: VERSION,
+        // In the image BUILD_SHA is set from the build label and /healthz reports it, as the
+        // api, worker and web do. Without it (the Windows executable) /healthz keeps the version.
+        ...(io.env.BUILD_SHA?.trim() ? { build: buildSha(io.env) } : {}),
+        log: fileLogger(state, io.out),
+        env: io.env,
+        statusPort: statusPort(io.env),
+        statusLan: io.env.FIVO_GATEWAY_STATUS_LAN === '1',
+      });
+      await gateway.start();
+      await new Promise<void>((resolve) => {
+        process.once('SIGINT', resolve);
+        process.once('SIGTERM', resolve);
+      });
+      await gateway.stop();
+      return 0;
+    }
+    case 'enroll': {
+      const usage = 'usage: fivo-gateway enroll [<code>] --url <fivo> [--ca <pem file>]';
+      const url = flag(args, '--url');
+      const positional = args[1] !== undefined && !args[1].startsWith('--');
+      if (url === undefined || url.startsWith('--') || (!positional && io.stdin === undefined)) {
+        io.out(usage);
+        return 2;
+      }
+      const err = io.err ?? ((text: string) => void process.stderr.write(text));
+      if (state.identity() !== undefined) {
+        // Said before the code is asked for, so a code is never typed for nothing.
+        throw new Error('this gateway is already enrolled; use a new state folder to enroll again');
+      }
+      let token: string;
+      if (positional) token = args[1] ?? '';
+      else {
+        try {
+          // The code comes from standard input: typed at a hidden prompt, or one piped line.
+          token = await readEnrollmentCode(io.stdin as TerminalInput, err);
+        } catch (error) {
+          err(
+            `${error instanceof CodeRefusal ? error.message : 'the enrollment code could not be read'}\n`,
+          );
+          return 2;
+        }
+      }
+      const caFile = flag(args, '--ca');
+      const identity = await enroll(state, {
+        env: io.env,
+        token,
+        url,
+        ...(caFile === undefined ? {} : { caFile }),
+      });
+      io.out(
+        `enrolled as gateway ${identity.gateway_id}; keys and certificate are in ${state.dir}`,
+      );
+      return 0;
+    }
+    case 'status': {
+      let text: string;
+      try {
+        text = await fetchStatus(statusPort(io.env));
+      } catch {
+        io.out('the gateway is not running on this machine (no answer from its status page)');
+        return 1;
+      }
+      if (args.includes('--json')) io.out(text);
+      else {
+        const status = JSON.parse(text) as ReturnType<Gateway['status']>;
+        io.out(`version ${status.version}, gateway ${status.gateway_id}`);
+        io.out(
+          `link: ${status.link.state} ${status.link.transport ?? ''}, last heartbeat ${status.link.last_heartbeat_at ?? 'none'}`,
+        );
+        io.out(
+          `certificate expires ${status.certificate.expires_at ?? 'unknown'}; queued messages: ${status.queue.waiting}`,
+        );
+        for (const engine of status.engines) {
+          io.out(
+            `engine ${engine.engine_id}: ${engine.answering ? 'answering' : `not answering (${engine.code})`}`,
+          );
+        }
+      }
+      return 0;
+    }
+    case 'diagnose':
+      return diagnose(state, io);
+    case 'rotate-cert': {
+      const expires = await renewCertificate(state, io.env);
+      io.out(
+        `new certificate stored; it expires ${expires.toISOString()}. The running gateway uses it at its next connect.`,
+      );
+      return 0;
+    }
+    case 'seal-credentials':
+      return runSealPrompt(args.slice(1), state, {
+        out: io.out,
+        err: io.err ?? ((text) => void process.stderr.write(text)),
+        stdin: io.stdin ?? process.stdin,
+      });
+    case 'support-bundle': {
+      const live = await fetchStatus(statusPort(io.env)).then(
+        (text) => JSON.parse(text) as unknown,
+        () => null,
+      );
+      const out = flag(args, '--out') ?? `fivo-gateway-support-${Date.now()}.json`;
+      fs.writeFileSync(out, JSON.stringify(supportBundle(state, live), null, 2));
+      io.out(`wrote ${out}: logs and settings, without keys, passwords, channel names or messages`);
+      return 0;
+    }
+    default:
+      io.out(USAGE);
+      return 2;
+  }
+}

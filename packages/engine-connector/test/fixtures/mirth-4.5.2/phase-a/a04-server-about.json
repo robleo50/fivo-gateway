@@ -1,0 +1,47 @@
+{
+  "call": "a04-server-about",
+  "allowListEntry": "server-about",
+  "method": "GET",
+  "path": "/api/server/about",
+  "query": {},
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "timing": {
+    "connectMs": 5.1,
+    "responseMs": 10.2
+  },
+  "bodyKind": "json",
+  "shape": {
+    "map": {
+      "entry": [
+        {
+          "string": "string",
+          "int": 0
+        },
+        {
+          "string": "string",
+          "map": {
+            "entry": [
+              {
+                "string": [
+                  "string"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "string": "string",
+          "null": null
+        },
+        {
+          "string": [
+            "string"
+          ]
+        }
+      ]
+    }
+  }
+}

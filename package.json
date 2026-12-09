@@ -1,0 +1,21 @@
+{
+  "name": "fivo-gateway",
+  "private": true,
+  "type": "module",
+  "license": "SEE LICENSE IN LICENSE",
+  "description": "The Fivo engine gateway: source available to read under the PolyForm Strict License 1.0.0.",
+  "packageManager": "pnpm@12.26.0",
+  "engines": {
+    "node": ">=26 <27"
+  },
+  "scripts": {
+    "build": "pnpm --filter @fivo/gateway build",
+    "build:sea": "pnpm --filter @fivo/gateway build:sea",
+    "typecheck": "pnpm -r --if-present typecheck"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "~6.0.3",
+    "vitest": "^5.1.2"
+  }
+}

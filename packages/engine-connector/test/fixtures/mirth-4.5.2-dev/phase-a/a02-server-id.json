@@ -1,0 +1,17 @@
+{
+  "call": "a02-server-id",
+  "allowListEntry": "server-id",
+  "method": "GET",
+  "path": "/api/server/id",
+  "query": {},
+  "status": 200,
+  "headers": {
+    "content-type": "text/plain"
+  },
+  "timing": {
+    "connectMs": 4.2,
+    "responseMs": 2.9
+  },
+  "bodyKind": "text",
+  "shape": "string"
+}

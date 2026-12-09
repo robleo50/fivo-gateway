@@ -1,0 +1,191 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import {
+  AGENT_READ_LIMITS,
+  AGENT_SERVER_INSTRUCTIONS,
+  AGENT_TOOL_ERRORS,
+  AGENT_TOOL_NAMES,
+  AGENT_TOOLS_FOR_ANY_SCOPE,
+  AgentToolInputSchemas,
+  AgentToolOutputSchemas,
+} from '../src/index';
+
+// M7: the contracts of the nine read tools (docs/design/m7-mcp-read-tools.md).
+
+const ID = '00000000-0000-7000-8000-000000000001';
+
+describe('agent tools', () => {
+  it('nine names, fivo_ and underscores only, a schema pair for each', () => {
+    expect(AGENT_TOOL_NAMES).toEqual([
+      'fivo_whoami',
+      'fivo_list_organizations',
+      'fivo_list_engines',
+      'fivo_get_engine',
+      'fivo_list_channels',
+      'fivo_get_channel',
+      'fivo_fleet_status',
+      'fivo_channel_statistics',
+      'fivo_list_audit_events',
+    ]);
+    for (const name of AGENT_TOOL_NAMES) expect(name).toMatch(/^fivo_[a-z]+(_[a-z]+)*$/);
+    expect(Object.keys(AgentToolInputSchemas)).toEqual([...AGENT_TOOL_NAMES]);
+    expect(Object.keys(AgentToolOutputSchemas)).toEqual([...AGENT_TOOL_NAMES]);
+    expect(AGENT_TOOLS_FOR_ANY_SCOPE).toEqual(['fivo_whoami', 'fivo_list_organizations']);
+  });
+
+  it('the limits, in one place', () => {
+    expect(AGENT_READ_LIMITS).toEqual({
+      defaultPageSize: 50,
+      maxPageSize: 200,
+      maxNameLength: 200,
+      maxResultBytes: 256 * 1024,
+      statementTimeoutMs: 5000,
+      staleGatewaySeconds: 300,
+      maxCursorLength: 512,
+    });
+  });
+
+  it('the error sentences of the note', () => {
+    expect(AGENT_TOOL_ERRORS).toMatchObject({
+      not_found: 'not found',
+      invalid_input: 'invalid input',
+      invalid_cursor: 'invalid cursor',
+      facility_scope: 'not available to a facility-scope agent',
+      agent_invalid: 'this agent is no longer valid',
+    });
+    // Slice 7b: the two sentences of the /mcp wrapper. The whole list, so a new sentence
+    // is added here on purpose.
+    expect(AGENT_TOOL_ERRORS).toMatchObject({
+      unknown_tool: 'no such tool',
+      internal_error: 'internal error',
+    });
+    expect(Object.keys(AGENT_TOOL_ERRORS)).toHaveLength(8);
+  });
+
+  it('the server instructions are the text of the design note, verbatim', () => {
+    const note = readFileSync(
+      new URL('../../../docs/design/m7-mcp-read-tools.md', import.meta.url),
+      'utf8',
+    ).replace(/\r\n/g, '\n');
+    const section = note.slice(note.indexOf('## The server instructions'));
+    const block = /```\n([\s\S]*?)\n```/.exec(section)?.[1];
+    expect(block).toBeDefined();
+    expect(AGENT_SERVER_INSTRUCTIONS).toBe(block);
+    for (const name of AGENT_SERVER_INSTRUCTIONS.match(/fivo_[a-z_]+/g) ?? []) {
+      expect(AGENT_TOOL_NAMES).toContain(name);
+    }
+  });
+
+  it('every input is strict; all but two take organizationId; lists take limit and cursor', () => {
+    const needs: Record<string, Record<string, unknown>> = {
+      fivo_get_engine: { engineId: ID },
+      fivo_get_channel: { channelRowId: ID },
+    };
+    for (const name of AGENT_TOOL_NAMES) {
+      const schema = AgentToolInputSchemas[name];
+      const least = needs[name] ?? {};
+      expect(schema.safeParse(least).success, name).toBe(true);
+      expect(schema.safeParse({ ...least, extra: 1 }).success, name).toBe(false);
+      const takesOrganization = name !== 'fivo_whoami' && name !== 'fivo_list_organizations';
+      expect(schema.safeParse({ ...least, organizationId: ID }).success, name).toBe(
+        takesOrganization,
+      );
+      expect(schema.safeParse({ ...least, organizationId: 'x' }).success, name).toBe(false);
+      const isList = 'limit' in schema.shape;
+      expect(isList, name).toBe(
+        [
+          'fivo_list_engines',
+          'fivo_list_channels',
+          'fivo_channel_statistics',
+          'fivo_list_audit_events',
+        ].includes(name),
+      );
+      if (isList) {
+        expect(schema.parse(least), name).toMatchObject({ limit: 50 });
+        expect(schema.safeParse({ limit: 200, cursor: 'abc' }).success, name).toBe(true);
+        for (const limit of [0, 201, 1.5, '50', -1]) {
+          expect(schema.safeParse({ limit }).success, `${name} ${limit}`).toBe(false);
+        }
+        expect(schema.safeParse({ cursor: '' }).success, name).toBe(false);
+        expect(schema.safeParse({ cursor: 'x'.repeat(513) }).success, name).toBe(false);
+      }
+    }
+    const statistics = AgentToolInputSchemas.fivo_channel_statistics;
+    expect(statistics.parse({})).toEqual({ orderBy: 'errored', limit: 50 });
+    expect(statistics.safeParse({ orderBy: 'name' }).success).toBe(false);
+    const audit = AgentToolInputSchemas.fivo_list_audit_events;
+    expect(audit.safeParse({ from: '2026-12-08T00:00:00Z', actorType: 'agent' }).success).toBe(
+      true,
+    );
+    expect(audit.safeParse({ from: '2026-12-08' }).success).toBe(false);
+    expect(audit.safeParse({ actorType: 'robot' }).success).toBe(false);
+  });
+
+  it('every output is strict: a field that is not listed fails', () => {
+    const whoami = {
+      agent: {
+        id: ID,
+        name: 'Made-up agent',
+        trustLevel: 'standard',
+        scope: { level: 'organization', orgId: ID, facilityId: null },
+      },
+      organizations: [{ id: ID, name: 'Alder One' }],
+    };
+    expect(AgentToolOutputSchemas.fivo_whoami.safeParse(whoami).success).toBe(true);
+    expect(
+      AgentToolOutputSchemas.fivo_whoami.safeParse({
+        ...whoami,
+        agent: { ...whoami.agent, tokenPrefix: 'madeup01' },
+      }).success,
+    ).toBe(false);
+    const engine = {
+      id: ID,
+      name: 'Engine one',
+      family: 'mirth',
+      facilityId: ID,
+      gatewayId: ID,
+      state: null,
+      stateSince: null,
+      lastCheckAt: null,
+      discoveredVersion: null,
+      controlsEnabled: false,
+      channelCount: 0,
+      gatewayStatus: 'active',
+      gatewayLastSeenAt: '2026-12-08T12:00:00.000Z',
+      retired: false,
+    };
+    const list = AgentToolOutputSchemas.fivo_list_engines;
+    expect(list.safeParse({ engines: [engine], nextCursor: null }).success).toBe(true);
+    for (const leak of ['baseUrl', 'pinnedCertFingerprint', 'expectedServerId', 'credentials']) {
+      expect(
+        list.safeParse({ engines: [{ ...engine, [leak]: 'x' }], nextCursor: null }).success,
+        leak,
+      ).toBe(false);
+    }
+    expect(
+      list.safeParse({ engines: [{ ...engine, name: 'x'.repeat(201) }], nextCursor: null }).success,
+    ).toBe(false);
+    const event = {
+      seq: 1,
+      occurredAt: '2026-12-08T12:00:00.000Z',
+      actorType: 'agent',
+      actorId: ID,
+      onBehalfOfUserId: null,
+      operatorAction: false,
+      action: 'mcp.fivo_whoami',
+      targetType: null,
+      targetId: null,
+      engineId: null,
+      outcome: 'ok',
+      durationMs: 3,
+    };
+    const audit = AgentToolOutputSchemas.fivo_list_audit_events;
+    expect(audit.safeParse({ events: [event], nextCursor: null }).success).toBe(true);
+    for (const leak of ['hash', 'prevHash', 'paramsDigest', 'email']) {
+      expect(
+        audit.safeParse({ events: [{ ...event, [leak]: 'x' }], nextCursor: null }).success,
+        leak,
+      ).toBe(false);
+    }
+  });
+});

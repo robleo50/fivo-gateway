@@ -1,0 +1,15 @@
+{
+  "call": "b25-logout",
+  "allowListEntry": "logout",
+  "method": "POST",
+  "path": "/api/users/_logout",
+  "query": {},
+  "status": 204,
+  "headers": {},
+  "timing": {
+    "connectMs": 3.7,
+    "responseMs": 4.2
+  },
+  "bodyKind": "empty",
+  "shape": null
+}

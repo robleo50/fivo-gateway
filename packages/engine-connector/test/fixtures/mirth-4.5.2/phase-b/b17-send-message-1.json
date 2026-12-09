@@ -1,0 +1,19 @@
+{
+  "call": "b17-send-message-1",
+  "allowListEntry": "send-message",
+  "method": "POST",
+  "path": "/api/channels/{channelId}/messages",
+  "query": {},
+  "status": 201,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "timing": {
+    "connectMs": 4.4,
+    "responseMs": 40.4
+  },
+  "bodyKind": "json",
+  "shape": {
+    "long": 0
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "call": "b04-create-channel",
+  "allowListEntry": "create-channel",
+  "method": "POST",
+  "path": "/api/channels",
+  "query": {},
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "timing": {
+    "connectMs": 4.6,
+    "responseMs": 37.2
+  },
+  "bodyKind": "json",
+  "shape": {
+    "boolean": false
+  }
+}

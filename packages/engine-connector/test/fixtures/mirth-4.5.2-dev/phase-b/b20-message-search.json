@@ -1,0 +1,232 @@
+{
+  "call": "b20-message-search",
+  "allowListEntry": "message-search",
+  "method": "GET",
+  "path": "/api/channels/{channelId}/messages",
+  "query": {
+    "includeContent": "false",
+    "offset": "0",
+    "limit": "20"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "timing": {
+    "connectMs": 3.7,
+    "responseMs": 15.3
+  },
+  "bodyKind": "json",
+  "shape": {
+    "list": {
+      "message": [
+        {
+          "messageId": 0,
+          "serverId": "string",
+          "channelId": "string",
+          "receivedDate": {
+            "time": 0,
+            "timezone": "string"
+          },
+          "processed": false,
+          "connectorMessages": {
+            "@class": "string",
+            "entry": [
+              {
+                "int": 0,
+                "connectorMessage": {
+                  "messageId": 0,
+                  "metaDataId": 0,
+                  "channelId": "string",
+                  "channelName": "string",
+                  "connectorName": "string",
+                  "serverId": "string",
+                  "receivedDate": {
+                    "time": 0,
+                    "timezone": "string"
+                  },
+                  "status": "string",
+                  "sourceMapContent": {
+                    "encrypted": false,
+                    "content": {
+                      "@class": "string"
+                    }
+                  },
+                  "connectorMapContent": {
+                    "encrypted": false,
+                    "content": {
+                      "@class": "string"
+                    }
+                  },
+                  "channelMapContent": {
+                    "encrypted": false,
+                    "content": {
+                      "@class": "string"
+                    }
+                  },
+                  "responseMapContent": {
+                    "encrypted": false,
+                    "content": {
+                      "@class": "string"
+                    }
+                  },
+                  "metaDataMap": null,
+                  "processingErrorContent": {
+                    "encrypted": false
+                  },
+                  "postProcessorErrorContent": {
+                    "encrypted": false
+                  },
+                  "responseErrorContent": {
+                    "encrypted": false
+                  },
+                  "errorCode": 0,
+                  "sendAttempts": 0,
+                  "responseDate": {
+                    "time": 0,
+                    "timezone": "string"
+                  },
+                  "chainId": 0,
+                  "orderId": 0
+                }
+              },
+              {
+                "int": 0,
+                "connectorMessage": {
+                  "messageId": 0,
+                  "metaDataId": 0,
+                  "channelId": "string",
+                  "channelName": "string",
+                  "connectorName": "string",
+                  "serverId": "string",
+                  "receivedDate": {
+                    "time": 0,
+                    "timezone": "string"
+                  },
+                  "status": "string",
+                  "sourceMapContent": {
+                    "encrypted": false,
+                    "content": {
+                      "@class": "string"
+                    }
+                  },
+                  "connectorMapContent": {
+                    "encrypted": false,
+                    "content": {
+                      "@class": "string"
+                    }
+                  },
+                  "channelMapContent": {
+                    "encrypted": false,
+                    "content": {
+                      "@class": "string"
+                    }
+                  },
+                  "responseMapContent": {
+                    "encrypted": false,
+                    "content": {
+                      "@class": "string"
+                    }
+                  },
+                  "metaDataMap": null,
+                  "processingErrorContent": {
+                    "encrypted": false
+                  },
+                  "postProcessorErrorContent": {
+                    "encrypted": false
+                  },
+                  "responseErrorContent": {
+                    "encrypted": false
+                  },
+                  "errorCode": 0,
+                  "sendAttempts": 0,
+                  "sendDate": {
+                    "time": 0,
+                    "timezone": "string"
+                  },
+                  "responseDate": {
+                    "time": 0,
+                    "timezone": "string"
+                  },
+                  "chainId": 0,
+                  "orderId": 0
+                }
+              }
+            ]
+          }
+        },
+        {
+          "messageId": 0,
+          "serverId": "string",
+          "channelId": "string",
+          "receivedDate": {
+            "time": 0,
+            "timezone": "string"
+          },
+          "processed": false,
+          "connectorMessages": {
+            "@class": "string",
+            "entry": {
+              "int": 0,
+              "connectorMessage": {
+                "messageId": 0,
+                "metaDataId": 0,
+                "channelId": "string",
+                "channelName": "string",
+                "connectorName": "string",
+                "serverId": "string",
+                "receivedDate": {
+                  "time": 0,
+                  "timezone": "string"
+                },
+                "status": "string",
+                "sourceMapContent": {
+                  "encrypted": false,
+                  "content": {
+                    "@class": "string"
+                  }
+                },
+                "connectorMapContent": {
+                  "encrypted": false,
+                  "content": {
+                    "@class": "string"
+                  }
+                },
+                "channelMapContent": {
+                  "encrypted": false,
+                  "content": {
+                    "@class": "string"
+                  }
+                },
+                "responseMapContent": {
+                  "encrypted": false,
+                  "content": {
+                    "@class": "string"
+                  }
+                },
+                "metaDataMap": null,
+                "processingErrorContent": {
+                  "encrypted": false
+                },
+                "postProcessorErrorContent": {
+                  "encrypted": false
+                },
+                "responseErrorContent": {
+                  "encrypted": false
+                },
+                "errorCode": 0,
+                "sendAttempts": 0,
+                "responseDate": {
+                  "time": 0,
+                  "timezone": "string"
+                },
+                "chainId": 0,
+                "orderId": 0
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

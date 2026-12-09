@@ -1,0 +1,142 @@
+name: release
+
+# Runs only in the public repository robleo50/fivo-gateway, when a tag gateway-vX.Y.Z is
+# pushed there. The source arrives as a one-way mirror; nothing here is edited by hand.
+on:
+  push:
+    tags: ['gateway-v*']
+
+# Everything this workflow may do with its GITHUB_TOKEN. It uses no other secret.
+permissions:
+  contents: write
+  packages: write
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/robleo50/fivo-gateway
+  # WinSW, the service wrapper: one stable v2 release, checked against the SHA-256 that
+  # GitHub publishes for the upstream asset (winsw/winsw, WinSW-x64.exe).
+  WINSW_VERSION: v2.14.2
+  WINSW_SHA256: 77bc980a0ad882ada588d7682ad4281fcdf4a540e6dd599e35d3a28d1f622448
+
+jobs:
+  windows:
+    if: github.repository == 'robleo50/fivo-gateway'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: apps/gateway/release/node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build the single executable (prints its size and runs it once)
+        run: pnpm --filter @fivo/gateway build:sea
+      - name: Collect the Windows files; fetch WinSW and check its upstream SHA-256
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force windows-assets | Out-Null
+          Copy-Item apps/gateway/dist/fivo-gateway.exe windows-assets/fivo-gateway-windows-x64.exe
+          Copy-Item apps/gateway/windows/fivo-gateway-service.xml windows-assets/
+          Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/winsw/winsw/releases/download/$env:WINSW_VERSION/WinSW-x64.exe" -OutFile WinSW-x64.exe
+          $actual = (Get-FileHash WinSW-x64.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $env:WINSW_SHA256) { throw "WinSW $env:WINSW_VERSION: SHA-256 mismatch (got $actual)" }
+          # Renamed only after the check.
+          Move-Item WinSW-x64.exe windows-assets/fivo-gateway-service.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-assets
+          path: windows-assets
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    if: github.repository == 'robleo50/fivo-gateway'
+    needs: windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: The tag looks like gateway-v1.2.3
+        run: printf '%s\n' "$TAG" | grep -Eq '^gateway-v[0-9]+\.[0-9]+\.[0-9]+$'
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: apps/gateway/release/node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build the Linux bundle
+        run: |
+          pnpm --filter @fivo/gateway build
+          mkdir -p release
+          cp apps/gateway/dist/fivo-gateway.cjs release/fivo-gateway-linux-x64.cjs
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-assets
+          path: release
+      - name: Build and push the image; record its digest
+        id: image
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          mkdir image-context
+          cp Dockerfile release/fivo-gateway-linux-x64.cjs image-context/
+          printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker build --build-arg "BUILD_SHA=$GITHUB_SHA" -t "$IMAGE:$TAG" image-context
+          docker push "$IMAGE:$TAG"
+          reference="$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$TAG")"
+          digest="${reference##*@}"
+          printf '%s\n' "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$'
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Write the hashes and the digest into the installers
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          set -eu
+          node apps/gateway/release/pin-installers.mjs --assets release --version "$TAG" \
+            --image-digest "$DIGEST" --out release
+          cp apps/gateway/windows/uninstall.ps1 release/
+          printf '%s\n' "$DIGEST" > release/IMAGE_DIGEST
+      - name: SHA256SUMS over every asset
+        working-directory: release
+        run: |
+          set -eu
+          sha256sum -- * > ../SHA256SUMS
+          mv ../SHA256SUMS SHA256SUMS
+          cat SHA256SUMS
+          {
+            echo "### $TAG"
+            echo
+            echo 'Send these two hashes to the customer separately from the install line:'
+            echo
+            echo '```'
+            grep -E '  install\.(ps1|sh)$' SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Build provenance for the release files
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: release/*
+      - name: Build provenance for the image
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          push-to-registry: true
+      - name: Create the GitHub Release with all assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$TAG" release/* --verify-tag --title "$TAG" \
+            --notes "Fivo gateway $TAG. Install with the hash-checked line in the README. SHA256SUMS lists every file; the image is $IMAGE@${{ steps.image.outputs.digest }}."

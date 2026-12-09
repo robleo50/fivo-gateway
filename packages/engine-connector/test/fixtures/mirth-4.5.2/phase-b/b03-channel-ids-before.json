@@ -1,0 +1,25 @@
+{
+  "call": "b03-channel-ids-before",
+  "allowListEntry": "channel-ids-and-names",
+  "method": "GET",
+  "path": "/api/channels/idsAndNames",
+  "query": {},
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "timing": {
+    "connectMs": 4,
+    "responseMs": 3
+  },
+  "bodyKind": "json",
+  "shape": {
+    "map": {
+      "entry": {
+        "string": [
+          "string"
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "call": "a01-login",
+  "allowListEntry": "login",
+  "method": "POST",
+  "path": "/api/users/_login",
+  "query": {},
+  "status": 200,
+  "headers": {
+    "content-type": "application/json",
+    "set-cookie": "<present>"
+  },
+  "timing": {
+    "connectMs": 13.5,
+    "responseMs": 520
+  },
+  "bodyKind": "json",
+  "shape": {
+    "com.mirth.connect.model.LoginStatus": {
+      "status": "string",
+      "message": null
+    }
+  }
+}

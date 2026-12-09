@@ -1,0 +1,26 @@
+{
+  "call": "a05-system-info",
+  "allowListEntry": "system-info",
+  "method": "GET",
+  "path": "/api/system/info",
+  "query": {},
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "timing": {
+    "connectMs": 3.3,
+    "responseMs": 3.1
+  },
+  "bodyKind": "json",
+  "shape": {
+    "com.mirth.connect.model.SystemInfo": {
+      "jvmVersion": "string",
+      "osName": "string",
+      "osVersion": "string",
+      "osArchitecture": "string",
+      "dbName": "string",
+      "dbVersion": "string"
+    }
+  }
+}

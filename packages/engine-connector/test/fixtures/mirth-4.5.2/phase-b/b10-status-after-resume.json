@@ -1,0 +1,83 @@
+{
+  "call": "b10-status-after-resume",
+  "allowListEntry": "channel-status",
+  "method": "GET",
+  "path": "/api/channels/{channelId}/status",
+  "query": {},
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "timing": {
+    "connectMs": 4,
+    "responseMs": 9.2
+  },
+  "bodyKind": "json",
+  "shape": {
+    "dashboardStatus": {
+      "channelId": "string",
+      "name": "string",
+      "state": "string",
+      "deployedRevisionDelta": 0,
+      "deployedDate": {
+        "time": 0,
+        "timezone": "string"
+      },
+      "statistics": {
+        "@class": "string",
+        "entry": [
+          {
+            "com.mirth.connect.donkey.model.message.Status": "string",
+            "long": 0
+          }
+        ]
+      },
+      "lifetimeStatistics": {
+        "@class": "string",
+        "entry": [
+          {
+            "com.mirth.connect.donkey.model.message.Status": "string",
+            "long": 0
+          }
+        ]
+      },
+      "childStatuses": {
+        "dashboardStatus": [
+          {
+            "channelId": "string",
+            "name": "string",
+            "state": "string",
+            "statistics": {
+              "@class": "string",
+              "entry": [
+                {
+                  "com.mirth.connect.donkey.model.message.Status": "string",
+                  "long": 0
+                }
+              ]
+            },
+            "lifetimeStatistics": {
+              "@class": "string",
+              "entry": [
+                {
+                  "com.mirth.connect.donkey.model.message.Status": "string",
+                  "long": 0
+                }
+              ]
+            },
+            "childStatuses": null,
+            "metaDataId": 0,
+            "queueEnabled": false,
+            "queued": 0,
+            "waitForPrevious": false,
+            "statusType": "string"
+          }
+        ]
+      },
+      "queueEnabled": false,
+      "queued": 0,
+      "waitForPrevious": false,
+      "statusType": "string"
+    }
+  }
+}

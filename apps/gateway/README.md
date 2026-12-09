@@ -1,0 +1,312 @@
+# apps/gateway
+
+The engine gateway: one small headless service per customer network. It is the only holder
+of engine credentials and the only code that talks to an engine. It dials out to Fivo, keeps
+one connection open, polls its engines and sends only what changed, and runs signed commands
+from Fivo. Nothing connects in to it. Design: `docs/design/m4-engine-gateway.md`.
+
+This is slice 4a: the gateway side, tested against a fake hub and a fake Mirth
+(`test/helpers/fake-hub.ts`, `packages/engine-connector/test/helpers/fake-engine.ts`). The
+api side (enrollment route, CA, hub) is slice 4b.
+
+## What it does
+
+- **Link** (`src/link.ts`): a WebSocket to `wss://<fivo>/gateway` with the gateway's client
+  certificate. If the WebSocket cannot be opened (a proxy blocks it), it falls back to
+  long-poll over HTTPS (`POST /gateway/poll`, held up to 25 s by the hub, and
+  `POST /gateway/send`) and tries the WebSocket again every 10 minutes. Reconnect backoff
+  with jitter from 1 s to 60 s. A heartbeat every 15 s; three missed heartbeats close the
+  connection.
+- **Proof of possession**: the hub's first message carries a nonce; the gateway signs it with
+  the private key of its certificate. The link is up once the proof has been handed to the
+  hub. What the hub sends between its `hello` and that moment is kept (up to 64 messages)
+  and handled in order as soon as the link is up, never dropped: over long-poll the signed
+  config can come back on the poll connection before the POST that carried the proof has
+  returned. Right after that the gateway sends one `heartbeat`, so the hub knows at once
+  that this side is up; the hub holds commands until it has heard from the gateway.
+- **Clock**: every `hello` and `heartbeat` carries the hub's time. Deadlines are checked in
+  hub time, so a wrong clock at a site cannot run a command late.
+- **Config** (`src/gateway.ts`): engines, intervals and sealed credentials arrive signed. The
+  gateway checks the signature against the key pinned at enrollment, refuses a config for
+  another gateway or with a lower `seq`, and keeps the config on disk with its signature. On
+  start it checks the stored config again and polls with it while the link is down.
+- **Poller** (`src/poller.ts`): per engine, every 60 s (from the config), the two bulk calls
+  (statuses and statistics). A `delta` carries only the changed and removed channels. A full
+  `snapshot` goes out on every connect and when the hub asks (`error` with code
+  `sequence_gap`).
+- **Commands** (`src/commands.ts`): a command runs only if every check below holds, in this
+  order. Otherwise the result is `refused` with the reason.
+
+  | Check                                               | Reason              |
+  | --------------------------------------------------- | ------------------- |
+  | Ed25519 signature under the pinned key              | `bad_signature`     |
+  | Body has the command shape                          | `malformed`         |
+  | `org_id` is this gateway's                          | `wrong_org`         |
+  | `gateway_id` is this gateway's                      | `wrong_gateway`     |
+  | `engine_id` is in the config                        | `unknown_engine`    |
+  | `deadline` not passed, in hub time                  | `deadline_passed`   |
+  | `id` not seen before (kept on disk to its deadline) | `replayed`          |
+  | `tool` on the allowlist                             | `tool_not_allowed`  |
+  | For a control: `controls_enabled` for that engine   | `controls_disabled` |
+  | For a control: `args.channel_id` is a channel id    | `bad_args`          |
+
+  Tools: `engine.read_status`, and `channel.start`, `stop`, `pause`, `resume`, `deploy`,
+  `redeploy`, `undeploy`. Controls are off for every engine unless the config turns them on.
+  A control is sent once and never retried. After it, the channel's status is read again
+  every 2 s until the expected state or the deadline, with a `progress` message each time;
+  the result is `ok`, `timeout`, `cancelled` or `failed`.
+
+- **Queue** (`src/queue.ts`): while the link is down, channel changes wait on disk, coalesced
+  to the latest state per channel, and command results are kept until sent. Both are bounded
+  (20,000 channel entries, 1,000 results); anything dropped is counted and shown.
+
+## CLI
+
+```
+fivo-gateway run                                   start the gateway (the default)
+fivo-gateway enroll --url <fivo> [--ca <pem file>]   the one-time code is asked for, hidden
+fivo-gateway status [--json]
+fivo-gateway diagnose
+fivo-gateway rotate-cert
+fivo-gateway seal-credentials --engine <engine id>
+fivo-gateway support-bundle [--out <file>]
+fivo-gateway version
+```
+
+- `enroll` takes the one-time code from standard input, never from the command line (a
+  command line shows in the process list and the shell history). On a console it asks for
+  the code with the input hidden; when standard input is piped, as the installers do, it
+  reads one line. The code is never echoed, logged or put in an error; an empty or over-long
+  input is refused with exit code 2 before anything is sent. The older form
+  `enroll <code> --url <fivo>` still works. It makes a P-256 key for the client certificate and an X25519 key for sealed
+  credentials, and posts `{token, csr, sealing_public_key}` to `/gateway/enroll`. It stores
+  the certificate, the chain, the `gateway_id` and Fivo's command-signing public key. No
+  private key is ever sent. `--ca` names the CA of the hub's server certificate when it is
+  not a public one; it is kept in the state folder and added to the system roots.
+- `status` prints what the running gateway's status page reports.
+- `diagnose` checks DNS for the Fivo address, says which proxy the link uses (or that it
+  connects directly) and opens a tunnel through it, opens TLS to Fivo with the client
+  certificate, shows the
+  days left on the certificate, and for each engine checks that it is reachable and that its
+  certificate matches the pin. It sends no credentials.
+- `rotate-cert` makes a new key, asks for a new certificate over the connection
+  authenticated by the current one (`POST /gateway/renew`) and stores both. The service does
+  the same by itself at two thirds of the certificate's life.
+- `seal-credentials` seals an engine login typed at a prompt, on the gateway host; see
+  "Sealing engine credentials" below.
+- `support-bundle` writes one JSON file with the log and the settings. It leaves out keys,
+  sealed credentials, channel names and message content; engines appear by id, address and
+  certificate fingerprint.
+
+Settings come from environment variables only:
+
+| Variable                   | Meaning                                       | Default               |
+| -------------------------- | --------------------------------------------- | --------------------- |
+| `FIVO_GATEWAY_STATE`       | State folder                                  | see below             |
+| `FIVO_GATEWAY_STATUS_PORT` | Port of the status page                       | 8377                  |
+| `FIVO_GATEWAY_STATUS_LAN`  | `1` serves the status page on the LAN as well | off: `127.0.0.1` only |
+
+## Proxy
+
+Some networks reach the internet only through an HTTP proxy. The gateway honours
+`HTTPS_PROXY` (or `https_proxy`) for the link to Fivo: the WebSocket, the long-poll
+fallback, `enroll` and certificate renewal. It asks the proxy for a `CONNECT` tunnel to the
+Fivo address and runs TLS, with its client certificate, inside the tunnel, so the proxy sees
+only the host name and port.
+
+- The value is an `http://host:port` address; `http://user:password@host:port` sends Basic
+  credentials to the proxy. The credentials are never logged or printed.
+- `NO_PROXY` (or `no_proxy`) lists hosts reached directly: `*`, a name, or a suffix such as
+  `.example.com`, comma-separated.
+- Engines are on the local network and are always reached directly.
+- `diagnose` prints the proxy it used as `host:port (from HTTPS_PROXY)`, and the status page
+  shows the same under `link.proxy`.
+- A proxy that inspects TLS (replaces certificates) will not work: the gateway checks Fivo's
+  certificate and Fivo's edge checks the gateway's.
+
+## Sealing engine credentials
+
+Engine logins are sealed to the gateway's X25519 key and Fivo stores only the ciphertext.
+The person who holds the engine login seals it on the gateway host, so nobody else ever sees
+it (M8, decision 1):
+
+```
+fivo-gateway seal-credentials --engine <engine id>
+```
+
+- It asks for the engine user name and then the password at a prompt on the terminal.
+  Neither is shown while it is typed. Backspace works; Ctrl-C cancels.
+- The login comes from the prompt only. There is no flag, environment variable or file for
+  it, so it never lands in shell history, a process listing or a file on the host. Anything
+  on the command line other than `--engine <engine id>` is refused.
+- The organization id, the gateway id and the sealing key are read from this gateway's own
+  state folder (`identity.json`, and the public half of `sealing.key`). The login is bound to
+  all three and to the engine id, so the sealed JSON opens only on this gateway, for that
+  engine. The engine id is the one the Engines tab shows.
+- Standard output is the sealed JSON `{"enc":"...","ct":"..."}` and a line end, nothing
+  else: exactly what the Credentials form in the web app accepts (paste it, or save it with
+  `> sealed.json` and choose the file). It is ciphertext, so it can be sent by any channel.
+  Prompts and messages go to standard error.
+- Nothing typed is written to the log, to an error message or to a support bundle.
+- If the engine is not in the gateway's stored configuration yet, it says so (check the id
+  for a typing mistake) and seals all the same.
+
+| Exit code | Meaning                                                                                                                                              |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0         | Sealed.                                                                                                                                              |
+| 2         | Refused: the gateway is not enrolled (or its state folder cannot be read), standard input is not a terminal, an input was empty or cancelled, usage. |
+| 1         | The sealing itself failed, or the sealing key is not the one the gateway enrolled with.                                                              |
+
+Where to run it:
+
+- **Container**: `docker exec -it <container> fivo-gateway seal-credentials --engine <engine id>`
+  in the running gateway container. `-it` is needed: without a terminal it refuses. (Or
+  `docker run --rm -it -v fivo-gateway:/var/lib/fivo-gateway <image> seal-credentials --engine <engine id>`
+  with the same state volume.)
+- **Windows**: the service runs as SYSTEM and its state folder
+  `%ProgramData%\Fivo\Gateway` is readable by SYSTEM and Administrators only. Open an
+  elevated prompt (Run as administrator) and run
+  `fivo-gateway.exe seal-credentials --engine <engine id>` from the install folder. It reads
+  `%ProgramData%\Fivo\Gateway`, the folder the service uses, unless `FIVO_GATEWAY_STATE` is
+  set; if the service was installed with another state folder, set `FIVO_GATEWAY_STATE` to
+  that same path in the prompt first. From a prompt that is not elevated it answers "not
+  enrolled", because it cannot read the folder. The service keeps running meanwhile.
+
+### tools/seal-credentials (for the test engine)
+
+`tools/seal-credentials` seals from a local file with the ids and key given by hand. It is
+for Rob's PC and the test engine; a customer uses the command above.
+
+```
+pnpm --filter @fivo/gateway seal-credentials --env-file <path to a local file> \
+     --sealing-key <the gateway's sealing public key> \
+     --org <org id> --gateway <gateway id> --engine <engine id> \
+     [--user-var MIRTH_USERNAME] [--password-var MIRTH_PASSWORD]
+```
+
+- The file holds `NAME=value` lines; the two variables name the engine's user and password.
+  The script reads them and never prints them, not even in an error.
+- The sealing public key is `gateways.sealing_public_key` (set at enrollment); the ids are
+  the rows' ids. The login is bound to all three, so the sealed blob opens only on that
+  gateway for that engine.
+- Standard output is the sealed JSON `{"enc":"...","ct":"..."}` and nothing else. Its UTF-8
+  bytes are what `engine_credentials.ciphertext` holds; the hub sends it to the gateway in
+  the signed config.
+
+## Status page
+
+Read-only, no sign-in, no secrets: `GET /` (HTML), `GET /status.json`, `GET /healthz`. It
+shows the link state and transport, the last heartbeat, the certificate expiry, which engines
+answer (by engine id, with a fixed code such as `pin_mismatch` or `login_refused`), the
+number of queued messages and the version.
+
+## State folder and keys
+
+Linux and the container: `/var/lib/fivo-gateway`. Windows: `%ProgramData%\Fivo\Gateway`.
+
+| File                                 | What                                                      | Mode |
+| ------------------------------------ | --------------------------------------------------------- | ---- |
+| `tls.key`                            | P-256 private key of the client certificate               | 0600 |
+| `sealing.key`                        | X25519 private key that engine credentials are sealed to  | 0600 |
+| `tls.crt`, `chain.pem`, `hub-ca.pem` | Certificate, its chain, the optional hub CA               | 0644 |
+| `identity.json`                      | `gateway_id`, `org_id`, Fivo address, pinned command key  | 0644 |
+| `config.json`                        | The signed config as it arrived (credentials stay sealed) | 0600 |
+| `queue.json`, `seen-commands.json`   | The queue; command ids seen, to their deadline            | 0600 |
+| `gateway.log`                        | JSON lines, rotated at 5 MB                               | 0600 |
+
+On the link (the WebSocket, the long-poll fallback and renewal) the gateway presents
+`tls.crt` followed by the intermediate from `chain.pem`, never the root, so an edge that
+trusts only the root accepts it. The leaf stays first, so the fingerprint Fivo checks is the
+leaf's. On an older install without `chain.pem` the leaf goes alone and the log gets the
+warning code `link.chain_missing` once per start; the next certificate renewal stores the
+chain again.
+
+Private keys are made on this machine and never leave it. Engine credentials exist in the
+clear only in memory, while a login is sent: the config holds them sealed (HPKE) to
+`sealing.key`, bound to the organization, gateway and engine ids. On Windows there are no
+file modes: `enroll` and `windows/install.ps1` restrict the folder to SYSTEM (the service
+account) and Administrators. Logs carry engine ids, command ids and channel ids only, never
+channel names, engine answers or message content.
+
+## Install
+
+A site installs a release with one line that Linkworks sends. The line downloads the
+release's installer, compares its SHA-256 with a hash that Linkworks sends separately, and
+runs it only if they match. The installer then compares every file it downloads with the
+hashes that the release workflow wrote into it. The lines themselves are in
+`public/README.md`, which is the README of the public repository.
+
+- **Windows** (`windows/install.ps1`, elevated PowerShell on 64-bit Windows):
+  `install.ps1 -Version gateway-vX.Y.Z [-Url https://gw.fivo.io] [-Proxy http://host:port] [-InstallDir <folder>] [-From <folder>]`.
+  It downloads `fivo-gateway-windows-x64.exe`, `fivo-gateway-service.exe` (WinSW) and
+  `fivo-gateway-service.xml` from the release into a new temporary folder and stops on any
+  SHA-256 mismatch, before anything is copied. It copies them to the install folder, limits
+  `%ProgramData%\Fivo\Gateway` to SYSTEM and Administrators, asks for the one-time code with
+  `Read-Host -AsSecureString` and hands it to `fivo-gateway enroll --url <Url>` on standard
+  input, installs and starts the service, and prints `fivo-gateway diagnose`. There is no
+  `-Token` parameter any more. Run again with a newer `-Version` (and that release's script)
+  to upgrade in place: the service is stopped, the files are swapped, the service is
+  started; the state folder is kept. `-Proxy` is used for the download and is written to
+  the installed WinSW file as `HTTPS_PROXY`; an upgrade without `-Proxy` keeps it.
+- **Windows, removal** (`windows/uninstall.ps1`): stops and removes the service and the
+  program folder. `-RemoveState` also deletes the state folder. Rob must also revoke the
+  gateway in the Gateways tab; the script says so.
+- **Linux** (`linux/install.sh`, POSIX sh, as root):
+  `install.sh --version gateway-vX.Y.Z [--url ...] [--proxy ...] [--from <dir>]`, and
+  `--uninstall [--remove-state]`. With Docker it pulls `ghcr.io/robleo50/fivo-gateway` by
+  the digest written into the script, keeps state in the named volume `fivo-gateway`, reads
+  the code hidden, enrolls once in a throwaway container with the code on standard input,
+  and runs the container `fivo-gateway` with `--restart unless-stopped` (and `HTTPS_PROXY`
+  if given). Without Docker, or with `--from`, it checks `fivo-gateway-linux-x64.cjs`
+  against its hash and installs a systemd unit that runs it as the system user
+  `fivo-gateway` with a `0700` state folder. That path needs Node 26 on the `PATH` and
+  stops with a clear message if it is missing; it never installs Node. Both paths end with
+  `diagnose`.
+- **Source files refuse to run.** In this tree the hash tables hold placeholders. The
+  release workflow fills them (`release/pin-installers.mjs`). A script with unfilled
+  placeholders stops, unless `-From` and `-AllowUnpinned` (`--from` and `--allow-unpinned`)
+  are both given: that is for tests only and prints a loud warning. A filled script installs
+  its own version only.
+- **Signing.** The Windows executable is not signed yet. `install.ps1` carries the check
+  (Authenticode status `Valid`, signer subject containing "Linkworks Inc") behind a switch
+  that the release workflow turns on (`pin-installers.mjs --require-signature`); it is off.
+
+## Packaging and release
+
+- **Container**: `apps/gateway/Dockerfile` (Node 26 Alpine, user `node`, one volume at
+  `/var/lib/fivo-gateway`, health check on `127.0.0.1:8377/healthz`) is the image this
+  repository's CI builds. The released image is built from `public/Dockerfile`, which only
+  copies the released bundle in.
+- **Windows**: `pnpm --filter @fivo/gateway build:sea` builds `dist/fivo-gateway.exe`, a Node
+  single executable application (no Node install at the site). CI builds it on a Windows
+  runner when files under `apps/gateway`, `packages/protocol` or `packages/engine-connector`
+  change, and runs `windows/test/install-test.ps1` there.
+- **Public repository**: `robleo50/fivo-gateway` is a one-way mirror of `apps/gateway`,
+  `packages/protocol` and `packages/engine-connector`, with the files of `public/` at its
+  root (licence, README, workspace files, its own lockfile, `release.yml`). The CI job
+  `gateway-mirror` builds that tree on every run (`tools/gateway-mirror/build-tree.sh`) and
+  fails if a path is off the allow-list, a secret-looking file is present, gitleaks finds
+  anything, or the tree does not install and build by itself
+  (`tools/gateway-mirror/check-tree.sh`). Publishing the tree is not built yet.
+  `public/pnpm-lock.yaml` is the lockfile of that smaller workspace: when a dependency of
+  the three folders changes, build the tree, copy the root `pnpm-lock.yaml` into it, run
+  `pnpm install --lockfile-only` there and copy the result back; the CI job fails until
+  that is done.
+- **Release**: a tag `gateway-vX.Y.Z` pushed in the public repository runs
+  `public/.github/workflows/release.yml` there. It builds the Windows executable, fetches
+  WinSW (one pinned v2 release, checked against its upstream SHA-256 before it is renamed),
+  builds the Linux bundle, builds and pushes the image and records its digest, writes the
+  hashes and the digest into `install.ps1` and `install.sh`, writes `SHA256SUMS` over every
+  asset, adds build provenance attestations, and creates the GitHub Release. It uses no
+  secret other than `GITHUB_TOKEN`. Nothing in this repository cuts a release.
+
+## Tests
+
+`pnpm exec vitest run apps/gateway` runs everything against the fake hub and the fake Mirth
+on local ports, with a throwaway CA, certificates and signing key made in the test. Nothing
+in the tests connects anywhere else.
+
+The installers have their own tests, which install nothing: `linux/test/install-test.sh`
+(stand-ins on the `PATH`) and `windows/test/install-test.ps1` (a stand-in executable built
+in the test). Each proves that a wrong hash is refused before anything is installed, with
+the same run and the right hash as the positive control.

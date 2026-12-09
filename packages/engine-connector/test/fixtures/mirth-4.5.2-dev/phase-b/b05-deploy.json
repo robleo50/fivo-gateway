@@ -1,0 +1,17 @@
+{
+  "call": "b05-deploy",
+  "allowListEntry": "deploy-channel",
+  "method": "POST",
+  "path": "/api/channels/{channelId}/_deploy",
+  "query": {
+    "returnErrors": "true"
+  },
+  "status": 204,
+  "headers": {},
+  "timing": {
+    "connectMs": 3.9,
+    "responseMs": 145.2
+  },
+  "bodyKind": "empty",
+  "shape": null
+}

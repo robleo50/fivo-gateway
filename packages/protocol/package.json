@@ -1,0 +1,17 @@
+{
+  "name": "@fivo/protocol",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./signing": "./src/signing.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@hpke/core": "^1.10.1",
+    "zod": "^4.6.7"
+  }
+}

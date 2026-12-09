@@ -1,0 +1,17 @@
+{
+  "call": "b11-stop",
+  "allowListEntry": "stop-channel",
+  "method": "POST",
+  "path": "/api/channels/{channelId}/_stop",
+  "query": {
+    "returnErrors": "true"
+  },
+  "status": 204,
+  "headers": {},
+  "timing": {
+    "connectMs": 3.8,
+    "responseMs": 488.3
+  },
+  "bodyKind": "empty",
+  "shape": null
+}
