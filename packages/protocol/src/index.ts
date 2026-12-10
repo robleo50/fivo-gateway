@@ -215,22 +215,6 @@ export const IssueAgentTokenResponseSchema = z.strictObject({
 });
 export type IssueAgentTokenResponse = z.infer<typeof IssueAgentTokenResponseSchema>;
 
-/** The answer of the whoami tool of /mcp. */
-export const WhoamiSchema = z.strictObject({
-  agent: z.strictObject({
-    id: Uuid,
-    name: z.string(),
-    trustLevel: z.string(),
-    scope: z.strictObject({
-      level: z.enum(['organization', 'facility']),
-      orgId: Uuid,
-      facilityId: Uuid.nullable(),
-    }),
-  }),
-  organizations: z.array(z.strictObject({ id: Uuid, name: z.string() })),
-});
-export type Whoami = z.infer<typeof WhoamiSchema>;
-
 // ---------------------------------------------------------------------------------------
 // M5 slice 5a: engines, channels and channel controls.
 // ---------------------------------------------------------------------------------------
@@ -675,13 +659,14 @@ export const AuditActorTypeSchema = z.enum(['user', 'agent', 'gateway', 'system'
 /**
  * GET /orgs/:orgId/audit: newest first, 100 at a time. `before` is the `nextBefore` of the
  * page before (a seq). Filters: a time range, an actor type, an action prefix
- * (`command.` finds every command event), an engine, an outcome.
+ * (`command.` finds every command event), one actor (its id), an engine, an outcome.
  */
 export const AuditQuerySchema = z.strictObject({
   before: z.coerce.number().int().positive().optional(),
   from: z.iso.datetime().optional(),
   to: z.iso.datetime().optional(),
   actorType: AuditActorTypeSchema.optional(),
+  actorId: Uuid.optional(),
   action: z
     .string()
     .regex(/^[a-z0-9_.]{1,100}$/)
@@ -694,12 +679,18 @@ export const AuditQuerySchema = z.strictObject({
 });
 export type AuditQuery = z.infer<typeof AuditQuerySchema>;
 
-/** One event, as the table holds it. Parameters are never stored, so never returned. */
+/**
+ * One event, as the table holds it, plus the actor's name. Parameters are never stored, so
+ * never returned. `actorName` is not in the audit table: it is read at request time, under
+ * the caller's row-level security, and is null when the caller may not read the actor's row
+ * (the web app then shows the kind and a short id). It is never an e-mail address.
+ */
 export const AuditEventSchema = z.strictObject({
   seq: z.number().int().positive(),
   occurredAt: IsoTime,
   actorType: AuditActorTypeSchema,
   actorId: Uuid.nullable(),
+  actorName: z.string().nullable(),
   onBehalfOfUserId: Uuid.nullable(),
   operatorAction: z.boolean(),
   action: z.string(),

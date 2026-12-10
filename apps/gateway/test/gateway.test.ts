@@ -284,6 +284,11 @@ describe('link', () => {
     hub.setOffline(true);
     await until(() => gateway?.status().link.state !== 'up');
     hub.setConfig([await engineConfig('eng-1'), await engineConfig('eng-2')]);
+    // While the hub is away the gateway dials the WebSocket and then tries long-poll, over
+    // and over. If the hub came back between those two steps the link would come up over
+    // long-poll and stay there. This test is about the WebSocket, so long-poll stays shut:
+    // whenever the hub comes back, the next link is a WebSocket.
+    hub.blockLongPoll = true;
     let id = '';
     hub.afterProof = () => {
       id = hub.command('channel.stop', 'eng-1', { args: { channel_id: A } });

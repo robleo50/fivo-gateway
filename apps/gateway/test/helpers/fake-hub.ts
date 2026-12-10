@@ -150,6 +150,8 @@ export class FakeHub {
   lastProof: Payload<'proof'> | undefined;
   failedProofs = 0;
   blockWebSocket = false;
+  /** The long-poll routes answer 503: the WebSocket is the only way in. */
+  blockLongPoll = false;
   /** The hub's clock runs this far ahead of the machine's. */
   skewMs = 0;
   holdMs = 150;
@@ -426,6 +428,12 @@ export class FakeHub {
     if (request.url === '/gateway/renew') {
       this.enrollBodies.push(text);
       return answer(200, this.#issue(String(body.csr)));
+    }
+    if (
+      this.blockLongPoll &&
+      (request.url === '/gateway/poll' || request.url === '/gateway/send')
+    ) {
+      return answer(503, {});
     }
     if (request.url === '/gateway/poll') {
       let id = String(body.session);
