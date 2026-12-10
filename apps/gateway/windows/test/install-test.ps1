@@ -15,6 +15,12 @@ the real state folder is not touched.
 3. Pinned, with one byte changed: refused, and the install folder is never created.
 4. -AllowUnpinned: a loud warning, the enroll step is reached, the code arrives on standard
    input only, and it is in no file and no output afterwards.
+   -RemoteUpdate Off writes the switch next to install_kind=windows-service; an upgrade
+   keeps it; -RemoteUpdate On removes it.
+6. update-runner.ps1 (M8f), with a made-up state folder: no request does nothing; a staged
+   installer with another hash is not run; the host switch off stops it; a version that is
+   not strictly newer than the installed one is not run; in each case the
+   request and the staged file are removed and the outcome is written.
 5. A Windows older than Windows 10 version 1607 / Server 2016 (10.0.14393) is refused with a
    plain message before anything is copied; 10.0.14393 itself goes on.
 #>
@@ -83,6 +89,8 @@ public static class Stub {
   Set-Content -LiteralPath (Join-Path $assets 'fivo-gateway-service.exe') -Value 'made-up content, not a program' -Encoding ascii
   Copy-Item (Join-Path $gatewayDir 'windows\fivo-gateway-service.xml') $assets
   Set-Content -LiteralPath (Join-Path $assets 'fivo-gateway-linux-x64.cjs') -Value '// made-up content' -Encoding ascii
+  Copy-Item (Join-Path $gatewayDir 'windows\update-runner.ps1') $assets
+  Copy-Item (Join-Path $gatewayDir 'linux\update-runner.sh') $assets
 
   # The pinned copy is made from the installer under test, as the release workflow makes it.
   $tree = Join-Path $work 'tree'
@@ -110,7 +118,7 @@ public static class Stub {
   # 2. Positive control: the right files get past the hash check, as far as the enroll step.
   $dir2 = Join-Path $work 'program-2'
   $run = Invoke-Installer $pinned ($common + @('-InstallDir', $dir2)) $code
-  if ($run.Text -match 'Checked: the SHA-256 of all 3 files' -and (Test-Path (Join-Path $dir2 'stub-args.txt')) -and $run.Text -match 'enrollment failed' -and $run.Code -ne 0) {
+  if ($run.Text -match 'Checked: the SHA-256 of all 4 files' -and (Test-Path (Join-Path $dir2 'stub-args.txt')) -and $run.Text -match 'enrollment failed' -and $run.Code -ne 0) {
     Pass 'the right hashes get past the check, as far as the enroll step'
   }
   else { Fail "the right hashes did not get past the check (exit $($run.Code)): $($run.Text)" }
@@ -149,6 +157,96 @@ public static class Stub {
   elseif ($run.Text -notmatch 'enrollment failed' -or $run.Code -eq 0) { Fail 'a failed enrollment did not stop the install' }
   else { Pass 'unpinned with -AllowUnpinned: warned, reached enroll, the code arrived on standard input and not as an argument' }
 
+  # The install kind and the host's update switch (M8f), written before the enroll step.
+  $kindFile = Join-Path $state 'install_kind'
+  $switchFile = Join-Path $state 'remote_update'
+  if ((Test-Path $kindFile) -and (Get-Content $kindFile -Raw).Trim() -eq 'windows-service' -and -not (Test-Path $switchFile) -and (Test-Path (Join-Path $dir4 'update-runner.ps1'))) {
+    Pass 'install_kind=windows-service is written, update-runner.ps1 is installed, remote updates are on by default'
+  }
+  else { Fail 'install_kind, update-runner.ps1 or the default switch is not as expected' }
+  $dir4b = Join-Path $work 'program-4b'
+  $run = Invoke-Installer $pinned ($common + @('-InstallDir', $dir4b, '-RemoteUpdate', 'Off')) $code
+  if ((Test-Path $switchFile) -and (Get-Content $switchFile -Raw).Trim() -eq 'off' -and $run.Text -match 'Remote updates are off') {
+    Pass '-RemoteUpdate Off writes the switch'
+  }
+  else { Fail "-RemoteUpdate Off was not applied: $($run.Text)" }
+  $run = Invoke-Installer $pinned ($common + @('-InstallDir', $dir4b)) $code
+  if ((Test-Path $switchFile) -and (Get-Content $switchFile -Raw).Trim() -eq 'off') { Pass 'an upgrade without the argument keeps the switch off' }
+  else { Fail 'an upgrade lost the switch' }
+  $run = Invoke-Installer $pinned ($common + @('-InstallDir', $dir4b, '-RemoteUpdate', 'On')) $code
+  if (-not (Test-Path $switchFile) -and $run.Text -match 'Remote updates are on') { Pass '-RemoteUpdate On removes the switch' }
+  else { Fail "-RemoteUpdate On was not applied: $($run.Text)" }
+  $run = Invoke-Installer $pinned ($common + @('-InstallDir', $dir4b, '-RemoteUpdate', 'Maybe')) $code
+  if ($run.Code -ne 0) { Pass '-RemoteUpdate takes On or Off only' }
+  else { Fail '-RemoteUpdate Maybe was taken' }
+  # One byte more in update-runner.ps1: refused like any other file.
+  $wrongRunner = Join-Path $work 'assets-wrong-runner'
+  Copy-Item $assets $wrongRunner -Recurse
+  Add-Content -LiteralPath (Join-Path $wrongRunner 'update-runner.ps1') -Value '# x' -Encoding ascii
+  $dir4c = Join-Path $work 'program-4c'
+  $run = Invoke-Installer $pinned @('-Version', 'gateway-v0.0.1', '-Url', $url, '-From', $wrongRunner, '-StateDir', $state, '-InstallDir', $dir4c) $code
+  if ($run.Code -ne 0 -and $run.Text -match 'SHA-256 mismatch for update-runner\.ps1' -and -not (Test-Path $dir4c)) {
+    Pass 'a changed update-runner.ps1 is refused before anything is copied'
+  }
+  else { Fail "install.ps1 went on with a changed update-runner.ps1 (exit $($run.Code))" }
+
+  # 6. update-runner.ps1: the installed copy, a made-up state folder, a service that does not exist.
+  $runner = Join-Path $dir4 'update-runner.ps1'
+  $runnerState = Join-Path $work 'runner-state'
+  $updateDir = Join-Path $runnerState 'update'
+  New-Item -ItemType Directory -Path $updateDir | Out-Null
+  $runnerArgs = @('-StateDir', $runnerState, '-InstallDir', $dir4, '-WaitSeconds', '0', '-ServiceName', 'FivoGatewayTestNoSuchService', '-KeepTask')
+  $marker = Join-Path $work 'staged-installer-ran.txt'
+  function Set-Request([string]$Hash, [string]$Version = 'gateway-v0.0.2') {
+    $staged = Join-Path $updateDir 'install.ps1'
+    Set-Content -LiteralPath $staged -Value "Set-Content -LiteralPath '$marker' -Value ran" -Encoding ascii
+    if (-not $Hash) { $Hash = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash.ToLowerInvariant() }
+    $json = '{"version":"' + $Version + '","installer":"install.ps1","sha256":"' + $Hash + '","requested_at":1}'
+    [IO.File]::WriteAllText((Join-Path $updateDir 'request.json'), $json)
+  }
+  function Test-Cleared { -not (Test-Path (Join-Path $updateDir 'request.json')) -and -not (Test-Path (Join-Path $updateDir 'install.ps1')) }
+  function Get-Outcome { $file = Join-Path $updateDir 'outcome.json'; if (Test-Path $file) { Get-Content $file -Raw | ConvertFrom-Json } }
+
+  $run = Invoke-Installer $runner $runnerArgs ''
+  if ($run.Code -eq 0 -and -not (Get-Outcome)) { Pass 'update-runner: no request, nothing to do' }
+  else { Fail "update-runner did something without a request (exit $($run.Code)): $($run.Text)" }
+
+  Set-Request ('0' * 64)
+  $run = Invoke-Installer $runner $runnerArgs ''
+  $result = Get-Outcome
+  if ($run.Code -ne 0 -and $run.Text -match 'SHA-256 mismatch for the staged installer' -and $result.outcome -eq 'failed' -and $result.version -eq 'gateway-v0.0.2' -and $result.at -gt 1000000000000 -and (Test-Cleared) -and -not (Test-Path $marker) -and -not (Test-Path "$dir4.prev")) {
+    Pass 'update-runner: a staged installer with another hash is not run (failed), and the request is removed'
+  }
+  else { Fail "update-runner ran an installer with a wrong hash (exit $($run.Code)): $($run.Text)" }
+
+  Set-Content -LiteralPath (Join-Path $runnerState 'remote_update') -Value 'off' -Encoding ascii
+  Set-Request ''
+  $run = Invoke-Installer $runner $runnerArgs ''
+  if ($run.Code -ne 0 -and $run.Text -match 'switched off on this host' -and (Get-Outcome).outcome -eq 'failed' -and (Test-Cleared) -and -not (Test-Path $marker)) {
+    Pass 'update-runner: the host switch off stops it before anything runs'
+  }
+  else { Fail "update-runner ignored the host switch (exit $($run.Code)): $($run.Text)" }
+  Remove-Item -LiteralPath (Join-Path $runnerState 'remote_update') -Force
+
+  # Only a strictly newer version: the installed one is gateway-v0.0.1 (the file VERSION).
+  foreach ($notNewer in 'gateway-v0.0.1', 'gateway-v0.0.0') {
+    Set-Request '' $notNewer
+    $run = Invoke-Installer $runner $runnerArgs ''
+    if ($run.Code -ne 0 -and $run.Text -match 'is not newer than the installed gateway-v0\.0\.1' -and (Get-Outcome).outcome -eq 'failed' -and (Test-Cleared) -and -not (Test-Path $marker)) {
+      Pass "update-runner: a request for $notNewer, not newer than the installed version, runs nothing"
+    }
+    else { Fail "update-runner took a request for $notNewer (exit $($run.Code)): $($run.Text)" }
+  }
+
+  # The staged installer runs, the "service" never comes up: the previous files are put back.
+  Set-Request ''
+  Set-Content -LiteralPath (Join-Path $dir4 'kept.txt') -Value 'the version that ran before' -Encoding ascii
+  $run = Invoke-Installer $runner $runnerArgs ''
+  if ($run.Code -ne 0 -and (Test-Path $marker) -and (Get-Outcome).outcome -eq 'rolled_back' -and (Test-Cleared) -and (Test-Path (Join-Path "$dir4.prev" 'kept.txt')) -and (Test-Path (Join-Path $dir4 'fivo-gateway.exe'))) {
+    Pass 'update-runner: the staged installer ran, nothing linked: the previous version is put back (rolled_back)'
+  }
+  else { Fail "update-runner did not roll back (exit $($run.Code)): $($run.Text)" }
+
   # 5. An older Windows is refused first, with a plain message; the first supported one goes on.
   foreach ($old in '6.1.7601', '6.3.9600', '10.0.10240') {
     $dir5 = Join-Path $work "program-5-$old"
@@ -160,7 +258,7 @@ public static class Stub {
   }
   $dir5 = Join-Path $work 'program-5-supported'
   $run = Invoke-Installer $pinned ($common + @('-InstallDir', $dir5, '-TestOsVersion', '10.0.14393')) $code
-  if ($run.Text -match 'Checked: the SHA-256 of all 3 files' -and (Test-Path (Join-Path $dir5 'stub-args.txt'))) {
+  if ($run.Text -match 'Checked: the SHA-256 of all 4 files' -and (Test-Path (Join-Path $dir5 'stub-args.txt'))) {
     Pass 'Windows 10.0.14393 (Windows 10 version 1607, Server 2016) goes on to the install'
   }
   else { Fail "Windows 10.0.14393 was refused (exit $($run.Code)): $($run.Text)" }

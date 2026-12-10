@@ -2,12 +2,25 @@ import { generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   CanonicalJsonError,
+  DISCOVERY_FAILURE_CODES,
+  GATEWAY_TOOLS,
   MESSAGE_TYPES,
   ProtocolError,
+  REFUSAL_REASONS,
   SealError,
+  TOOLS,
   canonicalJson,
+  commandBodySchema,
   configBodySchema,
+  discoverEngineArgsSchema,
+  discoverEngineResultSchema,
+  discoveryPort,
   fromBase64Url,
+  gatewayUpdateArgsSchema,
+  hostFactsSchema,
+  isDiscoveryPort,
+  isGatewayToolName,
+  isNewerGatewayVersion,
   makeEnvelope,
   open,
   openCredentials,
@@ -251,5 +264,215 @@ describe('HPKE sealing of engine credentials', () => {
 
   it('refuses a public key of the wrong length', async () => {
     await expect(seal(new Uint8Array(31), binding, new Uint8Array(1))).rejects.toThrow(SealError);
+  });
+});
+
+describe('M8f: host facts in proof and gateway-scoped commands', () => {
+  const proof = { nonce: 'bm9uY2U', signature: 'c2ln', gateway_id: 'gw-1', version: '0.2.0' };
+  const host = {
+    hostname: 'MADE-UP-HOST-01',
+    os: 'Windows Server 2019 Standard 10.0.17763',
+    arch: 'x64',
+    addresses: ['192.0.2.15', '2001:db8::15'],
+    install_kind: 'windows-service',
+    runtime: 'node 26.14.0',
+    started_at: 1_700_000_000_000,
+    remote_update: 'allowed',
+    last_update: { version: 'gateway-v0.2.0', outcome: 'succeeded', at: 1_700_000_000_000 },
+  };
+
+  it('accepts a proof without host (an older gateway), with host, and with an empty host', () => {
+    expect(parseEnvelope(makeEnvelope('proof', proof)).payload).toEqual(proof);
+    const parsed = parseEnvelope(
+      JSON.parse(JSON.stringify(makeEnvelope('proof', { ...proof, host } as never))),
+    );
+    expect(parsed.payload).toEqual({ ...proof, host });
+    expect(hostFactsSchema.parse({})).toEqual({});
+  });
+
+  it('refuses unknown host fields and anything over the caps', () => {
+    const bad: unknown[] = [
+      { ...host, engine: 'anything' },
+      { ...host, hostname: 'h'.repeat(256) },
+      { ...host, os: 'o'.repeat(129) },
+      { ...host, addresses: Array.from({ length: 17 }, (_, at) => `192.0.2.${at}`) },
+      { ...host, addresses: ['a'.repeat(46)] },
+      { ...host, install_kind: 'snap' },
+      { ...host, remote_update: 'maybe' },
+      { ...host, last_update: { version: 'gateway-v0.2.0', outcome: 'unknown', at: 1 } },
+      { ...host, last_update: { version: 'gateway-v0.2.0', outcome: 'failed', at: 1, log: 'x' } },
+    ];
+    for (const value of bad) {
+      expect(hostFactsSchema.safeParse(value).success).toBe(false);
+      expect(() =>
+        parseEnvelope({ ...makeEnvelope('proof', proof), payload: { ...proof, host: value } }),
+      ).toThrow(/malformed proof/);
+    }
+  });
+
+  const command = { id: 'cmd-1', org_id: 'org-1', gateway_id: 'gw-1', issued_at: 1, deadline: 2 };
+
+  it('an engine tool must carry engine_id; a gateway tool must not', () => {
+    const ok = [
+      { ...command, tool: 'channel.stop', engine_id: 'eng-1' },
+      { ...command, tool: 'engine.read_status', engine_id: 'eng-1' },
+      { ...command, tool: 'gateway.update' },
+      // The name decides, not the allowlist: 8g adds gateway.discover_engine.
+      { ...command, tool: 'gateway.discover_engine' },
+    ];
+    for (const body of ok) expect(commandBodySchema.safeParse(body).success).toBe(true);
+    const refused = [
+      { ...command, tool: 'channel.stop' },
+      { ...command, tool: 'engine.read_status' },
+      { ...command, tool: 'gateway.update', engine_id: 'eng-1' },
+      { ...command, tool: 'gateway.anything', engine_id: 'eng-1' },
+    ];
+    for (const body of refused) expect(commandBodySchema.safeParse(body).success).toBe(false);
+    expect(GATEWAY_TOOLS).toEqual(['gateway.update', 'gateway.discover_engine']);
+    for (const tool of GATEWAY_TOOLS) expect(isGatewayToolName(tool)).toBe(true);
+    for (const tool of TOOLS) expect(isGatewayToolName(tool)).toBe(false);
+  });
+
+  it('lists the update refusals and reads update arguments strictly', () => {
+    for (const reason of ['update_disabled', 'not_newer', 'update_unsupported']) {
+      expect(REFUSAL_REASONS).toContain(reason);
+    }
+    const args = { version: 'gateway-v1.2.3', installer: 'install.sh', sha256: 'a'.repeat(64) };
+    expect(gatewayUpdateArgsSchema.safeParse(args).success).toBe(true);
+    const bad = [
+      { ...args, version: '1.2.3' },
+      { ...args, version: 'gateway-v1.2.3/../x' },
+      { ...args, installer: 'evil.sh' },
+      { ...args, sha256: 'A'.repeat(64) },
+      { ...args, url: 'https://example.test/x' },
+    ];
+    for (const value of bad) expect(gatewayUpdateArgsSchema.safeParse(value).success).toBe(false);
+  });
+
+  it('compares versions by number, strictly', () => {
+    expect(isNewerGatewayVersion('gateway-v0.2.0', '0.1.1')).toBe(true);
+    expect(isNewerGatewayVersion('gateway-v0.10.0', '0.9.9')).toBe(true);
+    expect(isNewerGatewayVersion('gateway-v1.0.0', 'gateway-v0.99.99')).toBe(true);
+    expect(isNewerGatewayVersion('gateway-v0.1.1', '0.1.1')).toBe(false);
+    expect(isNewerGatewayVersion('gateway-v0.1.0', '0.1.1')).toBe(false);
+    expect(isNewerGatewayVersion('latest', '0.1.1')).toBe(false);
+    expect(isNewerGatewayVersion('gateway-v9.9.9', 'unknown')).toBe(false);
+  });
+});
+
+describe('gateway.discover_engine (M8g)', () => {
+  const credentials = { enc: 'AAAA', ct: 'BBBB' };
+  const args = { engine_id: 'eng-1', base_url: 'https://192.0.2.15:8443', credentials };
+
+  it('is a gateway tool: its command carries no engine_id', () => {
+    const command = {
+      id: 'cmd-1',
+      org_id: 'org-1',
+      gateway_id: 'gw-1',
+      tool: 'gateway.discover_engine',
+      args,
+      issued_at: 1,
+      deadline: 2,
+    };
+    expect(commandBodySchema.safeParse(command).success).toBe(true);
+    expect(commandBodySchema.safeParse({ ...command, engine_id: 'eng-1' }).success).toBe(false);
+  });
+
+  it('args: an id, https://host:port and nothing else, and a sealed login', () => {
+    expect(discoverEngineArgsSchema.parse(args)).toEqual(args);
+    for (const base_url of [
+      'https://mirth.lab.example:8443',
+      'https://MIRTH-01:443',
+      'https://[2001:db8::15]:8443',
+      'https://198.51.100.20:9999',
+    ]) {
+      expect(discoverEngineArgsSchema.safeParse({ ...args, base_url }).success, base_url).toBe(
+        true,
+      );
+    }
+    for (const base_url of [
+      'http://192.0.2.15:8443',
+      'https://192.0.2.15',
+      'https://192.0.2.15:8443/',
+      'https://192.0.2.15:8443/api',
+      'https://192.0.2.15:8443?x=1',
+      'https://192.0.2.15:8443#x',
+      'https://user@192.0.2.15:8443',
+      'https://user:secret@192.0.2.15:8443',
+      'https://192.0.2.15:8443 ',
+      'https://a b:8443',
+      'https://:8443',
+      'https://host:',
+      'https://host:123456',
+      'ftp://host:8443',
+      '',
+    ]) {
+      expect(discoverEngineArgsSchema.safeParse({ ...args, base_url }).success, base_url).toBe(
+        false,
+      );
+    }
+    expect(discoverEngineArgsSchema.safeParse({ ...args, extra: 1 }).success).toBe(false);
+    expect(
+      discoverEngineArgsSchema.safeParse({ engine_id: 'eng-1', base_url: args.base_url }).success,
+    ).toBe(false);
+    for (const bad of [
+      { enc: 'AAAA' },
+      { enc: 'AA AA', ct: 'BBBB' },
+      { enc: 'AAAA', ct: 'BBBB', username: 'made-up' },
+      { enc: 'A'.repeat(1025), ct: 'BBBB' },
+      { enc: 'AAAA', ct: 'B'.repeat(8193) },
+    ]) {
+      expect(discoverEngineArgsSchema.safeParse({ ...args, credentials: bad }).success).toBe(false);
+    }
+  });
+
+  it('ports: 443 or 8000 to 9999', () => {
+    expect(discoveryPort('https://192.0.2.15:8443')).toBe(8443);
+    expect(discoveryPort('https://[2001:db8::15]:443')).toBe(443);
+    expect(discoveryPort('https://192.0.2.15')).toBeUndefined();
+    expect(discoveryPort('https://192.0.2.15:8443/x')).toBeUndefined();
+    for (const port of [443, 8000, 8443, 9999])
+      expect(isDiscoveryPort(port), String(port)).toBe(true);
+    for (const port of [0, 22, 80, 444, 3389, 5432, 7999, 10000, 65535, 8443.5, Number.NaN]) {
+      expect(isDiscoveryPort(port), String(port)).toBe(false);
+    }
+  });
+
+  it('result data: a colon-hex SHA-256, a server id and a version, nothing else', () => {
+    const fingerprint = Array.from({ length: 32 }, () => 'AB').join(':');
+    const data = {
+      fingerprint,
+      server_id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+      version: '4.5.2',
+    };
+    expect(discoverEngineResultSchema.parse(data)).toEqual(data);
+    expect(discoverEngineResultSchema.safeParse({ ...data, fingerprint: 'AB:CD' }).success).toBe(
+      false,
+    );
+    expect(
+      discoverEngineResultSchema.safeParse({
+        ...data,
+        fingerprint: fingerprint.replaceAll(':', ''),
+      }).success,
+    ).toBe(false);
+    expect(
+      discoverEngineResultSchema.safeParse({ ...data, server_id: 'made up text' }).success,
+    ).toBe(false);
+    expect(discoverEngineResultSchema.safeParse({ ...data, version: '<b>4</b>' }).success).toBe(
+      false,
+    );
+    expect(discoverEngineResultSchema.safeParse({ ...data, banner: 'made-up' }).success).toBe(
+      false,
+    );
+  });
+
+  it('failure codes are fixed', () => {
+    expect(DISCOVERY_FAILURE_CODES).toEqual([
+      'unreachable',
+      'tls_failed',
+      'not_mirth',
+      'login_refused',
+      'timeout',
+    ]);
   });
 });

@@ -4,7 +4,7 @@
 //   node pin-installers.mjs --assets <folder> --version gateway-v1.2.3 \
 //        --image-digest sha256:<64 hex> --out <folder> [--require-signature]
 //
-// <folder> holds the four release files named below. The filled install.ps1 and install.sh
+// <folder> holds the six release files named below. The filled install.ps1 and install.sh
 // go to --out; the source files are not changed. A placeholder left unfilled is an error.
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -44,6 +44,9 @@ const values = {
   '@@SHA256_SERVICE_EXE@@': sha256('fivo-gateway-service.exe'),
   '@@SHA256_SERVICE_XML@@': sha256('fivo-gateway-service.xml'),
   '@@SHA256_LINUX_CJS@@': sha256('fivo-gateway-linux-x64.cjs'),
+  // The updaters (M8f): installed files like the others, so pinned like the others.
+  '@@SHA256_UPDATE_RUNNER_SH@@': sha256('update-runner.sh'),
+  '@@SHA256_UPDATE_RUNNER_PS1@@': sha256('update-runner.ps1'),
   '@@IMAGE_DIGEST@@': digest,
 };
 

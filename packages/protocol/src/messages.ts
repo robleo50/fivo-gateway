@@ -77,19 +77,117 @@ export const CONTROL_TOOLS = [
 export const TOOLS = [...READ_TOOLS, ...CONTROL_TOOLS] as const;
 export type Tool = (typeof TOOLS)[number];
 export type ControlTool = (typeof CONTROL_TOOLS)[number];
+/**
+ * Tools addressed to the gateway itself, not to one of its engines (M8f). Their names start
+ * with `gateway.`. `gateway.discover_engine` (M8g) finds a Mirth engine that is not in the
+ * gateway's config yet.
+ */
+export const GATEWAY_TOOLS = ['gateway.update', 'gateway.discover_engine'] as const;
+export type GatewayTool = (typeof GATEWAY_TOOLS)[number];
+/** True for a tool name that is addressed to the gateway: it carries no `engine_id`. */
+export const isGatewayToolName = (tool: string): boolean => tool.startsWith('gateway.');
 
-/** The body of a signed `command`. `tool` is free text here: the gateway's allowlist decides. */
-export const commandBodySchema = z.strictObject({
-  id,
-  org_id: id,
-  gateway_id: id,
-  engine_id: id,
-  tool: z.string().min(1).max(64),
-  args: z.record(z.string(), z.unknown()).default({}),
-  issued_at: time,
-  deadline: time,
-});
+/**
+ * The body of a signed `command`. `tool` is free text here: the gateway's allowlist decides.
+ * A tool named `gateway.*` carries no `engine_id`; every other tool must carry one.
+ */
+export const commandBodySchema = z
+  .strictObject({
+    id,
+    org_id: id,
+    gateway_id: id,
+    engine_id: id.optional(),
+    tool: z.string().min(1).max(64),
+    args: z.record(z.string(), z.unknown()).default({}),
+    issued_at: time,
+    deadline: time,
+  })
+  .refine((body) => isGatewayToolName(body.tool) === (body.engine_id === undefined), {
+    message: 'a gateway tool carries no engine_id; every other tool must carry one',
+    path: ['engine_id'],
+  });
 export type CommandBody = z.infer<typeof commandBodySchema>;
+
+/** The arguments of `gateway.update`: which release, which installer, and its SHA-256. */
+export const UPDATE_INSTALLERS = ['install.sh', 'install.ps1'] as const;
+export const gatewayUpdateArgsSchema = z.strictObject({
+  version: z.string().regex(/^gateway-v\d{1,5}\.\d{1,5}\.\d{1,5}$/),
+  installer: z.enum(UPDATE_INSTALLERS),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+});
+export type GatewayUpdateArgs = z.infer<typeof gatewayUpdateArgsSchema>;
+
+/**
+ * `gateway.discover_engine` (M8g). The address of an engine to discover: https, a host name
+ * or an IP address, and a port that is always written out. No path, no query, no user part.
+ */
+export const DISCOVERY_BASE_URL =
+  /^https:\/\/(?:[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?|\[[0-9A-Fa-f:.]{2,45}\]):[0-9]{1,5}$/;
+
+/** The port of a discovery address, or undefined when the text is not such an address. */
+export function discoveryPort(baseUrl: string): number | undefined {
+  if (typeof baseUrl !== 'string' || baseUrl.length > 300 || !DISCOVERY_BASE_URL.test(baseUrl)) {
+    return undefined;
+  }
+  return Number(baseUrl.slice(baseUrl.lastIndexOf(':') + 1));
+}
+
+/** Discovery reaches only "Mirth-style" ports: 443, or 8000 to 9999. */
+export const isDiscoveryPort = (port: number): boolean =>
+  Number.isInteger(port) && (port === 443 || (port >= 8000 && port <= 9999));
+
+/**
+ * The arguments of `gateway.discover_engine`. `engine_id` is the id the engine will get; the
+ * login is sealed to this gateway with that id bound in (sealing.ts), so Fivo never holds
+ * it in plain form. The gateway checks the port again (isDiscoveryPort).
+ */
+export const discoverEngineArgsSchema = z.strictObject({
+  engine_id: id,
+  base_url: z.string().max(300).regex(DISCOVERY_BASE_URL),
+  credentials: z.strictObject({ enc: base64Url.max(1024), ct: base64Url.max(8192) }),
+});
+export type DiscoverEngineArgs = z.infer<typeof discoverEngineArgsSchema>;
+
+/**
+ * What a successful discovery answers in `result.data`: the SHA-256 of the certificate the
+ * engine presented, its server id and its version. Nothing else an engine said.
+ */
+export const discoverEngineResultSchema = z.strictObject({
+  fingerprint: z.string().regex(/^([0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}$/),
+  server_id: z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/),
+  version: z.string().regex(/^[A-Za-z0-9._+-]{1,64}$/),
+});
+export type DiscoverEngineResult = z.infer<typeof discoverEngineResultSchema>;
+
+/** Why a discovery failed (`result.reason` with status `failed`). Fixed codes, never text. */
+export const DISCOVERY_FAILURE_CODES = [
+  'unreachable',
+  'tls_failed',
+  'not_mirth',
+  'login_refused',
+  'timeout',
+] as const;
+export type DiscoveryFailureCode = (typeof DISCOVERY_FAILURE_CODES)[number];
+
+/** `gateway-v1.2.3` or `1.2.3` as three numbers; undefined when it is neither. */
+export function parseGatewayVersion(text: string): [number, number, number] | undefined {
+  const found = /^(?:gateway-v)?(\d{1,5})\.(\d{1,5})\.(\d{1,5})$/.exec(text);
+  if (found === null) return undefined;
+  return [Number(found[1]), Number(found[2]), Number(found[3])];
+}
+
+/** True when `candidate` is a strictly newer release than `running`. False if either is unreadable. */
+export function isNewerGatewayVersion(candidate: string, running: string): boolean {
+  const a = parseGatewayVersion(candidate);
+  const b = parseGatewayVersion(running);
+  if (a === undefined || b === undefined) return false;
+  for (let at = 0; at < 3; at++) {
+    const left = a[at] ?? 0;
+    const right = b[at] ?? 0;
+    if (left !== right) return left > right;
+  }
+  return false;
+}
 
 export const REFUSAL_REASONS = [
   'malformed',
@@ -102,8 +200,48 @@ export const REFUSAL_REASONS = [
   'tool_not_allowed',
   'controls_disabled',
   'bad_args',
+  // gateway.update (M8f)
+  'update_disabled',
+  'not_newer',
+  'update_unsupported',
 ] as const;
 export type RefusalReason = (typeof REFUSAL_REASONS)[number];
+
+/** How a gateway was installed. Written by the installer into the state folder. */
+export const INSTALL_KINDS = ['systemd', 'windows-service', 'docker', 'manual'] as const;
+export type InstallKind = (typeof INSTALL_KINDS)[number];
+/** The install kinds whose updater can take a `gateway.update`. */
+export const UPDATABLE_INSTALL_KINDS: readonly InstallKind[] = ['systemd', 'windows-service'];
+export const UPDATE_OUTCOMES = ['succeeded', 'rolled_back', 'failed'] as const;
+
+/**
+ * Where a gateway runs (M8f), sent in `proof`. Collected by the gateway from its own host:
+ * never anything read from an engine. Every field is optional and capped.
+ */
+export const hostFactsSchema = z.strictObject({
+  hostname: z.string().max(255).optional(),
+  /** For example `Windows Server 2019 Standard 10.0.17763`. */
+  os: z.string().max(128).optional(),
+  arch: z.string().max(32).optional(),
+  /** Non-internal IPv4 and IPv6 addresses of the host. */
+  addresses: z.array(z.string().max(45)).max(16).optional(),
+  install_kind: z.enum(INSTALL_KINDS).optional(),
+  /** For example `node 26.14.0`. */
+  runtime: z.string().max(64).optional(),
+  /** Process start, epoch milliseconds. */
+  started_at: time.optional(),
+  /** The switch on the host: `off` means this gateway refuses `gateway.update`. */
+  remote_update: z.enum(['allowed', 'off']).optional(),
+  /** What the updater wrote after its last run. */
+  last_update: z
+    .strictObject({
+      version: z.string().max(64),
+      outcome: z.enum(UPDATE_OUTCOMES),
+      at: time,
+    })
+    .optional(),
+});
+export type HostFacts = z.infer<typeof hostFactsSchema>;
 
 const connectorStateSchema = z.strictObject({
   meta_data_id: z.number().int(),
@@ -144,6 +282,8 @@ export const payloadSchemas = {
     signature: base64Url,
     gateway_id: id,
     version: z.string().max(64),
+    /** Absent from a gateway built before M8f. */
+    host: hostFactsSchema.optional(),
   }),
   config: signedSchema,
   /** Every channel of one engine. `channels` is null while the engine has never answered. */
@@ -166,7 +306,8 @@ export const payloadSchemas = {
   command: signedSchema,
   progress: z.strictObject({
     command_id: id,
-    engine_id: id,
+    /** Absent for a gateway tool. */
+    engine_id: id.optional(),
     /** The channel state on this read; `UNDEPLOYED` when the status call answers 404. */
     state: z.string().max(64),
     attempt: z.number().int().positive(),

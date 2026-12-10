@@ -109,6 +109,8 @@ jobs:
           DIGEST: ${{ steps.image.outputs.digest }}
         run: |
           set -eu
+          # The updaters are release files too: each installer holds its runner's hash.
+          cp apps/gateway/linux/update-runner.sh apps/gateway/windows/update-runner.ps1 release/
           node apps/gateway/release/pin-installers.mjs --assets release --version "$TAG" \
             --image-digest "$DIGEST" --out release
           cp apps/gateway/windows/uninstall.ps1 release/

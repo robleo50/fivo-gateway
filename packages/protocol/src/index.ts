@@ -41,8 +41,16 @@ const Email = z
 export const MembershipRoleSchema = z.enum(['admin', 'approver', 'analyst', 'auditor']);
 export type MembershipRoleName = z.infer<typeof MembershipRoleSchema>;
 
-/** Every refusal has this shape. The code says what kind; it never says why in detail. */
+/**
+ * Every refusal has this shape. The code says what kind; it never says why in detail.
+ * `reason` (M8g) is a second fixed code on a few refusals whose cause the person can fix
+ * (for example `port_not_allowed`); it is never free text.
+ */
 export const ErrorResponseSchema = z.object({
+  reason: z
+    .string()
+    .regex(/^[a-z0-9_]{1,64}$/)
+    .optional(),
   error: z.enum([
     'invalid_request',
     'invalid_credentials',
@@ -426,6 +434,62 @@ export const GatewayParamsSchema = z.object({ orgId: Uuid, gatewayId: Uuid });
 
 export const GatewayStatusSchema = z.enum(['pending', 'active', 'revoked']);
 
+/** The host facts of a gateway as the web app reads them. Every value may be unknown. */
+export const GatewayHostSchema = z.strictObject({
+  hostname: z.string().nullable(),
+  os: z.string().nullable(),
+  arch: z.string().nullable(),
+  addresses: z.array(z.string()),
+  installKind: z.enum(['systemd', 'windows-service', 'docker', 'manual']).nullable(),
+  runtime: z.string().nullable(),
+  startedAt: IsoTime.nullable(),
+  /** The switch on the host itself. */
+  remoteUpdate: z.enum(['allowed', 'off']).nullable(),
+  lastUpdate: z
+    .strictObject({
+      version: z.string(),
+      outcome: z.enum(['succeeded', 'rolled_back', 'failed']),
+      at: IsoTime,
+    })
+    .nullable(),
+});
+export type GatewayHost = z.infer<typeof GatewayHostSchema>;
+
+/**
+ * A remote update: `requested` until the gateway has staged it, `restarting` until it links
+ * again, then `succeeded` or `failed`. `reason` is a fixed code (for example `rolled_back`,
+ * `no_link_after_update`, `hash_mismatch`, `too_old`), never free text.
+ */
+export const GatewayUpdateSchema = z.strictObject({
+  commandId: Uuid,
+  version: z.string(),
+  state: z.enum(['requested', 'restarting', 'succeeded', 'failed']),
+  reason: z.string().nullable(),
+  requestedAt: IsoTime,
+  updatedAt: IsoTime,
+});
+export type GatewayUpdate = z.infer<typeof GatewayUpdateSchema>;
+
+/** PATCH /orgs/:orgId/gateways/:gatewayId: notes and the remote-update switch. Admins. */
+export const ChangeGatewayRequestSchema = z
+  .strictObject({
+    /** Empty text clears the notes. */
+    notes: z.string().max(500).optional(),
+    remoteUpdateEnabled: z.boolean().optional(),
+  })
+  .refine((body) => body.notes !== undefined || body.remoteUpdateEnabled !== undefined, {
+    message: 'nothing to change',
+  });
+export type ChangeGatewayRequest = z.infer<typeof ChangeGatewayRequestSchema>;
+
+/** POST /orgs/:orgId/gateways/:gatewayId/update answers 202. Admins. No request body. */
+export const UpdateGatewayResponseSchema = z.strictObject({
+  commandId: Uuid,
+  /** The release the gateway was asked to move to. */
+  version: z.string(),
+});
+export type UpdateGatewayResponse = z.infer<typeof UpdateGatewayResponseSchema>;
+
 export const GatewaySchema = z.strictObject({
   id: Uuid,
   facilityId: Uuid,
@@ -438,11 +502,26 @@ export const GatewaySchema = z.strictObject({
   certExpiresAt: IsoTime.nullable(),
   engineCount: z.number().int().nonnegative(),
   createdAt: IsoTime,
+  /** Where the gateway runs, as it reported at its last link (M8f). Null before that. */
+  host: GatewayHostSchema.nullable(),
+  reportedHostAt: IsoTime.nullable(),
+  /** The address the edge saw the link come from, when the edge gave one. */
+  seenFrom: z.string().nullable(),
+  /** Free text for people, at most 500 characters. */
+  notes: z.string().max(500).nullable(),
+  /** The switch in Fivo: off means no update is ever sent to this gateway. */
+  remoteUpdateEnabled: z.boolean(),
+  /** The last remote update asked for, and how it went. Null when there was none. */
+  update: GatewayUpdateSchema.nullable(),
 });
 export type GatewayResponse = z.infer<typeof GatewaySchema>;
 
 /** GET /orgs/:orgId/gateways. Every role except auditor. */
-export const GatewaysResponseSchema = z.strictObject({ gateways: z.array(GatewaySchema) });
+export const GatewaysResponseSchema = z.strictObject({
+  gateways: z.array(GatewaySchema),
+  /** The release the api would update a gateway to (`gateway-v1.2.3`), or null when not set. */
+  latestVersion: z.string().nullable(),
+});
 export type GatewaysResponse = z.infer<typeof GatewaysResponseSchema>;
 
 /** POST /orgs/:orgId/gateways: a pending gateway and its one-time enrollment token. */
@@ -478,6 +557,81 @@ export const EnrollGatewayResponseSchema = z.strictObject({
   install: GatewayInstallSchema.nullable().optional(),
 });
 export type EnrollGatewayResponse = z.infer<typeof EnrollGatewayResponseSchema>;
+
+// ---------------------------------------------------------------------------------------
+// M8 slice 8g: add a Mirth engine from the Gateways page. The gateway finds the engine's
+// certificate, server id and version itself (`gateway.discover_engine`).
+// ---------------------------------------------------------------------------------------
+
+/**
+ * POST /orgs/:orgId/gateways/:gatewayId/engine-discoveries/prepare answers 201: the id the
+ * new engine will get and the gateway's sealing public key. The browser seals the Mirth login
+ * to that key with exactly these three ids bound in. Admins at organization or operator
+ * level. No request body. The prepared id can be used once, until `expiresAt`.
+ */
+export const PrepareEngineDiscoveryResponseSchema = z.strictObject({
+  engineId: Uuid,
+  /** The gateway's X25519 public key, raw 32 bytes, base64url. Public. */
+  sealingPublicKey: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  orgId: Uuid,
+  gatewayId: Uuid,
+  expiresAt: IsoTime,
+});
+export type PrepareEngineDiscoveryResponse = z.infer<typeof PrepareEngineDiscoveryResponseSchema>;
+
+/**
+ * POST /orgs/:orgId/gateways/:gatewayId/engine-discoveries answers 202. `baseUrl` is
+ * `https://host:port` and nothing else; the port is 443 or 8000 to 9999. `credentials` is
+ * the sealed login: Fivo cannot open it. Refusals carry a `reason`: `bad_address`,
+ * `port_not_allowed`, `not_linked`, `gateway_not_active`, `not_prepared`, `name_taken`,
+ * `rate_limited`, `unknown_facility`.
+ */
+export const RequestEngineDiscoveryRequestSchema = z.strictObject({
+  engineId: Uuid,
+  name: z.string().trim().min(1).max(200),
+  baseUrl: z.string().min(1).max(300),
+  credentials: UploadEngineCredentialsRequestSchema,
+  /** Default: the gateway's facility. */
+  facilityId: Uuid.optional(),
+});
+export type RequestEngineDiscoveryRequest = z.infer<typeof RequestEngineDiscoveryRequestSchema>;
+
+export const RequestEngineDiscoveryResponseSchema = z.strictObject({ commandId: Uuid });
+export type RequestEngineDiscoveryResponse = z.infer<typeof RequestEngineDiscoveryResponseSchema>;
+
+export const EngineDiscoveryParamsSchema = z.object({
+  orgId: Uuid,
+  gatewayId: Uuid,
+  commandId: Uuid,
+});
+
+/**
+ * GET /orgs/:orgId/gateways/:gatewayId/engine-discoveries/:commandId: how a discovery is
+ * going. `working` until the gateway has answered and the engine is registered; then `added`
+ * (with the engine) or `failed` (with a fixed `code`: one of the gateway's failure codes
+ * `unreachable`, `tls_failed`, `not_mirth`, `login_refused`, `timeout`, or `too_old`,
+ * `bad_args`, `expired`, `cancelled`, `server_id_conflict`, `name_taken`, `not_registered`).
+ * Never the sealed login, never the Mirth user name.
+ */
+export const EngineDiscoverySchema = z.strictObject({
+  commandId: Uuid,
+  engineId: Uuid,
+  state: z.enum(['working', 'added', 'failed']),
+  code: z.string().nullable(),
+  /** Set when `added`. The fingerprint is the certificate SHA-256 now pinned. */
+  engine: z
+    .strictObject({
+      id: Uuid,
+      name: z.string(),
+      version: z.string().nullable(),
+      serverId: z.string(),
+      fingerprint: z.string(),
+    })
+    .nullable(),
+  /** Set when `code` is `server_id_conflict`: the engine that already has this server id. */
+  conflictEngine: z.strictObject({ id: Uuid, name: z.string() }).nullable(),
+});
+export type EngineDiscoveryResponse = z.infer<typeof EngineDiscoverySchema>;
 
 export const CommandStatusSchema = z.enum([
   'queued',

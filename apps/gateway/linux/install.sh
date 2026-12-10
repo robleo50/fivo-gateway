@@ -5,6 +5,7 @@
 # release, compares its SHA-256 with the hash Linkworks sent separately, and only then runs it:
 #
 #   sh install.sh --version gateway-v1.2.3 [--url https://gw.fivo.io] [--proxy http://host:port]
+#                 [--remote-update off|on]
 #   sh install.sh --uninstall [--remove-state]
 #
 # With Docker on the host: pulls the gateway image by the digest written into this script
@@ -16,8 +17,21 @@
 # into this script, and installs a systemd unit that runs it as its own system user with a
 # 0700 state folder. That path needs Node 26 on the PATH; this script never installs Node.
 #
-# --from <dir> uses a fivo-gateway-linux-x64.cjs already in <dir> instead of downloading
-# (offline installs; always the systemd path). The same hash is checked.
+# --from <dir> uses a fivo-gateway-linux-x64.cjs and an update-runner.sh already in <dir>
+# instead of downloading (offline installs; always the systemd path). The same hashes are
+# checked.
+#
+# Remote updates. Fivo can ask this gateway to move to a newer release: the gateway checks
+# the command signed by Fivo and leaves a request, and update-runner.sh, which this script
+# installs with two systemd units (fivo-gateway-update.path and .service, root), downloads
+# that release's install.sh itself, checks it against the release's SHA256SUMS and runs it.
+# Root trusts nothing the gateway's user can write, so this script keeps three files only
+# root can change: /etc/fivo-gateway/remote_update (the switch), /etc/fivo-gateway/proxy
+# and /opt/fivo-gateway/VERSION. To refuse every update pushed from outside, run with
+# --remote-update off (or set remote_update=off in the environment): the switch says "off",
+# the gateway refuses the command, the runner refuses the request, and the path unit is not
+# enabled. --remote-update on turns it back on; without the argument an upgrade keeps what
+# was set. With Docker the gateway is updated by pulling a newer image, never remotely.
 #
 # The enrollment code is never an argument, is never written to a file or a log, and is
 # cleared afterwards. Run again with a newer --version (and that version's script) to
@@ -28,23 +42,30 @@ set -eu
 # In the source tree these are placeholders, and the script refuses to run.
 RELEASE_VERSION='@@VERSION@@'
 CJS_SHA256='@@SHA256_LINUX_CJS@@'
+RUNNER_SHA256='@@SHA256_UPDATE_RUNNER_SH@@'
 IMAGE_DIGEST='@@IMAGE_DIGEST@@'
 # --- End of the release block. ---
 
 RELEASE_BASE='https://github.com/robleo50/fivo-gateway/releases/download'
 IMAGE_NAME='ghcr.io/robleo50/fivo-gateway'
 BUNDLE='fivo-gateway-linux-x64.cjs'
+RUNNER='update-runner.sh'
 NAME='fivo-gateway'
 STATE='/var/lib/fivo-gateway'
 PROGRAM='/opt/fivo-gateway'
-UNIT='/etc/systemd/system/fivo-gateway.service'
+UNITS='/etc/systemd/system'
 ENV_FILE='/etc/fivo-gateway.env'
+# Root-owned settings the update runner reads. The gateway's user can read the switch only.
+ETC='/etc/fivo-gateway'
 WRAPPER='/usr/local/bin/fivo-gateway'
 
 VERSION=''
 URL='https://gw.fivo.io'
 PROXY=''
 FROM=''
+# off, on, or empty: keep what the state folder says. The environment form is remote_update=off.
+REMOTE_UPDATE=${remote_update:-}
+TEST_ROOT=''
 ALLOW_UNPINNED=0
 UNINSTALL=0
 REMOVE_STATE=0
@@ -74,13 +95,29 @@ while [ "$#" -gt 0 ]; do
     --url) need_value "$@"; URL=$2; shift 2 ;;
     --proxy) need_value "$@"; PROXY=$2; shift 2 ;;
     --from) need_value "$@"; FROM=$2; shift 2 ;;
+    --remote-update) need_value "$@"; REMOTE_UPDATE=$2; shift 2 ;;
+    # Tests only, with --from: every path this script writes is put under this folder.
+    --test-root) need_value "$@"; TEST_ROOT=$2; shift 2 ;;
     --allow-unpinned) ALLOW_UNPINNED=1; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
     --remove-state) REMOVE_STATE=1; shift ;;
-    -h | --help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) stop "unknown argument: $1 (see --help)." ;;
   esac
 done
+
+if [ -n "$TEST_ROOT" ]; then
+  [ -d "$TEST_ROOT" ] || stop "--test-root: no such folder: $TEST_ROOT"
+  STATE="$TEST_ROOT$STATE"
+  PROGRAM="$TEST_ROOT$PROGRAM"
+  UNITS="$TEST_ROOT$UNITS"
+  ENV_FILE="$TEST_ROOT$ENV_FILE"
+  ETC="$TEST_ROOT$ETC"
+  WRAPPER="$TEST_ROOT$WRAPPER"
+fi
+UNIT="$UNITS/fivo-gateway.service"
+UPDATE_PATH_UNIT="$UNITS/fivo-gateway-update.path"
+UPDATE_SERVICE_UNIT="$UNITS/fivo-gateway-update.service"
 
 is_sha256() {
   [ "${#1}" -eq 64 ] || return 1
@@ -99,14 +136,16 @@ uninstall() {
     found=1
   fi
   if [ -f "$UNIT" ]; then
+    systemctl disable --now "$NAME-update.path" >/dev/null 2>&1 || true
     systemctl disable --now "$NAME.service" >/dev/null 2>&1 || true
-    rm -f "$UNIT"
+    rm -f "$UNIT" "$UPDATE_PATH_UNIT" "$UPDATE_SERVICE_UNIT"
     systemctl daemon-reload || true
     say "Removed the service $NAME."
     found=1
   fi
-  if [ -f "$PROGRAM/fivo-gateway.cjs" ]; then rm -rf "$PROGRAM"; fi
+  if [ -f "$PROGRAM/fivo-gateway.cjs" ]; then rm -rf "$PROGRAM" "$PROGRAM.prev"; fi
   rm -f "$WRAPPER" "$ENV_FILE"
+  rm -rf "$ETC"
   if [ "$found" -eq 0 ]; then say 'No Fivo gateway service or container on this machine.'; fi
   if [ "$REMOVE_STATE" -eq 1 ]; then
     if has docker && docker volume inspect "$NAME" >/dev/null 2>&1; then
@@ -177,6 +216,15 @@ install_docker() {
       stop 'enrollment failed. Run this again with a new code.'
     fi
   fi
+  # How this gateway is installed, and the host's update switch, for the gateway to report.
+  # A container is updated by pulling a newer image: it refuses a remote update either way.
+  case "$REMOTE_UPDATE" in
+    off) switch="printf 'off\\n' >$STATE/remote_update" ;;
+    on) switch="rm -f $STATE/remote_update" ;;
+    *) switch='true' ;;
+  esac
+  docker run --rm -v "$NAME:$STATE" --entrypoint /bin/sh "$image" -c "printf 'docker\\n' >$STATE/install_kind && $switch" ||
+    warn 'could not write the install kind into the state volume; the gateway reports "manual".'
   if docker container inspect "$NAME" >/dev/null 2>&1; then docker rm -f "$NAME" >/dev/null; fi
   docker run -d --name "$NAME" --restart unless-stopped -v "$NAME:$STATE" "$@" "$image" >/dev/null
   say "The gateway container $NAME is running ($VERSION)."
@@ -196,8 +244,56 @@ as_gateway_user() {
   fi
 }
 
+# The first word of a switch file, in lower case. Empty when there is none.
+switch_word() {
+  if [ -f "$1" ]; then head -n 1 "$1" | tr -d ' \t\r\n' | tr '[:upper:]' '[:lower:]'; fi
+}
+
+# Writes what the gateway reports and what the update runner trusts.
+#   <state>/install_kind             for the gateway to report.
+#   /etc/fivo-gateway/remote_update  the switch, root-owned, 0644: "allowed" or "off". The
+#                                    runner takes only this one as "allowed".
+#   /etc/fivo-gateway/proxy          root-owned, 0600: the proxy the runner downloads through.
+#   /opt/fivo-gateway/VERSION        root-owned: what is installed, for "strictly newer".
+# An install from before these files kept the switch in the state folder: an "off" there
+# is carried over once. It can never turn the switch on.
+write_host_files() {
+  printf 'systemd\n' >"$STATE/install_kind"
+  chmod 0644 "$STATE/install_kind"
+  if [ -z "$TEST_ROOT" ]; then chown "$NAME:$NAME" "$STATE/install_kind"; fi
+  install -d -m 0755 "$ETC"
+  switch=$REMOTE_UPDATE
+  if [ -z "$switch" ]; then
+    switch=on
+    if [ "$(switch_word "$ETC/remote_update")" = 'off' ] || [ "$(switch_word "$STATE/remote_update")" = 'off' ]; then
+      switch=off
+    fi
+  fi
+  if [ "$switch" = 'off' ]; then
+    printf 'off\n' >"$ETC/remote_update"
+  else
+    printf 'allowed\n' >"$ETC/remote_update"
+  fi
+  chmod 0644 "$ETC/remote_update"
+  # The old place is not kept: one switch, in one place.
+  rm -f "$STATE/remote_update"
+  rm -f "$ETC/proxy"
+  if [ -n "$PROXY" ]; then (umask 077 && printf '%s\n' "$PROXY" >"$ETC/proxy"); fi
+  printf '%s\n' "$VERSION" >"$PROGRAM/VERSION"
+  chmod 0644 "$PROGRAM/VERSION"
+}
+
+# True when the host's switch says remote updates are off.
+remote_update_off() {
+  [ "$(switch_word "$ETC/remote_update")" = 'off' ]
+}
+
 install_systemd() {
-  # 1. The bundle, in one folder: a new temporary one, or --from.
+  # An upgrade without --proxy keeps the proxy the service already had.
+  if [ -z "$PROXY" ] && [ -f "$ENV_FILE" ]; then
+    PROXY=$(sed -n 's/^HTTPS_PROXY=//p' "$ENV_FILE" | head -n 1)
+  fi
+  # 1. The bundle and the update runner, in one folder: a new temporary one, or --from.
   if [ -n "$FROM" ]; then
     [ -d "$FROM" ] || stop "--from: no such folder: $FROM"
     source_dir=$FROM
@@ -205,24 +301,31 @@ install_systemd() {
     TEMP=$(mktemp -d)
     source_dir=$TEMP
     has curl || stop 'curl is needed to download the gateway.'
-    say "Downloading $BUNDLE ..."
-    if [ -n "$PROXY" ]; then
-      curl -fsSL --proto '=https' --tlsv1.2 --proxy "$PROXY" -o "$TEMP/$BUNDLE" "$RELEASE_BASE/$VERSION/$BUNDLE" ||
-        stop "could not download $BUNDLE of $VERSION from GitHub. Nothing was installed."
-    else
-      curl -fsSL --proto '=https' --tlsv1.2 -o "$TEMP/$BUNDLE" "$RELEASE_BASE/$VERSION/$BUNDLE" ||
-        stop "could not download $BUNDLE of $VERSION from GitHub. Nothing was installed."
-    fi
+    for name in "$BUNDLE" "$RUNNER"; do
+      say "Downloading $name ..."
+      if [ -n "$PROXY" ]; then
+        curl -fsSL --proto '=https' --tlsv1.2 --proxy "$PROXY" -o "$TEMP/$name" "$RELEASE_BASE/$VERSION/$name" ||
+          stop "could not download $name of $VERSION from GitHub. Nothing was installed."
+      else
+        curl -fsSL --proto '=https' --tlsv1.2 -o "$TEMP/$name" "$RELEASE_BASE/$VERSION/$name" ||
+          stop "could not download $name of $VERSION from GitHub. Nothing was installed."
+      fi
+    done
   fi
   [ -f "$source_dir/$BUNDLE" ] || stop "missing $BUNDLE. Nothing was installed."
+  [ -f "$source_dir/$RUNNER" ] || stop "missing $RUNNER. Nothing was installed."
 
-  # 2. Check it before anything is installed.
+  # 2. Check both before anything is installed.
   if [ "$PINNED" -eq 1 ]; then
-    actual=$(sha256_of "$source_dir/$BUNDLE")
-    if [ "$actual" != "$CJS_SHA256" ]; then
-      stop "SHA-256 mismatch for $BUNDLE: expected $CJS_SHA256, got $actual. Nothing was installed."
-    fi
-    say "Checked: the SHA-256 of $BUNDLE matches $RELEASE_VERSION."
+    for pair in "$BUNDLE:$CJS_SHA256" "$RUNNER:$RUNNER_SHA256"; do
+      name=${pair%%:*}
+      expected=${pair##*:}
+      actual=$(sha256_of "$source_dir/$name")
+      if [ "$actual" != "$expected" ]; then
+        stop "SHA-256 mismatch for $name: expected $expected, got $actual. Nothing was installed."
+      fi
+    done
+    say "Checked: the SHA-256 of $BUNDLE and $RUNNER matches $RELEASE_VERSION."
   fi
 
   # 3. What the host must already have. Node is never installed from here.
@@ -241,7 +344,10 @@ install_systemd() {
   fi
   install -d -m 0755 "$PROGRAM"
   install -m 0644 "$source_dir/$BUNDLE" "$PROGRAM/fivo-gateway.cjs"
+  install -m 0755 "$source_dir/$RUNNER" "$PROGRAM/$RUNNER"
   install -d -m 0700 -o "$NAME" -g "$NAME" "$STATE"
+  install -d -m 0700 -o "$NAME" -g "$NAME" "$STATE/update"
+  write_host_files
   printf '#!/bin/sh\nexec "%s" %s/fivo-gateway.cjs "$@"\n' "$node_path" "$PROGRAM" >"$WRAPPER"
   chmod 0755 "$WRAPPER"
   if [ -n "$PROXY" ]; then
@@ -270,6 +376,29 @@ ReadWritePaths=$STATE
 [Install]
 WantedBy=multi-user.target
 UNIT_END
+  # The updater: the gateway stays unprivileged and only leaves a request in its state
+  # folder; these two units, as root, act on it (see update-runner.sh).
+  cat >"$UPDATE_PATH_UNIT" <<UNIT_END
+[Unit]
+Description=Fivo Gateway: watches for an update request staged by the gateway
+
+[Path]
+PathChanged=$STATE/update/request.json
+Unit=$NAME-update.service
+
+[Install]
+WantedBy=multi-user.target
+UNIT_END
+  cat >"$UPDATE_SERVICE_UNIT" <<UNIT_END
+[Unit]
+Description=Fivo Gateway: installs a staged update and rolls back if the new version does not link
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/bin/sh $PROGRAM/$RUNNER
+TimeoutStartSec=900
+UNIT_END
 
   # 5. Enroll once, as the gateway's user, with the code on standard input.
   if [ -f "$STATE/identity.json" ]; then
@@ -289,6 +418,13 @@ UNIT_END
   systemctl enable "$NAME.service" >/dev/null
   systemctl restart "$NAME.service"
   say "The service $NAME is running ($VERSION)."
+  if remote_update_off; then
+    systemctl disable --now "$NAME-update.path" >/dev/null 2>&1 || true
+    say 'Remote updates are off on this host: update by running a newer install.sh here.'
+  else
+    systemctl enable --now "$NAME-update.path" >/dev/null
+    say 'Remote updates are on: Fivo can move this gateway to a newer release (--remote-update off refuses that).'
+  fi
   say ''
   say 'fivo-gateway diagnose:'
   as_gateway_user "$WRAPPER" diagnose || {
@@ -319,9 +455,15 @@ case "$PROXY" in
   '' | http://*) ;;
   *) stop '--proxy is an http://host:port address.' ;;
 esac
+case "$REMOTE_UPDATE" in
+  '' | on | off) ;;
+  *) stop '--remote-update is on or off.' ;;
+esac
+[ -z "$TEST_ROOT" ] || [ -n "$FROM" ] || stop '--test-root is for tests and needs --from.'
 
 PINNED=1
 is_sha256 "$CJS_SHA256" || PINNED=0
+is_sha256 "$RUNNER_SHA256" || PINNED=0
 case "$IMAGE_DIGEST" in
   sha256:*) is_sha256 "${IMAGE_DIGEST#sha256:}" || PINNED=0 ;;
   *) PINNED=0 ;;
@@ -339,7 +481,9 @@ else
   stop 'this copy holds no release hashes (it is the source file, not a release). Use the install.sh of a release.'
 fi
 
-if [ -z "$FROM" ] && has docker; then
+# Docker when it is there, unless this host already runs the gateway as a systemd service:
+# an upgrade (by hand or by the updater) stays on the path the gateway was installed on.
+if [ -z "$FROM" ] && has docker && [ ! -f "$UNIT" ]; then
   install_docker
 else
   install_systemd

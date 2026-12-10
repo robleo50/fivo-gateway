@@ -7,6 +7,7 @@ import { configBodySchema, makeEnvelope, openCredentials } from '@fivo/protocol'
 import type { AnyEnvelope, ConfigBody, Envelope } from '@fivo/protocol';
 import { importSigningPublicKey, openSigned } from '@fivo/protocol/signing';
 import { CommandRunner } from './commands';
+import { collectHostFacts } from './host';
 import { renewCertificate } from './enroll';
 import { Link } from './link';
 import type { Logger } from './log';
@@ -14,6 +15,10 @@ import { NoCredentialsError, Poller } from './poller';
 import { DiskQueue } from './queue';
 import type { QueueLimits } from './queue';
 import { FILES } from './state';
+import { Discoverer } from './discover';
+import type { DiscovererOptions } from './discover';
+import { Updater } from './update';
+import type { UpdaterOptions } from './update';
 import type { Identity, StateDir } from './state';
 
 export interface GatewayOptions {
@@ -36,6 +41,10 @@ export interface GatewayOptions {
   /** Where HTTPS_PROXY and NO_PROXY are read from. Defaults to the process environment. */
   env?: Record<string, string | undefined>;
   queueLimits?: Partial<QueueLimits>;
+  /** Test seams of `gateway.update`: the platform, a fake release server, the task runner. */
+  update?: Pick<UpdaterOptions, 'platform' | 'installDir' | 'source' | 'run'>;
+  /** Test seams of `gateway.discover_engine`: the cap, and which ports may be reached. */
+  discover?: Pick<DiscovererOptions, 'capMs' | 'portAllowed' | 'discover'>;
 }
 
 export interface GatewayStatus {
@@ -75,6 +84,7 @@ export class Gateway {
 
   constructor(options: GatewayOptions) {
     const { state, log, timing = {} } = options;
+    const startedAt = Date.now();
     const identity = state.identity();
     if (identity === undefined)
       throw new Error('this gateway is not enrolled: run `fivo-gateway enroll`');
@@ -85,6 +95,8 @@ export class Gateway {
       hubUrl: identity.hub_url,
       gatewayId: identity.gateway_id,
       version: options.version,
+      // Read at every proof: the switch and the updater's outcome can change while running.
+      host: () => collectHostFacts(state, startedAt),
       tls: () => {
         const material = state.tls();
         // An older install without chain.pem: the leaf goes alone, which an edge that trusts
@@ -122,6 +134,21 @@ export class Gateway {
         void this.#sendResult(makeEnvelope('result', payload, this.link.hubNow())),
       readStatus: (id) => this.#readStatus(id),
       afterControl: (id) => void this.poller.poll(id),
+      update: new Updater({
+        state,
+        version: options.version,
+        log,
+        now: () => this.link.hubNow(),
+        ...(options.env === undefined ? {} : { env: options.env }),
+        ...options.update,
+      }),
+      discover: new Discoverer({
+        orgId: identity.org_id,
+        gatewayId: identity.gateway_id,
+        sealingKey: () => state.sealingPrivateKey(),
+        log,
+        ...options.discover,
+      }),
       log,
       ...(timing.repollMs === undefined ? {} : { repollMs: timing.repollMs }),
     });

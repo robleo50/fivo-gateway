@@ -1,14 +1,20 @@
 /**
  * The command runner. A command runs only if every check of the design note passes, in this
- * order: signature under the pinned key; own organization and gateway, engine in the config;
- * deadline not passed in hub time; id not seen before; tool on the local allowlist and, for
- * controls, controls turned on for that engine. Anything else is reported as `refused` with
- * the reason. A control is sent once and never retried; afterwards the channel's status is
+ * order: signature under the pinned key; own organization and gateway, engine in the config
+ * (engine tools only); deadline not passed in hub time; id not seen before; tool on the local
+ * allowlist and, for controls, controls turned on for that engine. A gateway tool
+ * (`gateway.update`, M8f; `gateway.discover_engine`, M8g) names no engine and has its own
+ * checks after the first four (see update.ts and discover.ts). Anything else is reported as `refused` with the reason. A control is sent once and never retried; afterwards the channel's status is
  * re-read every 2 s until the expected state or the deadline, with a `progress` each time.
  */
 import type { KeyObject } from 'node:crypto';
 import type { ControlAction, EngineSession } from '@fivo/engine-connector';
-import { CONTROL_TOOLS, channelIdSchema, commandBodySchema } from '@fivo/protocol';
+import {
+  CONTROL_TOOLS,
+  channelIdSchema,
+  commandBodySchema,
+  isGatewayToolName,
+} from '@fivo/protocol';
 import type {
   CommandBody,
   ControlTool,
@@ -50,6 +56,22 @@ export interface RunnerDeps {
   readStatus: (engineId: string) => Promise<Record<string, unknown>>;
   /** Called after a control so the poller reports the new state. */
   afterControl: (engineId: string) => void;
+  /** `gateway.update`. Without it the tool is not on the allowlist. */
+  update?: {
+    check: (args: Record<string, unknown>) => RefusalReason | undefined;
+    run: (args: Record<string, unknown>) => Promise<Omit<Payload<'result'>, 'command_id' | 'at'>>;
+  };
+  /**
+   * `gateway.discover_engine` (M8g). Without it the tool is not on the allowlist. It needs
+   * no engine in the config: it is how an engine gets there.
+   */
+  discover?: {
+    check: (args: Record<string, unknown>) => RefusalReason | undefined;
+    run: (
+      args: Record<string, unknown>,
+      commandId: string,
+    ) => Promise<Omit<Payload<'result'>, 'command_id' | 'at'>>;
+  };
   log: Logger;
   repollMs?: number;
 }
@@ -95,10 +117,17 @@ export class CommandRunner {
     });
     let outcome: Omit<Payload<'result'>, 'command_id' | 'at'>;
     try {
-      outcome =
-        command.tool === 'engine.read_status'
-          ? { status: 'ok', data: await this.#deps.readStatus(command.engine_id) }
-          : await this.#control(command, command.tool as ControlTool);
+      if (command.tool === 'gateway.update' && this.#deps.update !== undefined) {
+        outcome = await this.#deps.update.run(command.args);
+      } else if (command.tool === 'gateway.discover_engine' && this.#deps.discover !== undefined) {
+        outcome = await this.#deps.discover.run(command.args, command.id);
+      } else if (command.engine_id === undefined) {
+        outcome = { status: 'failed', reason: 'engine_error' };
+      } else if (command.tool === 'engine.read_status') {
+        outcome = { status: 'ok', data: await this.#deps.readStatus(command.engine_id) };
+      } else {
+        outcome = await this.#control(command, command.engine_id, command.tool as ControlTool);
+      }
     } catch (error) {
       const code = (error as { code?: unknown }).code;
       outcome = { status: 'failed', reason: typeof code === 'string' ? code : 'engine_error' };
@@ -123,11 +152,12 @@ export class CommandRunner {
     const parsed = commandBodySchema.safeParse(opened.body);
     if (!parsed.success) return refuse('malformed');
     const command = parsed.data;
-    // 2. Addressed to this gateway, for an engine in its config.
+    // 2. Addressed to this gateway and, for an engine tool, for an engine in its config.
     if (command.org_id !== deps.orgId) return refuse('wrong_org');
     if (command.gateway_id !== deps.gatewayId) return refuse('wrong_gateway');
-    const engine = deps.engine(command.engine_id);
-    if (engine === undefined) return refuse('unknown_engine');
+    const gatewayTool = isGatewayToolName(command.tool);
+    const engine = command.engine_id === undefined ? undefined : deps.engine(command.engine_id);
+    if (!gatewayTool && engine === undefined) return refuse('unknown_engine');
     // 3. Not late, by the hub's clock.
     const now = deps.hubNow();
     if (command.deadline <= now) return refuse('deadline_passed');
@@ -136,7 +166,20 @@ export class CommandRunner {
     if (this.#seen.has(command.id)) return refuse('replayed');
     this.#seen.set(command.id, command.deadline);
     deps.state.write(FILES.seen, JSON.stringify(Object.fromEntries(this.#seen)), 0o600);
-    // 5. On the allowlist; controls only where they are turned on.
+    // 5. On the allowlist. A gateway tool: its own checks, in their order.
+    if (gatewayTool) {
+      const handler =
+        command.tool === 'gateway.update'
+          ? deps.update
+          : command.tool === 'gateway.discover_engine'
+            ? deps.discover
+            : undefined;
+      if (handler === undefined) return refuse('tool_not_allowed');
+      const refused = handler.check(command.args);
+      return refused === undefined ? { command } : refuse(refused);
+    }
+    if (engine === undefined) return refuse('unknown_engine');
+    // Controls only where they are turned on.
     const isControl = (CONTROL_TOOLS as readonly string[]).includes(command.tool);
     if (!isControl && command.tool !== 'engine.read_status') return refuse('tool_not_allowed');
     if (isControl && !engine.controls_enabled) return refuse('controls_disabled');
@@ -148,10 +191,11 @@ export class CommandRunner {
 
   async #control(
     command: CommandBody,
+    engineId: string,
     tool: ControlTool,
   ): Promise<Omit<Payload<'result'>, 'command_id' | 'at'>> {
     const { hubNow, repollMs = 2000 } = this.#deps;
-    const session = this.#deps.session(command.engine_id);
+    const session = this.#deps.session(engineId);
     if (session === undefined) return { status: 'failed', reason: 'engine_not_ready' };
     const channelId = String(command.args.channel_id).toLowerCase();
     const read = async (): Promise<string> =>
@@ -167,19 +211,19 @@ export class CommandRunner {
     try {
       await session.control(CONTROLS[tool].action, channelId);
     } finally {
-      this.#deps.afterControl(command.engine_id);
+      this.#deps.afterControl(engineId);
     }
     for (let attempt = 1; ; attempt++) {
       const state = await read();
       this.#deps.progress({
         command_id: command.id,
-        engine_id: command.engine_id,
+        engine_id: engineId,
         state,
         attempt,
         at: hubNow(),
       });
       if (CONTROLS[tool].done(state)) {
-        this.#deps.afterControl(command.engine_id);
+        this.#deps.afterControl(engineId);
         return { status: 'ok', final_state: state };
       }
       if (this.#cancelled.has(command.id)) return { status: 'cancelled', final_state: state };

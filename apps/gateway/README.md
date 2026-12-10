@@ -174,6 +174,12 @@ Where to run it:
   that same path in the prompt first. From a prompt that is not elevated it answers "not
   enrolled", because it cannot read the folder. The service keeps running meanwhile.
 
+**From slice 8g, sealing on the host is a fallback.** The normal way to add an engine is
+"Add Mirth engine" on the Gateways page of the web app: the login is sealed in the browser
+to this gateway's key, and the gateway finds the engine's certificate, server id and
+version itself (`gateway.discover_engine`). Use `seal-credentials` on the host only for a
+gateway older than 8g, or when the login must not be typed into a browser.
+
 ### tools/seal-credentials (for the test engine)
 
 `tools/seal-credentials` seals from a local file with the ids and key given by hand. It is
@@ -286,6 +292,74 @@ no space in it, or nothing is sent.
 - **Signing.** The Windows executable is not signed yet. `install.ps1` carries the check
   (Authenticode status `Valid`, signer subject containing "Linkworks Inc") behind a switch
   that the release workflow turns on (`pin-installers.mjs --require-signature`); it is off.
+
+## Remote update
+
+From 0.2.0 an admin in Fivo can ask a gateway to update itself to the release Fivo is set to
+(`gateway.update`, a signed command addressed to the gateway, not to an engine). The gateway
+never runs an installer itself and never takes a download address from the command.
+
+What the gateway checks, in this order, after the signature, addressee, deadline and replay
+checks of every command:
+
+1. `update_disabled`: the local switch is off (below).
+2. `not_newer`: the version asked for is not strictly newer than the running one.
+3. `update_unsupported`: the install kind has no updater (`docker`, `manual`, or unknown).
+4. `bad_args`: the installer named is not the one of this platform.
+
+Then it downloads `install.sh` or `install.ps1` of that release from
+`https://github.com/robleo50/fivo-gateway/releases/download/<version>/` (https only, redirects
+only to `github.com`, `objects.githubusercontent.com` and
+`release-assets.githubusercontent.com`, at most 1 MB, through the proxy settings of the link),
+compares its SHA-256 with the one in the signed command (`hash_mismatch` removes the file),
+stages it in `<state>/update/` and writes `<state>/update/request.json`. It answers
+`{staged_version}`; Fivo shows "restarting" until the gateway links again with the new version.
+
+On Linux the gateway runs unprivileged and the updater runs as root, so **root trusts nothing
+the gateway's user can write**. The request is only a wish, "update to version X". The root
+runner never reads the staged file: it downloads that release's `install.sh` and `SHA256SUMS`
+itself (https only, into a folder only root can reach), requires the installer's SHA-256 to
+equal the `install.sh` line of `SHA256SUMS` and the hash in the request, requires the version
+to be strictly newer than the installed one, and reads the switch, the proxy and the installed
+version only from root-owned files. The gateway's own download and check make its answer to
+Fivo informative; nothing of it is run by root.
+
+### The local switch
+
+`off` refuses every remote update on this host, whatever Fivo is set to. Set it with the
+installer (`--remote-update off` on Linux, `-RemoteUpdate Off` on Windows; `on`/`On` turns it
+back). The gateway reports the switch in its host facts.
+
+| Install         | Where the switch is                                                                                                                                                                                  |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Linux service   | `/etc/fivo-gateway/remote_update`: `allowed` or `off`, root-owned, readable by the gateway. The root runner takes only this file as "allowed"; missing means off. `off` also disables the path unit. |
+| Windows service | `<state>\remote_update` holding `off`; missing means allowed.                                                                                                                                        |
+| Docker          | `remote_update` in the state volume (a container refuses a remote update either way).                                                                                                                |
+
+On Linux a file `<state>/remote_update` holding `off` (where the switch was before) still
+counts as off, for the gateway and for the runner. It can never turn the switch on: either
+place says off, it is off.
+
+### Updater files
+
+| File                               | Where                        | What it does                                                                                                                                                                                                                                                                                                                              |
+| ---------------------------------- | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `update-runner.sh`                 | `/opt/fivo-gateway`          | Root. Takes the version from the request, downloads `install.sh` and `SHA256SUMS` of that release itself and checks them, keeps the old program in `/opt/fivo-gateway.prev`, runs the installer, waits for the link, rolls back if it does not come.                                                                                      |
+| `fivo-gateway-update.path`         | `/etc/systemd/system`        | Watches `<state>/update/request.json`.                                                                                                                                                                                                                                                                                                    |
+| `fivo-gateway-update.service`      | `/etc/systemd/system`        | One-shot, root: runs `update-runner.sh`.                                                                                                                                                                                                                                                                                                  |
+| `/etc/fivo-gateway/remote_update`  | root-owned, 0644             | The switch: `allowed` or `off`.                                                                                                                                                                                                                                                                                                           |
+| `/etc/fivo-gateway/proxy`          | root-owned, 0600             | The proxy the runner downloads through (only when the gateway was installed with `--proxy`).                                                                                                                                                                                                                                              |
+| `/opt/fivo-gateway/VERSION`        | root-owned                   | The installed release, for "strictly newer".                                                                                                                                                                                                                                                                                              |
+| `/var/log/fivo-gateway-update.log` | root-owned                   | The installer's output of the last update.                                                                                                                                                                                                                                                                                                |
+| `update-runner.ps1`                | the install folder (Windows) | As SYSTEM, started by the one-time scheduled task "Fivo Gateway Update", which it removes: checks the staged installer's hash, requires a version strictly newer than the file `VERSION` in the install folder, keeps the old folder, installs, waits, rolls back. The service is LocalSystem already, so there is no boundary to defend. |
+
+Both runners write `<state>/update/outcome.json` (`succeeded`, `rolled_back` or `failed`); the
+gateway reports it as `last_update`. `install_kind` in the state folder (`systemd`,
+`windows-service`, `docker`, `manual`) is written by the installer. A gateway in Docker is
+updated on its host with the new install line. Both runners are release assets and are pinned
+by hash in the installers, like the executables.
+
+A gateway installed before 0.2.0 has no updater: run the new install line on its host once.
 
 ## Packaging and release
 

@@ -146,6 +146,8 @@ export class FakeHub {
   readonly sessionKinds: string[] = [];
   sealingPublicKey = '';
   proofs = 0;
+  /** The payload of the last proof that held. */
+  lastProof: Payload<'proof'> | undefined;
   failedProofs = 0;
   blockWebSocket = false;
   /** The hub's clock runs this far ahead of the machine's. */
@@ -304,10 +306,10 @@ export class FakeHub {
     this.#session?.deliver(value as AnyEnvelope);
   }
 
-  /** Sends a signed command and returns its id. */
+  /** Sends a signed command and returns its id. A null engine: a gateway tool, no engine_id. */
   command(
     tool: string,
-    engineId: string,
+    engineId: string | null,
     overrides: Record<string, unknown> = {},
     key = this.commandKeys.privateKey,
   ): string {
@@ -316,7 +318,7 @@ export class FakeHub {
       id,
       org_id: this.orgId,
       gateway_id: this.gatewayId,
-      engine_id: engineId,
+      ...(engineId === null ? {} : { engine_id: engineId }),
       tool,
       args: {},
       issued_at: this.now(),
@@ -390,6 +392,7 @@ export class FakeHub {
         return session.close();
       }
       session.proved = true;
+      this.lastProof = envelope.payload;
       this.proofs++;
       this.sessionKinds.push(session.kind);
       this.#session = session;

@@ -8,9 +8,10 @@ runs it. The gateway does not have to run on the engine's own machine: any such 
 reaches the engine works.
 
   install.ps1 -Version gateway-v1.2.3 [-Url https://gw.fivo.io] [-Proxy http://host:port]
+              [-RemoteUpdate Off|On]
 
 What it does:
-  1. Downloads the three release files for that version into a new temporary folder and
+  1. Downloads the four release files for that version into a new temporary folder and
      compares each with the SHA-256 written into this script when the release was built.
      Any mismatch stops the install before anything is copied.
   2. Copies them to the install folder. The state folder %ProgramData%\Fivo\Gateway is
@@ -26,6 +27,13 @@ is stopped, the files are swapped, the service is started. The state folder is k
 
 -From <folder> uses files already in a folder instead of downloading (offline installs). The
 same hashes are checked.
+
+Remote updates. Fivo can ask this gateway to move to a newer release: the gateway downloads
+that release's install.ps1, compares it with the SHA-256 in a command signed by Fivo, and
+starts update-runner.ps1 (copied to the install folder by this script) through a one-time
+scheduled task. To refuse every update pushed from outside, run with -RemoteUpdate Off: the
+word "off" is written to the state folder and the gateway refuses the command.
+-RemoteUpdate On turns it back on; without the argument an upgrade keeps what was set.
 #>
 param(
   [Parameter(Mandatory = $true)][string]$Version,
@@ -33,6 +41,8 @@ param(
   [string]$Proxy,
   [string]$InstallDir = (Join-Path $env:ProgramFiles 'Fivo\Gateway'),
   [string]$From,
+  # Off: this gateway refuses updates sent by Fivo. On: allows them again. Not given: kept.
+  [ValidateSet('', 'On', 'Off')][string]$RemoteUpdate = '',
   # Tests only. Runs a script whose hashes were never filled in, with files from -From.
   [switch]$AllowUnpinned,
   # Tests only, with -From. The service always uses %ProgramData%\Fivo\Gateway.
@@ -69,6 +79,7 @@ $ReleaseHashes = @{
   'fivo-gateway-windows-x64.exe' = '@@SHA256_WINDOWS_EXE@@'
   'fivo-gateway-service.exe'     = '@@SHA256_SERVICE_EXE@@'
   'fivo-gateway-service.xml'     = '@@SHA256_SERVICE_XML@@'
+  'update-runner.ps1'            = '@@SHA256_UPDATE_RUNNER_PS1@@'
 }
 # Off until Linkworks signs the executables. The release workflow turns it on.
 $RequireSignature = $false # @@REQUIRE_SIGNATURE@@
@@ -81,6 +92,7 @@ $Files = [ordered]@{
   'fivo-gateway-windows-x64.exe' = 'fivo-gateway.exe'
   'fivo-gateway-service.exe'     = 'fivo-gateway-service.exe'
   'fivo-gateway-service.xml'     = 'fivo-gateway-service.xml'
+  'update-runner.ps1'            = 'update-runner.ps1'
 }
 $ServiceName = 'FivoGateway'
 
@@ -195,6 +207,17 @@ try {
   New-Item -ItemType Directory -Force -Path $state | Out-Null
   & icacls $state /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
   if ($LASTEXITCODE -ne 0) { Stop-Install 'could not restrict the state folder.' }
+  # How this gateway is installed, and the host's update switch, for the gateway to report.
+  Set-Content -LiteralPath (Join-Path $state 'install_kind') -Value 'windows-service' -Encoding ascii
+  # What is installed, for the updater's "strictly newer" check.
+  Set-Content -LiteralPath (Join-Path $InstallDir 'VERSION') -Value $Version -Encoding ascii
+  $switchFile = Join-Path $state 'remote_update'
+  if ($RemoteUpdate -eq 'Off') { Set-Content -LiteralPath $switchFile -Value 'off' -Encoding ascii }
+  elseif ($RemoteUpdate -eq 'On') { Remove-Item -LiteralPath $switchFile -Force -ErrorAction SilentlyContinue }
+  if ((Test-Path -LiteralPath $switchFile) -and ((Get-Content -LiteralPath $switchFile -Raw).Trim().ToLowerInvariant() -eq 'off')) {
+    Write-Host 'Remote updates are off on this host: update by running a newer install.ps1 here.'
+  }
+  else { Write-Host 'Remote updates are on: Fivo can move this gateway to a newer release (-RemoteUpdate Off refuses that).' }
 
   # 8. Enroll once. The code goes to the gateway on standard input, never as an argument.
   $gateway = Join-Path $InstallDir 'fivo-gateway.exe'

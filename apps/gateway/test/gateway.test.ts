@@ -439,6 +439,40 @@ describe('commands', () => {
     },
   );
 
+  it('proof carries the host facts, and gateway.update over the link needs no engine and is refused by its own checks', async () => {
+    await running();
+    const host = hub.lastProof?.host;
+    expect(host).toMatchObject({
+      hostname: os.hostname(),
+      arch: process.arch,
+      install_kind: 'manual',
+      remote_update: 'allowed',
+      runtime: `node ${process.version.slice(1)}`,
+    });
+    expect(host?.started_at).toBeGreaterThan(0);
+    expect(host?.addresses?.length ?? 0).toBeLessThanOrEqual(16);
+    const args = { version: 'gateway-v99.0.0', installer: 'install.sh', sha256: 'a'.repeat(64) };
+    const id = hub.command('gateway.update', null, { args });
+    expect(await hub.waitFor('result', (r) => r.command_id === id)).toMatchObject({
+      status: 'refused',
+      // This gateway runs as version `test`: a version that cannot be read is never older.
+      reason: 'not_newer',
+    });
+    // A gateway tool that names an engine, and an engine tool that names none: malformed.
+    const withEngine = hub.command('gateway.update', 'eng-1', { args });
+    expect((await hub.waitFor('result', (r) => r.command_id === withEngine)).reason).toBe(
+      'malformed',
+    );
+    const without = hub.command('channel.stop', null, { args: { channel_id: A } });
+    expect((await hub.waitFor('result', (r) => r.command_id === without)).reason).toBe('malformed');
+    // A gateway tool that is not on the allowlist.
+    const unknown = hub.command('gateway.reboot', null);
+    expect((await hub.waitFor('result', (r) => r.command_id === unknown)).reason).toBe(
+      'tool_not_allowed',
+    );
+    expect(controls()).toBe(0);
+  });
+
   it('refuses a replayed id (replayed), also after a restart', async () => {
     await running();
     const id = hub.command('engine.read_status', 'eng-1', {

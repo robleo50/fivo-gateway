@@ -23,7 +23,7 @@ import {
   pollResponseSchema,
   toBase64Url,
 } from '@fivo/protocol';
-import type { AnyEnvelope, MessageType, Payload } from '@fivo/protocol';
+import type { AnyEnvelope, HostFacts, MessageType, Payload } from '@fivo/protocol';
 import { proofBytes } from '@fivo/protocol/signing';
 import type { Logger } from './log';
 import { agentFor, describeProxy, proxyFor } from './proxy';
@@ -38,6 +38,8 @@ export interface LinkOptions {
   hubUrl: string;
   gatewayId: string;
   version: string;
+  /** Where this gateway runs, read at each proof (M8f). Undefined: `proof` goes without it. */
+  host?: () => HostFacts | undefined;
   tls: () => TlsMaterial;
   onMessage: (envelope: AnyEnvelope) => void;
   onUp: () => void;
@@ -325,6 +327,7 @@ export class Link {
 
   async #prove(nonce: string, transport: Transport, up: () => void): Promise<void> {
     const key = createPrivateKey(this.#options.tls().key);
+    const host = this.#options.host?.();
     const proof = makeEnvelope(
       'proof',
       {
@@ -332,6 +335,7 @@ export class Link {
         signature: toBase64Url(sign('sha256', proofBytes(nonce), key)),
         gateway_id: this.#options.gatewayId,
         version: this.#options.version,
+        ...(host === undefined ? {} : { host }),
       },
       this.hubNow(),
     );
