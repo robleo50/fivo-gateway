@@ -25,7 +25,31 @@ export const AGENT_READ_LIMITS = {
   maxCursorLength: 512,
 } as const;
 
-/** The nine tools. `fivo_` and underscores: valid in every MCP client (question 1). */
+export const HISTORY_GRANULARITIES = ['minute', 'hour', 'day'] as const;
+export type HistoryGranularity = (typeof HISTORY_GRANULARITIES)[number];
+
+const DAY_SECONDS = 24 * 60 * 60;
+
+/**
+ * The bounds of every history read (M9 slice 9b), for people and agents alike. A range
+ * longer than its maximum span is refused with a fixed code, never cut: one call cannot
+ * scan a year of minute rows. Per channel the bucket count of a range is at most
+ * 1,440 (minute), 744 (hour) or 1,100 (day).
+ */
+export const HISTORY_LIMITS = {
+  /** The longest range per counter granularity, in seconds. */
+  maxSpanSeconds: { minute: DAY_SECONDS, hour: 31 * DAY_SECONDS, day: 1100 * DAY_SECONDS },
+  /** The range when `from` is left out: this much before `to`. */
+  defaultSpanSeconds: { minute: 60 * 60, hour: DAY_SECONDS, day: 30 * DAY_SECONDS },
+  /** Engine history (state changes and link events): the longest range. */
+  engineMaxSpanSeconds: 1100 * DAY_SECONDS,
+  /** Engine history: the range when `from` is left out. */
+  engineDefaultSpanSeconds: 7 * DAY_SECONDS,
+  /** The web routes answer at most this many state changes or link events, newest first. */
+  maxEvents: 1000,
+} as const;
+
+/** The fourteen tools. `fivo_` and underscores: valid in every MCP client (question 1). */
 export const AGENT_TOOL_NAMES = [
   'fivo_whoami',
   'fivo_list_organizations',
@@ -36,6 +60,13 @@ export const AGENT_TOOL_NAMES = [
   'fivo_fleet_status',
   'fivo_channel_statistics',
   'fivo_list_audit_events',
+  // M9c: alerts (docs/design/m9-alerting-history.md, section 7.2).
+  'fivo_list_alerts',
+  'fivo_get_alert',
+  'fivo_alert_history',
+  // M9 slice 9b: history.
+  'fivo_channel_history',
+  'fivo_engine_history',
 ] as const;
 export type AgentToolName = (typeof AGENT_TOOL_NAMES)[number];
 
@@ -60,6 +91,10 @@ export const AGENT_TOOL_ERRORS = {
   unknown_tool: 'no such tool',
   /** The read or the audit append failed; the answer carries no rows (slice 7b). */
   internal_error: 'internal error',
+  /** A history range longer than HISTORY_LIMITS allows (slice 9b). */
+  range_too_long: 'range too long for this granularity',
+  /** A history range whose `from` is not before its `to` (slice 9b). */
+  range_invalid: 'from must be before to',
 } as const;
 export type AgentToolErrorCode = keyof typeof AGENT_TOOL_ERRORS;
 
@@ -166,6 +201,47 @@ const AgentChannel = z.strictObject({
   lastSeenAt: Time,
 });
 
+const AlertKind = z.enum([
+  'channel_state',
+  'error_count',
+  'queue_depth',
+  'no_messages',
+  'engine_stale',
+  'gateway_link_down',
+  'cert_pin_change',
+]);
+const AlertSeverity = z.enum(['warning', 'critical']);
+const AlertStatus = z.enum(['pending', 'firing', 'acknowledged', 'resolved']);
+
+/** An alert as an agent sees it: ids, names, fixed words, numbers and times. */
+const AgentAlert = z.strictObject({
+  id: Id,
+  /** The organization's number for the alert; null while it is pending. */
+  number: z.number().int().positive().nullable(),
+  kind: AlertKind,
+  severity: AlertSeverity,
+  status: AlertStatus,
+  targetType: z.enum(['channel', 'engine', 'gateway']),
+  engineId: Id.nullable(),
+  engineName: Text.nullable(),
+  channelRowId: Id.nullable(),
+  channelName: Text.nullable(),
+  gatewayId: Id.nullable(),
+  gatewayName: Text.nullable(),
+  pendingSince: Time,
+  firedAt: Time.nullable(),
+  acknowledged: z.boolean(),
+  acknowledgedAt: Time.nullable(),
+  resolvedAt: Time.nullable(),
+  resolveReason: Text.nullable(),
+  silenced: z.boolean(),
+  flapping: z.boolean(),
+  /** No fresh data for the target since then: its gateway or engine is not answering. */
+  noDataSince: Time.nullable(),
+  /** The observed number and the rule's threshold, for the kinds that have them. */
+  observed: z.record(z.string().max(32), z.number()),
+});
+
 // ---------------------------------------------------------------------------------------
 // Inputs
 // ---------------------------------------------------------------------------------------
@@ -207,6 +283,53 @@ export const AgentToolInputSchemas = {
     actionPrefix: z.string().min(1).max(AGENT_READ_LIMITS.maxNameLength).optional(),
     actorType: z.enum(['user', 'agent', 'gateway', 'system']).optional(),
     engineId: Id.optional(),
+    limit,
+    cursor,
+  }),
+  fivo_list_alerts: z.strictObject({
+    organizationId,
+    /** Left out: the open alerts (firing and acknowledged). */
+    status: z.enum(['open', 'firing', 'acknowledged', 'pending']).default('open'),
+    severity: AlertSeverity.optional(),
+    engineId: Id.optional(),
+    kind: AlertKind.optional(),
+    limit,
+    cursor,
+  }),
+  /** Exactly one of alertId and number (both or neither is invalid input). */
+  fivo_get_alert: z.strictObject({
+    organizationId,
+    alertId: Id.optional(),
+    number: z.number().int().positive().optional(),
+  }),
+  fivo_alert_history: z.strictObject({
+    organizationId,
+    from: Time,
+    to: Time,
+    kind: AlertKind.optional(),
+    engineId: Id.optional(),
+    channelRowId: Id.optional(),
+    limit,
+    cursor,
+  }),
+  fivo_channel_history: z.strictObject({
+    organizationId,
+    channelRowId: Id,
+    /** Left out: `to` minus the default span of the granularity. */
+    from: Time.optional(),
+    /** Left out: now. */
+    to: Time.optional(),
+    granularity: z.enum(HISTORY_GRANULARITIES).default('hour'),
+    /** Both lists, only the state changes, or only the counter buckets. */
+    include: z.enum(['both', 'transitions', 'counters']).default('both'),
+    limit,
+    cursor,
+  }),
+  fivo_engine_history: z.strictObject({
+    organizationId,
+    engineId: Id,
+    from: Time.optional(),
+    to: Time.optional(),
     limit,
     cursor,
   }),
@@ -309,6 +432,84 @@ export const AgentToolOutputSchemas = {
         engineId: Id.nullable(),
         outcome: Text,
         durationMs: Count.nullable(),
+      }),
+    ),
+    nextCursor: NextCursor,
+  }),
+  fivo_list_alerts: z.strictObject({ alerts: z.array(AgentAlert), nextCursor: NextCursor }),
+  fivo_get_alert: z.strictObject({
+    alert: AgentAlert.extend({
+      /** Acknowledge notes are left out; actors are named by id only. */
+      timeline: z.array(
+        z.strictObject({
+          at: Time,
+          fromStatus: AlertStatus.nullable(),
+          toStatus: AlertStatus,
+          actorType: z.enum(['worker', 'user']),
+          actorId: Id.nullable(),
+          reason: Text,
+        }),
+      ),
+    }),
+  }),
+  fivo_alert_history: z.strictObject({
+    alerts: z.array(AgentAlert.extend({ durationSeconds: Count.nullable() })),
+    nextCursor: NextCursor,
+  }),
+  fivo_channel_history: z.strictObject({
+    channel: z.strictObject({ id: Id, name: Text, engineId: Id }),
+    /** The range read, as resolved (defaults filled in). */
+    from: Time,
+    to: Time,
+    granularity: z.enum(HISTORY_GRANULARITIES),
+    /** Newest first. `fromState` is null for the channel's first sighting. */
+    transitions: z.array(
+      z.strictObject({
+        at: Time,
+        fromState: Text.nullable(),
+        toState: Text,
+        source: z.enum(['delta', 'snapshot', 'gone']),
+      }),
+    ),
+    /**
+     * Newest first. Only buckets in which something moved; a missing bucket is no movement.
+     * Deltas, never negative. `reset`: the engine's statistics were cleared in the bucket.
+     * `gap`: the first delta after the gateway's link came back; it can cover more time.
+     */
+    buckets: z.array(
+      z.strictObject({
+        bucket: Time,
+        received: Count,
+        filtered: Count,
+        sent: Count,
+        errored: Count,
+        queuedLast: Count,
+        queuedMax: Count,
+        reset: z.boolean(),
+        gap: z.boolean(),
+      }),
+    ),
+    nextCursor: NextCursor,
+  }),
+  fivo_engine_history: z.strictObject({
+    engine: z.strictObject({ id: Id, name: Text, gatewayId: Id }),
+    from: Time,
+    to: Time,
+    /** Newest first. `code` is the gateway's fixed failure code, never engine text. */
+    stateChanges: z.array(
+      z.strictObject({
+        at: Time,
+        fromState: Text.nullable(),
+        toState: Text,
+        code: Text.nullable(),
+      }),
+    ),
+    /** The engine's gateway link, newest first. `reason` is a fixed code. */
+    linkEvents: z.array(
+      z.strictObject({
+        at: Time,
+        kind: z.enum(['up', 'down', 'silent']),
+        reason: Text.nullable(),
       }),
     ),
     nextCursor: NextCursor,

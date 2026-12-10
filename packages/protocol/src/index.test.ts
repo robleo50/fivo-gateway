@@ -103,8 +103,15 @@ describe('@fivo/protocol M5b live schemas', () => {
     updatedAt: time,
   };
 
-  it('names the five events', () => {
-    expect(LIVE_EVENT_NAMES).toEqual(['hello', 'channels', 'command', 'engines', 'gateways']);
+  it('names the six events', () => {
+    expect(LIVE_EVENT_NAMES).toEqual([
+      'hello',
+      'channels',
+      'command',
+      'engines',
+      'gateways',
+      'alerts',
+    ]);
   });
 
   it('accepts each event and refuses extra fields', () => {

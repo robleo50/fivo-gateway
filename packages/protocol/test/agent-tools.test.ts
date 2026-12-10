@@ -10,12 +10,13 @@ import {
   AgentToolOutputSchemas,
 } from '../src/index';
 
-// M7: the contracts of the nine read tools (docs/design/m7-mcp-read-tools.md).
+// M7: the contracts of the nine read tools (docs/design/m7-mcp-read-tools.md), and the two
+// history tools of M9 slice 9b (docs/design/m9-alerting-history.md, section 7.2).
 
 const ID = '00000000-0000-7000-8000-000000000001';
 
 describe('agent tools', () => {
-  it('nine names, fivo_ and underscores only, a schema pair for each', () => {
+  it('fourteen names, fivo_ and underscores only, a schema pair for each', () => {
     expect(AGENT_TOOL_NAMES).toEqual([
       'fivo_whoami',
       'fivo_list_organizations',
@@ -26,6 +27,11 @@ describe('agent tools', () => {
       'fivo_fleet_status',
       'fivo_channel_statistics',
       'fivo_list_audit_events',
+      'fivo_list_alerts',
+      'fivo_get_alert',
+      'fivo_alert_history',
+      'fivo_channel_history',
+      'fivo_engine_history',
     ]);
     for (const name of AGENT_TOOL_NAMES) expect(name).toMatch(/^fivo_[a-z]+(_[a-z]+)*$/);
     expect(Object.keys(AgentToolInputSchemas)).toEqual([...AGENT_TOOL_NAMES]);
@@ -59,7 +65,12 @@ describe('agent tools', () => {
       unknown_tool: 'no such tool',
       internal_error: 'internal error',
     });
-    expect(Object.keys(AGENT_TOOL_ERRORS)).toHaveLength(8);
+    // Slice 9b: the two range refusals of the history tools.
+    expect(AGENT_TOOL_ERRORS).toMatchObject({
+      range_too_long: 'range too long for this granularity',
+      range_invalid: 'from must be before to',
+    });
+    expect(Object.keys(AGENT_TOOL_ERRORS)).toHaveLength(10);
   });
 
   it('the server instructions are the text of the design note, verbatim', () => {
@@ -80,6 +91,11 @@ describe('agent tools', () => {
     const needs: Record<string, Record<string, unknown>> = {
       fivo_get_engine: { engineId: ID },
       fivo_get_channel: { channelRowId: ID },
+      // One of alertId and number is checked by the tool (no refine on an MCP input).
+      fivo_get_alert: { number: 1 },
+      fivo_alert_history: { from: '2026-01-01T00:00:00.000Z', to: '2026-01-02T00:00:00.000Z' },
+      fivo_channel_history: { channelRowId: ID },
+      fivo_engine_history: { engineId: ID },
     };
     for (const name of AGENT_TOOL_NAMES) {
       const schema = AgentToolInputSchemas[name];
@@ -98,18 +114,43 @@ describe('agent tools', () => {
           'fivo_list_channels',
           'fivo_channel_statistics',
           'fivo_list_audit_events',
+          'fivo_list_alerts',
+          'fivo_alert_history',
+          'fivo_channel_history',
+          'fivo_engine_history',
         ].includes(name),
       );
       if (isList) {
         expect(schema.parse(least), name).toMatchObject({ limit: 50 });
-        expect(schema.safeParse({ limit: 200, cursor: 'abc' }).success, name).toBe(true);
+        expect(schema.safeParse({ ...least, limit: 200, cursor: 'abc' }).success, name).toBe(true);
         for (const limit of [0, 201, 1.5, '50', -1]) {
-          expect(schema.safeParse({ limit }).success, `${name} ${limit}`).toBe(false);
+          expect(schema.safeParse({ ...least, limit }).success, `${name} ${limit}`).toBe(false);
         }
-        expect(schema.safeParse({ cursor: '' }).success, name).toBe(false);
-        expect(schema.safeParse({ cursor: 'x'.repeat(513) }).success, name).toBe(false);
+        expect(schema.safeParse({ ...least, cursor: '' }).success, name).toBe(false);
+        expect(schema.safeParse({ ...least, cursor: 'x'.repeat(513) }).success, name).toBe(false);
       }
     }
+    // M9b: the history inputs. Granularity and include are fixed lists; times are ISO 8601.
+    const channelHistory = AgentToolInputSchemas.fivo_channel_history;
+    expect(channelHistory.parse({ channelRowId: ID })).toEqual({
+      channelRowId: ID,
+      granularity: 'hour',
+      include: 'both',
+      limit: 50,
+    });
+    for (const bad of [
+      { granularity: 'second' },
+      { include: 'messages' },
+      { from: '2026-12-08' },
+      { to: 'now' },
+    ]) {
+      expect(
+        channelHistory.safeParse({ channelRowId: ID, ...bad }).success,
+        JSON.stringify(bad),
+      ).toBe(false);
+    }
+    expect(channelHistory.safeParse({}).success).toBe(false);
+    expect(AgentToolInputSchemas.fivo_engine_history.safeParse({}).success).toBe(false);
     const statistics = AgentToolInputSchemas.fivo_channel_statistics;
     expect(statistics.parse({})).toEqual({ orderBy: 'errored', limit: 50 });
     expect(statistics.safeParse({ orderBy: 'name' }).success).toBe(false);
@@ -187,5 +228,37 @@ describe('agent tools', () => {
         leak,
       ).toBe(false);
     }
+    // M9b: a history answer carries no message field, and a delta is never negative.
+    const bucket = {
+      bucket: '2026-12-08T12:00:00.000Z',
+      received: 1,
+      filtered: 0,
+      sent: 1,
+      errored: 0,
+      queuedLast: 0,
+      queuedMax: 0,
+      reset: false,
+      gap: false,
+    };
+    const history = {
+      channel: { id: ID, name: 'Made-up channel', engineId: ID },
+      from: '2026-12-08T00:00:00.000Z',
+      to: '2026-12-09T00:00:00.000Z',
+      granularity: 'hour',
+      transitions: [],
+      buckets: [bucket],
+      nextCursor: null,
+    };
+    const channelHistory = AgentToolOutputSchemas.fivo_channel_history;
+    expect(channelHistory.safeParse(history).success).toBe(true);
+    for (const leak of ['messageId', 'content', 'error']) {
+      expect(
+        channelHistory.safeParse({ ...history, buckets: [{ ...bucket, [leak]: 'x' }] }).success,
+        leak,
+      ).toBe(false);
+    }
+    expect(
+      channelHistory.safeParse({ ...history, buckets: [{ ...bucket, received: -1 }] }).success,
+    ).toBe(false);
   });
 });

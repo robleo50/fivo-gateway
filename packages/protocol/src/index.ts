@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { HISTORY_GRANULARITIES } from './agent-tools';
 
 /** Wire contracts shared by api, worker, gateway and web. */
 export const HealthResponseSchema = z.object({
@@ -20,6 +21,7 @@ export * from './messages';
 export * from './sealing';
 // M7: the read tools of /mcp (names, limits, instructions, strict schemas).
 export * from './agent-tools';
+export * from './alert-rules';
 // ---------------------------------------------------------------------------------------
 // M3 slice 3a: sign-in, sessions, members, facilities.
 // ---------------------------------------------------------------------------------------
@@ -353,7 +355,15 @@ export type CommandResponse = z.infer<typeof CommandSchema>;
 // ---------------------------------------------------------------------------------------
 
 /** The `event:` names of the stream, in the order a new stream may first send them. */
-export const LIVE_EVENT_NAMES = ['hello', 'channels', 'command', 'engines', 'gateways'] as const;
+export const LIVE_EVENT_NAMES = [
+  'hello',
+  'channels',
+  'command',
+  'engines',
+  'gateways',
+  // M9c.
+  'alerts',
+] as const;
 export type LiveEventName = (typeof LIVE_EVENT_NAMES)[number];
 
 /** `event: hello`: sent once, when a stream opens. */
@@ -395,6 +405,10 @@ export type ChannelChangesResponse = z.infer<typeof ChannelChangesResponseSchema
 /** `event: gateways`: a hint. The browser reads GET /orgs/:orgId/gateways again. */
 export const LiveGatewaysEventSchema = z.strictObject({ gatewayIds: z.array(Uuid) });
 export type LiveGatewaysEvent = z.infer<typeof LiveGatewaysEventSchema>;
+
+/** `event: alerts` (M9c): a hint. The browser reads its alert lists again. Ids only (D-30). */
+export const LiveAlertsEventSchema = z.strictObject({ alertIds: z.array(Uuid) });
+export type LiveAlertsEvent = z.infer<typeof LiveAlertsEventSchema>;
 
 const Name = z.string().trim().min(1).max(200);
 
@@ -762,3 +776,415 @@ export const RetireEngineResponseSchema = z.strictObject({
   cancelledCommandIds: z.array(Uuid),
 });
 export type RetireEngineResponse = z.infer<typeof RetireEngineResponseSchema>;
+
+// ---------------------------------------------------------------------------------------
+// M9 slice 9a: history settings and the worker principal ("Turn on alerting").
+// ---------------------------------------------------------------------------------------
+
+const RetentionDays = z.number().int().min(1).max(3650);
+const RetentionRange = z.strictObject({ default: Count, min: Count, max: Count });
+
+/**
+ * GET and PATCH /orgs/:orgId/history-settings answer this. Admins at organization or
+ * operator level. `ranges` are the days an admin may choose from, per level.
+ */
+export const HistorySettingsResponseSchema = z.strictObject({
+  /** An IANA zone name: where the organization's day starts. */
+  timeZone: z.string(),
+  retentionDays: z.strictObject({
+    minute: RetentionDays,
+    hour: RetentionDays,
+    day: RetentionDays,
+    /** State transitions, engine and gateway link events. */
+    event: RetentionDays,
+    /** Alerts, their timelines and deliveries. */
+    alert: RetentionDays,
+  }),
+  ranges: z.strictObject({
+    minute: RetentionRange,
+    hour: RetentionRange,
+    day: RetentionRange,
+    event: RetentionRange,
+    alert: RetentionRange,
+  }),
+  /** Null until an admin has saved the settings once: the defaults are in force. */
+  updatedAt: IsoTime.nullable(),
+});
+export type HistorySettingsResponse = z.infer<typeof HistorySettingsResponseSchema>;
+
+/**
+ * PATCH /orgs/:orgId/history-settings. What is left out stays as it is. 400 with reason
+ * `retention_out_of_range` or `unknown_zone`.
+ */
+export const UpdateHistorySettingsRequestSchema = z.strictObject({
+  timeZone: z.string().min(1).max(64).optional(),
+  retentionDays: z
+    .strictObject({
+      minute: RetentionDays.optional(),
+      hour: RetentionDays.optional(),
+      day: RetentionDays.optional(),
+      event: RetentionDays.optional(),
+      alert: RetentionDays.optional(),
+    })
+    .optional(),
+});
+export type UpdateHistorySettingsRequest = z.infer<typeof UpdateHistorySettingsRequestSchema>;
+
+/**
+ * GET /orgs/:orgId/alerting (admins) and POST /orgs/:orgId/alerting/turn-on (operator
+ * admins only; 409 with reason `no_engine` when the organization has no engine).
+ */
+export const AlertingStatusResponseSchema = z.strictObject({
+  /** The organization has an engine that is not retired. */
+  hasEngine: z.boolean(),
+  /** The worker can act for the organization: history is rolled up and pruned. */
+  workerReady: z.boolean(),
+});
+export type AlertingStatusResponse = z.infer<typeof AlertingStatusResponseSchema>;
+
+// ---------------------------------------------------------------------------------------
+// M9 slice 9c: alerts (docs/design/m9-alerting-history.md, sections 4 and 7).
+// ---------------------------------------------------------------------------------------
+
+export const ALERT_KINDS = [
+  'channel_state',
+  'error_count',
+  'queue_depth',
+  'no_messages',
+  'engine_stale',
+  'gateway_link_down',
+  'cert_pin_change',
+] as const;
+export const AlertKindSchema = z.enum(ALERT_KINDS);
+export type AlertKindName = z.infer<typeof AlertKindSchema>;
+export const AlertSeveritySchema = z.enum(['warning', 'critical']);
+export const AlertStatusSchema = z.enum(['pending', 'firing', 'acknowledged', 'resolved']);
+
+const Seconds = (max: number) => z.number().int().min(0).max(max);
+/** A channel state word as the engine reports it (upper case, as Mirth does). */
+const ChannelStateWord = z
+  .string()
+  .regex(/^[A-Z_]{1,32}$/)
+  .max(32);
+
+/**
+ * The numbers of a rule, one strict schema per kind (section 4.1). Nothing here is ever
+ * used as a column or table name: these are thresholds, windows and durations only.
+ */
+export const AlertRuleParamsSchemas = {
+  channel_state: z.strictObject({
+    states: z.array(ChannelStateWord).min(1).max(8),
+    forSeconds: Seconds(86_400),
+  }),
+  error_count: z.strictObject({
+    min: z.number().int().min(1).max(1_000_000),
+    windowSeconds: Seconds(86_400).min(60),
+  }),
+  queue_depth: z.strictObject({
+    min: z.number().int().min(1).max(10_000_000),
+    forSeconds: Seconds(86_400),
+  }),
+  no_messages: z.strictObject({
+    windowSeconds: Seconds(7 * 86_400).min(300),
+  }),
+  engine_stale: z.strictObject({ forSeconds: Seconds(86_400) }),
+  gateway_link_down: z.strictObject({ forSeconds: Seconds(86_400) }),
+  cert_pin_change: z.strictObject({ forSeconds: Seconds(0) }),
+} as const;
+export type AlertRuleParams = {
+  [K in AlertKindName]: z.infer<(typeof AlertRuleParamsSchemas)[K]>;
+};
+
+/** One alert as people and agents see it. Ids, numbers, fixed words and times only. */
+export const AlertSummarySchema = z.strictObject({
+  id: Uuid,
+  /** Null while pending. */
+  number: z.number().int().positive().nullable(),
+  kind: AlertKindSchema,
+  severity: AlertSeveritySchema,
+  status: AlertStatusSchema,
+  targetType: z.enum(['channel', 'engine', 'gateway']),
+  engineId: Uuid.nullable(),
+  engineName: z.string().nullable(),
+  channelRowId: Uuid.nullable(),
+  channelName: z.string().nullable(),
+  gatewayId: Uuid.nullable(),
+  gatewayName: z.string().nullable(),
+  facilityId: Uuid.nullable(),
+  pendingSince: IsoTime,
+  firedAt: IsoTime.nullable(),
+  lastFiredAt: IsoTime.nullable(),
+  acknowledgedAt: IsoTime.nullable(),
+  acknowledgedByUserId: Uuid.nullable(),
+  resolvedAt: IsoTime.nullable(),
+  resolveReason: z.string().nullable(),
+  /** No fresh data for the target since then (its gateway or engine is not answering). */
+  noDataSince: IsoTime.nullable(),
+  silenced: z.boolean(),
+  flapping: z.boolean(),
+  flapCount: Count,
+  /** The observed number and the rule's threshold, when the kind has them. */
+  observed: z.record(z.string(), z.number()),
+});
+export type AlertSummary = z.infer<typeof AlertSummarySchema>;
+
+export const AlertEventSchema = z.strictObject({
+  at: IsoTime,
+  fromStatus: AlertStatusSchema.nullable(),
+  toStatus: AlertStatusSchema,
+  actorType: z.enum(['worker', 'user']),
+  actorId: Uuid.nullable(),
+  reason: z.string(),
+});
+
+/** GET /orgs/:orgId/alerts (firing or history). */
+export const AlertListResponseSchema = z.strictObject({
+  alerts: z.array(AlertSummarySchema),
+  /** Pass it back as `cursor` for the next page; null on the last page. */
+  nextCursor: z.string().nullable(),
+  /** The evaluator's last pass for the organization; null before the first. */
+  lastPassAt: IsoTime.nullable(),
+  serverTime: IsoTime,
+});
+export type AlertListResponse = z.infer<typeof AlertListResponseSchema>;
+
+/** GET /orgs/:orgId/alerts/:alertId. */
+export const AlertDetailResponseSchema = z.strictObject({
+  alert: AlertSummarySchema,
+  rule: z.strictObject({
+    id: Uuid,
+    scopeLevel: z.enum(['organization', 'facility', 'engine', 'channel']),
+    isDefault: z.boolean(),
+    params: z.record(z.string(), z.unknown()),
+    resolveAfterSeconds: Count,
+    cooldownSeconds: Count,
+  }),
+  events: z.array(AlertEventSchema),
+  acknowledgements: z.array(
+    z.strictObject({
+      at: IsoTime,
+      userId: Uuid,
+      userName: z.string().nullable(),
+      /** Typed by a person; never sent outside Fivo. */
+      note: z.string().nullable(),
+    }),
+  ),
+  /** Whether the caller may acknowledge it now. */
+  canAcknowledge: z.boolean(),
+});
+export type AlertDetailResponse = z.infer<typeof AlertDetailResponseSchema>;
+
+export const AlertParamsSchema = z.object({ orgId: Uuid, alertId: Uuid });
+
+/** GET /orgs/:orgId/alerts?view=firing|history&kind&severity&engineId&from&to&cursor. */
+export const AlertListQuerySchema = z.object({
+  view: z.enum(['firing', 'history']).default('firing'),
+  kind: AlertKindSchema.optional(),
+  severity: AlertSeveritySchema.optional(),
+  engineId: Uuid.optional(),
+  from: z.iso.datetime().optional(),
+  to: z.iso.datetime().optional(),
+  cursor: z
+    .string()
+    .regex(/^\d{1,19}$/)
+    .optional(),
+});
+
+/** POST /orgs/:orgId/alerts/:alertId/acknowledge. */
+export const AcknowledgeAlertRequestSchema = z.strictObject({
+  note: z.string().trim().max(200).optional(),
+});
+export type AcknowledgeAlertRequest = z.infer<typeof AcknowledgeAlertRequestSchema>;
+
+// ---------------------------------------------------------------------------------------
+// M9 slice 9b: history views. Every role but auditor (D-46), read under row-level security
+// as the caller. Bounds in HISTORY_LIMITS (agent-tools.ts). A range past its bound is 400
+// invalid_request with reason `range_too_long`; a `from` not before `to`, reason
+// `range_invalid`.
+// ---------------------------------------------------------------------------------------
+
+export const ChannelHistoryParamsSchema = z.object({
+  orgId: Uuid,
+  engineId: Uuid,
+  channelRowId: Uuid,
+});
+
+/** GET /orgs/:orgId/engines/:engineId/channels/:channelRowId/history */
+export const ChannelHistoryQuerySchema = z.strictObject({
+  from: z.iso.datetime().optional(),
+  to: z.iso.datetime().optional(),
+  granularity: z.enum(HISTORY_GRANULARITIES).optional(),
+});
+export type ChannelHistoryQuery = z.infer<typeof ChannelHistoryQuerySchema>;
+
+/** GET /orgs/:orgId/engines/:engineId/history */
+export const EngineHistoryQuerySchema = z.strictObject({
+  from: z.iso.datetime().optional(),
+  to: z.iso.datetime().optional(),
+});
+export type EngineHistoryQuery = z.infer<typeof EngineHistoryQuerySchema>;
+
+export const ChannelTransitionSchema = z.strictObject({
+  at: IsoTime,
+  /** Null: the channel's first sighting. */
+  fromState: z.string().nullable(),
+  toState: z.string(),
+  source: z.enum(['delta', 'snapshot', 'gone']),
+});
+export type ChannelTransition = z.infer<typeof ChannelTransitionSchema>;
+
+/** One counter bucket: deltas, never negative; only buckets in which something moved. */
+export const CounterBucketSchema = z.strictObject({
+  bucket: IsoTime,
+  received: Count,
+  filtered: Count,
+  sent: Count,
+  errored: Count,
+  queuedLast: Count,
+  queuedMax: Count,
+  /** The engine's statistics were cleared in this bucket: the delta is the new count. */
+  reset: z.boolean(),
+  /** The first delta after the gateway's link came back: it can cover earlier time. */
+  gap: z.boolean(),
+});
+export type CounterBucket = z.infer<typeof CounterBucketSchema>;
+
+export const ChannelHistoryResponseSchema = z.strictObject({
+  channel: z.strictObject({ id: Uuid, name: z.string(), engineId: Uuid }),
+  from: IsoTime,
+  to: IsoTime,
+  granularity: z.enum(HISTORY_GRANULARITIES),
+  /** Oldest first, at most HISTORY_LIMITS.maxEvents (the newest of them). */
+  transitions: z.array(ChannelTransitionSchema),
+  /** More state changes fell in the range than were answered. */
+  transitionsCut: z.boolean(),
+  /** Oldest first: every bucket of the range in which something moved. */
+  buckets: z.array(CounterBucketSchema),
+});
+export type ChannelHistoryResponse = z.infer<typeof ChannelHistoryResponseSchema>;
+
+export const EngineStateChangeSchema = z.strictObject({
+  at: IsoTime,
+  fromState: z.string().nullable(),
+  toState: z.string(),
+  /** The gateway's fixed failure code; null while the engine answers. */
+  code: z.string().nullable(),
+});
+export type EngineStateChange = z.infer<typeof EngineStateChangeSchema>;
+
+export const LinkEventSchema = z.strictObject({
+  at: IsoTime,
+  kind: z.enum(['up', 'down', 'silent']),
+  reason: z.string().nullable(),
+});
+export type LinkEvent = z.infer<typeof LinkEventSchema>;
+
+export const EngineHistoryResponseSchema = z.strictObject({
+  engine: z.strictObject({ id: Uuid, name: z.string(), gatewayId: Uuid }),
+  from: IsoTime,
+  to: IsoTime,
+  /** Oldest first, at most HISTORY_LIMITS.maxEvents each (the newest of them). */
+  stateChanges: z.array(EngineStateChangeSchema),
+  linkEvents: z.array(LinkEventSchema),
+  /** More rows fell in the range than were answered. */
+  cut: z.boolean(),
+});
+export type EngineHistoryResponse = z.infer<typeof EngineHistoryResponseSchema>;
+
+// ---------------------------------------------------------------------------------------
+// M9 slice 9d: notification settings (admins of the organization). Addresses and URLs go in
+// once; reads show an e-mail address, or a webhook's scheme and host and its secret's last
+// four characters. The signing secret is in the create answer only.
+// ---------------------------------------------------------------------------------------
+
+export const DestinationParamsSchema = z.object({ orgId: Uuid, destinationId: Uuid });
+export const RuleParamsSchema = z.object({ orgId: Uuid, ruleId: Uuid });
+
+const Severity = z.enum(['warning', 'critical']);
+
+export const CreateDestinationRequestSchema = z.strictObject({
+  kind: z.enum(['email', 'webhook']),
+  label: z.string().trim().min(1).max(80),
+  address: z.string().trim().min(3).max(2048),
+  facilityId: Uuid.nullable().optional(),
+  minSeverity: Severity.optional(),
+  orgDefault: z.boolean().optional(),
+  sendResolved: z.boolean().optional(),
+});
+export type CreateDestinationRequest = z.infer<typeof CreateDestinationRequestSchema>;
+
+export const UpdateDestinationRequestSchema = z.strictObject({
+  label: z.string().trim().min(1).max(80).optional(),
+  facilityId: Uuid.nullable().optional(),
+  minSeverity: Severity.optional(),
+  orgDefault: z.boolean().optional(),
+  sendResolved: z.boolean().optional(),
+  enabled: z.boolean().optional(),
+});
+export type UpdateDestinationRequest = z.infer<typeof UpdateDestinationRequestSchema>;
+
+export const ConfirmDestinationRequestSchema = z.strictObject({
+  code: z.string().trim().min(4).max(16),
+});
+
+export const NotifyNamesRequestSchema = z.strictObject({ notifyNames: z.boolean() });
+
+export const RuleContactsRequestSchema = z.strictObject({
+  contacts: z
+    .array(z.strictObject({ destinationId: Uuid, mode: z.enum(['add', 'replace']) }))
+    .max(20),
+});
+export type RuleContactsRequest = z.infer<typeof RuleContactsRequestSchema>;
+
+export const DestinationSchema = z.strictObject({
+  id: Uuid,
+  kind: z.enum(['email', 'webhook']),
+  label: z.string(),
+  facilityId: Uuid.nullable(),
+  address: z.string(),
+  secretLast4: z.string().nullable(),
+  minSeverity: Severity,
+  orgDefault: z.boolean(),
+  sendResolved: z.boolean(),
+  enabled: z.boolean(),
+  confirmedAt: z.string().nullable(),
+  confirmSentAt: z.string().nullable(),
+  deadCount: z.number().int(),
+});
+export type Destination = z.infer<typeof DestinationSchema>;
+
+export const DeadDeliverySchema = z.strictObject({
+  id: Uuid,
+  destinationId: Uuid,
+  alertId: Uuid.nullable(),
+  alertNumber: z.number().int().nullable(),
+  event: z.string(),
+  attempts: z.number().int(),
+  lastErrorCode: z.string().nullable(),
+  lastAttemptAt: z.string().nullable(),
+});
+export type DeadDelivery = z.infer<typeof DeadDeliverySchema>;
+
+export const NotificationSettingsResponseSchema = z.strictObject({
+  notifyNames: z.boolean(),
+  destinations: z.array(DestinationSchema),
+  deadDeliveries: z.array(DeadDeliverySchema),
+  waiting: z.strictObject({ email: z.number().int(), webhook: z.number().int() }),
+  sending: z.strictObject({
+    email: z.boolean().nullable(),
+    webhook: z.boolean().nullable(),
+    senderAt: z.string().nullable(),
+    secretsKey: z.boolean(),
+  }),
+});
+export type NotificationSettingsResponse = z.infer<typeof NotificationSettingsResponseSchema>;
+
+export const CreateDestinationResponseSchema = z.strictObject({
+  destination: DestinationSchema,
+  /** Webhook only: shown this once. */
+  signingSecret: z.string().nullable(),
+});
+export type CreateDestinationResponse = z.infer<typeof CreateDestinationResponseSchema>;
+
+export const RuleContactsResponseSchema = RuleContactsRequestSchema;
+export type RuleContactsResponse = z.infer<typeof RuleContactsResponseSchema>;
