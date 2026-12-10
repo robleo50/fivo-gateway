@@ -454,11 +454,28 @@ export const EnrollGatewayRequestSchema = z.strictObject({
 });
 export type EnrollGatewayRequest = z.infer<typeof EnrollGatewayRequestSchema>;
 
-/** 201. `token` is in this answer once and never again: only its hash is stored. */
+/**
+ * The gateway release the Gateways screen builds its install lines for: the release tag and
+ * the SHA-256 (lower-case hex) of that release's two installers. Public values, set on the
+ * api by Linkworks (GATEWAY_RELEASE_VERSION, GATEWAY_INSTALL_SH_SHA256,
+ * GATEWAY_INSTALL_PS1_SHA256).
+ */
+export const GatewayInstallSchema = z.strictObject({
+  version: z.string().regex(/^gateway-v\d+\.\d+\.\d+$/),
+  linuxSha256: z.string().regex(/^[0-9a-f]{64}$/),
+  windowsSha256: z.string().regex(/^[0-9a-f]{64}$/),
+});
+export type GatewayInstall = z.infer<typeof GatewayInstallSchema>;
+
+/**
+ * 201. `token` is in this answer once and never again: only its hash is stored. `install`
+ * is null when the api has no release set; an older api leaves it out.
+ */
 export const EnrollGatewayResponseSchema = z.strictObject({
   gatewayId: Uuid,
   token: z.string().min(1),
   expiresAt: IsoTime,
+  install: GatewayInstallSchema.nullable().optional(),
 });
 export type EnrollGatewayResponse = z.infer<typeof EnrollGatewayResponseSchema>;
 

@@ -4,6 +4,8 @@ import {
   ChannelChangesQuerySchema,
   ChannelChangesResponseSchema,
   CommandSchema,
+  EnrollGatewayResponseSchema,
+  GatewayInstallSchema,
   LIVE_EVENT_NAMES,
   LiveChannelsEventSchema,
   LiveCommandEventSchema,
@@ -133,5 +135,43 @@ describe('@fivo/protocol M5b live schemas', () => {
     expect(ChannelChangesQuerySchema.safeParse({}).success).toBe(true);
     expect(ChannelChangesQuerySchema.safeParse({ since: time }).success).toBe(true);
     expect(ChannelChangesQuerySchema.safeParse({ since: 'yesterday' }).success).toBe(false);
+  });
+});
+
+describe('@fivo/protocol M8 enrollment answer with the install info', () => {
+  // Made-up values.
+  const answer = {
+    gatewayId: '09000000-0000-4000-8000-000000000001',
+    token: 'made-up-one-time-token',
+    expiresAt: '2026-12-09T15:00:00.000Z',
+  };
+  const install = {
+    version: 'gateway-v1.2.3',
+    linuxSha256: 'a1'.repeat(32),
+    windowsSha256: 'b2'.repeat(32),
+  };
+
+  it('install is optional and nullable: an answer without it still parses', () => {
+    expect(EnrollGatewayResponseSchema.parse(answer)).toEqual(answer);
+    expect(EnrollGatewayResponseSchema.parse({ ...answer, install: null }).install).toBeNull();
+    expect(EnrollGatewayResponseSchema.parse({ ...answer, install }).install).toEqual(install);
+  });
+
+  it('refuses a release tag or a hash that is not in its form', () => {
+    for (const bad of [
+      { ...install, version: 'v1.2.3' },
+      { ...install, version: "gateway-v1.2.3'; made-up" },
+      { ...install, version: 'gateway-v1.2.3\n' },
+      { ...install, linuxSha256: 'A1'.repeat(32) },
+      { ...install, windowsSha256: 'b2'.repeat(31) },
+      { ...install, windowsSha256: `${'b2'.repeat(32)}'` },
+      { version: install.version, linuxSha256: install.linuxSha256 },
+      { ...install, more: 'made-up' },
+    ]) {
+      expect(GatewayInstallSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+      expect(EnrollGatewayResponseSchema.safeParse({ ...answer, install: bad }).success).toBe(
+        false,
+      );
+    }
   });
 });

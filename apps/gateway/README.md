@@ -65,6 +65,8 @@ api side (enrollment route, CA, hub) is slice 4b.
 ```
 fivo-gateway run                                   start the gateway (the default)
 fivo-gateway enroll --url <fivo> [--ca <pem file>]   the one-time code is asked for, hidden
+                                                     (a pasted "fivo-gateway enroll <code>" is
+                                                     read as its code)
 fivo-gateway status [--json]
 fivo-gateway diagnose
 fivo-gateway rotate-cert
@@ -230,11 +232,25 @@ channel names, engine answers or message content.
 
 ## Install
 
-A site installs a release with one line that Linkworks sends. The line downloads the
-release's installer, compares its SHA-256 with a hash that Linkworks sends separately, and
-runs it only if they match. The installer then compares every file it downloads with the
-hashes that the release workflow wrote into it. The lines themselves are in
-`public/README.md`, which is the README of the public repository.
+A site installs a release with one copy-ready line from the Gateways screen of Fivo (amended
+9 Dec 2026). The line starts with the one-time code and carries the release tag and the
+SHA-256 of that release's installer: it downloads the installer, compares the hash, and runs
+it only if they match, with the code piped to it on standard input (never an argument). The
+installer then compares every file it downloads with the hashes that the release workflow
+wrote into it. The shape of the lines is in `public/README.md`, which is the README of the
+public repository; the web app builds them (`apps/web/src/gateways.ts`) from the api's
+`GATEWAY_RELEASE_VERSION`, `GATEWAY_INSTALL_SH_SHA256` and `GATEWAY_INSTALL_PS1_SHA256`.
+
+Minimum system: 64-bit Windows 10 version 1607 or Windows Server 2016 or newer with Windows
+PowerShell 5.1 (the gateway is built on Node 26), or Linux with Docker, or with systemd and
+Node 26. The gateway does not have to run on the engine's host: any supported machine that
+reaches the engine works. `install.ps1` stops first, with a plain message, on a Windows
+older than 10.0.14393.
+
+`enroll` reads one line and takes the code out of it: the line is trimmed, and a pasted
+`fivo-gateway enroll <code>` (the form the Gateways screen showed before 9 Dec 2026; any
+case) is read as `<code>`. What is left must still be at most 512 printable characters with
+no space in it, or nothing is sent.
 
 - **Windows** (`windows/install.ps1`, elevated PowerShell on 64-bit Windows):
   `install.ps1 -Version gateway-vX.Y.Z [-Url https://gw.fivo.io] [-Proxy http://host:port] [-InstallDir <folder>] [-From <folder>]`.

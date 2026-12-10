@@ -15,6 +15,8 @@ the real state folder is not touched.
 3. Pinned, with one byte changed: refused, and the install folder is never created.
 4. -AllowUnpinned: a loud warning, the enroll step is reached, the code arrives on standard
    input only, and it is in no file and no output afterwards.
+5. A Windows older than Windows 10 version 1607 / Server 2016 (10.0.14393) is refused with a
+   plain message before anything is copied; 10.0.14393 itself goes on.
 #>
 param(
   [string]$Installer = (Join-Path $PSScriptRoot '..\install.ps1'),
@@ -146,6 +148,28 @@ public static class Stub {
   elseif ((Get-Content $stdinFile -Raw).Trim() -ne $expected) { Fail 'the code did not arrive on standard input' }
   elseif ($run.Text -notmatch 'enrollment failed' -or $run.Code -eq 0) { Fail 'a failed enrollment did not stop the install' }
   else { Pass 'unpinned with -AllowUnpinned: warned, reached enroll, the code arrived on standard input and not as an argument' }
+
+  # 5. An older Windows is refused first, with a plain message; the first supported one goes on.
+  foreach ($old in '6.1.7601', '6.3.9600', '10.0.10240') {
+    $dir5 = Join-Path $work "program-5-$old"
+    $run = Invoke-Installer $pinned ($common + @('-InstallDir', $dir5, '-TestOsVersion', $old)) $code
+    if ($run.Code -eq 1 -and $run.Text -match 'the gateway needs Windows 10 or Windows Server 2016 or newer; it can run on any such machine that reaches the engine' -and $run.Text -notmatch 'Checked: the SHA-256' -and -not (Test-Path $dir5)) {
+      Pass "Windows $old is refused with a plain message before anything is copied"
+    }
+    else { Fail "Windows $old was not refused as expected (exit $($run.Code)): $($run.Text)" }
+  }
+  $dir5 = Join-Path $work 'program-5-supported'
+  $run = Invoke-Installer $pinned ($common + @('-InstallDir', $dir5, '-TestOsVersion', '10.0.14393')) $code
+  if ($run.Text -match 'Checked: the SHA-256 of all 3 files' -and (Test-Path (Join-Path $dir5 'stub-args.txt'))) {
+    Pass 'Windows 10.0.14393 (Windows 10 version 1607, Server 2016) goes on to the install'
+  }
+  else { Fail "Windows 10.0.14393 was refused (exit $($run.Code)): $($run.Text)" }
+  $dir5 = Join-Path $work 'program-5-no-from'
+  $run = Invoke-Installer $pinned @('-Version', 'gateway-v0.0.1', '-InstallDir', $dir5, '-TestOsVersion', '10.0.14393') $code
+  if ($run.Code -eq 1 -and $run.Text -match '-TestOsVersion is for tests and needs -From' -and -not (Test-Path $dir5)) {
+    Pass '-TestOsVersion without -From is refused'
+  }
+  else { Fail "-TestOsVersion without -From was taken (exit $($run.Code))" }
 
   # The code is in no file under the work folder and in no output, in either encoding.
   $leaks = @()

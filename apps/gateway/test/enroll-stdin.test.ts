@@ -5,7 +5,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { runCli, supportBundle } from '../src/cli';
-import { MAX_CODE } from '../src/enroll-code';
+import { codeOf, MAX_CODE } from '../src/enroll-code';
 import type { TerminalInput } from '../src/seal-prompt';
 import { FILES, StateDir } from '../src/state';
 import { FakeHub } from './helpers/fake-hub';
@@ -133,6 +133,67 @@ describe('enroll reads the one-time code from standard input', () => {
       expect(written(run)).not.toContain(CODE);
     }
     expect(hub?.enrollBodies.length ?? 0).toBe(before);
+  });
+
+  it('the code in a line: bare, the pasted command, extra spaces, the command alone', () => {
+    expect(codeOf(CODE)).toBe(CODE);
+    expect(codeOf(`  ${CODE}\t`)).toBe(CODE);
+    expect(codeOf(`\ufeff${CODE}`)).toBe(CODE);
+    expect(codeOf(`fivo-gateway enroll ${CODE}`)).toBe(CODE);
+    expect(codeOf(`  Fivo-Gateway   ENROLL \t  ${CODE}   `)).toBe(CODE);
+    expect(codeOf(`\ufeff fivo-gateway enroll ${CODE}`)).toBe(CODE);
+    // The command alone carries no code.
+    expect(codeOf('fivo-gateway enroll')).toBe('');
+    expect(codeOf('  FIVO-GATEWAY enroll   ')).toBe('');
+    // Only the whole words in front are dropped: anything else stays, and is refused later.
+    expect(codeOf(`fivo-gateway enrollment-${CODE}`)).toBe(`fivo-gateway enrollment-${CODE}`);
+    expect(codeOf(`fivo-gateway enroll ${CODE} --url x`)).toBe(`${CODE} --url x`);
+    expect(codeOf(`enroll ${CODE}`)).toBe(`enroll ${CODE}`);
+  });
+
+  it('piped: a pasted "fivo-gateway enroll <code>" enrolls with the code alone', async () => {
+    for (const line of [
+      `fivo-gateway enroll ${CODE}\n`,
+      `   fivo-gateway   enroll    ${CODE}   \r\n`,
+      `FIVO-GATEWAY ENROLL\t${CODE}\n`,
+    ]) {
+      const run = await enroll(piped(line), () => undefined);
+      expect(run.code).toBe(0);
+      expect(run.state.identity()).toBeDefined();
+      expect(JSON.parse(hub?.enrollBodies.at(-1) ?? '{}')).toMatchObject({ token: CODE });
+      expect(written(run)).not.toContain(CODE);
+      hub?.tokens.add(CODE);
+    }
+  });
+
+  it('piped: "fivo-gateway enroll" alone, or with more than a code, is refused unsent', async () => {
+    const before = hub?.enrollBodies.length ?? 0;
+    for (const [line, message] of [
+      ['fivo-gateway enroll\n', 'no enrollment code was given'],
+      ['  fivo-gateway enroll   \r\n', 'no enrollment code was given'],
+      [`fivo-gateway enroll ${CODE} --url https://made-up.example.test\n`, 'not an enrollment'],
+      [`fivo-gateway enroll ${'x'.repeat(MAX_CODE + 1)}\n`, 'not an enrollment code'],
+      [`fivo-gateway enroll ${CODE}\u0007\n`, 'not an enrollment code'],
+    ] as const) {
+      const run = await enroll(piped(line), () => undefined);
+      expect(run.code).toBe(2);
+      expect(run.err).toContain(message);
+      expect(run.state.identity()).toBeUndefined();
+      expect(written(run)).not.toContain(CODE);
+    }
+    expect(hub?.enrollBodies.length ?? 0).toBe(before);
+  });
+
+  it('on a console: the pasted command at the hidden prompt enrolls', async () => {
+    const terminal = new FakeTerminal();
+    const run = await enroll(terminal, async (err) => {
+      while (!err().includes('enrollment code')) await new Promise((r) => setTimeout(r, 5));
+      terminal.emit('data', Buffer.from(`fivo-gateway enroll ${CODE}\r`, 'utf8'));
+    });
+    expect(run.code).toBe(0);
+    expect(run.state.identity()).toBeDefined();
+    expect(JSON.parse(hub?.enrollBodies.at(-1) ?? '{}')).toMatchObject({ token: CODE });
+    expect(written(run)).not.toContain(CODE);
   });
 
   it('a code the hub refuses is not in the error either', async () => {

@@ -1,9 +1,11 @@
 <#
 Installs or upgrades the Fivo gateway as a Windows service.
 
-Run it in an elevated PowerShell (Run as administrator) on 64-bit Windows, with the one line
-Linkworks sends. That line downloads this script from the release, compares its SHA-256 with
-the hash Linkworks sent separately, and only then runs it:
+Run it in an elevated PowerShell (Run as administrator) on 64-bit Windows 10 or Windows
+Server 2016 or newer, with the one line from the Gateways screen of Fivo. That line downloads
+this script from the release, compares its SHA-256 with the hash in the line, and only then
+runs it. The gateway does not have to run on the engine's own machine: any such machine that
+reaches the engine works.
 
   install.ps1 -Version gateway-v1.2.3 [-Url https://gw.fivo.io] [-Proxy http://host:port]
 
@@ -13,9 +15,10 @@ What it does:
      Any mismatch stops the install before anything is copied.
   2. Copies them to the install folder. The state folder %ProgramData%\Fivo\Gateway is
      limited to SYSTEM (the service account) and Administrators.
-  3. If the gateway is not enrolled yet, asks for the one-time enrollment code with the
-     input hidden and hands it to "fivo-gateway enroll" on standard input. The code is never
-     an argument, is never written to a file or a log, and is cleared afterwards.
+  3. If the gateway is not enrolled yet, reads the one-time enrollment code (one line from
+     standard input when the install line pipes it in, otherwise asked for with the input
+     hidden) and hands it to "fivo-gateway enroll" on standard input. The code is never an
+     argument, is never written to a file or a log, and is cleared afterwards.
   4. Installs and starts the service, then prints "fivo-gateway diagnose".
 
 Run again with a newer -Version (and that version's script) to upgrade in place: the service
@@ -33,9 +36,31 @@ param(
   # Tests only. Runs a script whose hashes were never filled in, with files from -From.
   [switch]$AllowUnpinned,
   # Tests only, with -From. The service always uses %ProgramData%\Fivo\Gateway.
-  [string]$StateDir
+  [string]$StateDir,
+  # Tests only, with -From. Stands in for the Windows version of this machine.
+  [string]$TestOsVersion
 )
 $ErrorActionPreference = 'Stop'
+
+function Stop-Install([string]$Message) {
+  # A plain line and exit code 1, not a stack trace.
+  [Console]::Error.WriteLine("install.ps1: $Message")
+  exit 1
+}
+
+# 0. The Windows version, before anything else: the gateway is built on Node 26, which needs
+# Windows 10 version 1607 or Windows Server 2016 (both 10.0.14393) or newer. This check sits
+# above every line an older PowerShell cannot run, so an older Windows gets this message.
+$MinimumWindows = New-Object Version 10, 0, 14393
+$windows = [Environment]::OSVersion.Version
+if ($TestOsVersion) {
+  if (-not $From) { Stop-Install '-TestOsVersion is for tests and needs -From.' }
+  if ($TestOsVersion -notmatch '^\d+\.\d+\.\d+$') { Stop-Install '-TestOsVersion looks like 10.0.14393.' }
+  $windows = New-Object Version $TestOsVersion
+}
+if ($windows -lt $MinimumWindows) {
+  Stop-Install 'the gateway needs Windows 10 or Windows Server 2016 or newer; it can run on any such machine that reaches the engine. Nothing was installed.'
+}
 
 # --- Filled in by the release workflow (apps/gateway/release/pin-installers.mjs). ---
 # In the source tree these are placeholders, and the script refuses to run.
@@ -58,12 +83,6 @@ $Files = [ordered]@{
   'fivo-gateway-service.xml'     = 'fivo-gateway-service.xml'
 }
 $ServiceName = 'FivoGateway'
-
-function Stop-Install([string]$Message) {
-  # A plain line and exit code 1, not a stack trace.
-  [Console]::Error.WriteLine("install.ps1: $Message")
-  exit 1
-}
 
 # 1. Who and where.
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
