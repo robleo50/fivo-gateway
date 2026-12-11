@@ -1,0 +1,148 @@
+/**
+ * M10 AC6a: a person's rollback of one channel from a stored backup (D-81, D-86).
+ *
+ * Two calls, both on the runtime allow-list: `GET /api/channels/{id}` (the backup's read, for
+ * the engine's current revision) and `PUT /api/channels/{id}` with no query and the stored
+ * definition as JSON, its `revision` set to the one just read. The revision just read must be
+ * the one of the backup made just before the rollback (`expectedRevision`, M10 AC6b1): if the
+ * channel was edited after that backup, nothing is sent. Fivo never sets Mirth's
+ * `override`, so a channel that changed in between is refused by the engine (it answers
+ * `false`), not overwritten. The PUT is sent once and never retried.
+ *
+ * Nothing here logs, and no error carries any part of a definition or of the engine's answer:
+ * a fixed code only.
+ */
+import { runBackup } from './reads/backup';
+import type { BackupLimits } from './reads/backup';
+import { channelOf } from './reads/channel';
+import { str, unwrap } from './reads/mirth-json';
+import { ReadError } from './reads/run';
+import type { ReadTransport } from './reads/run';
+
+export type RollbackErrorCode =
+  'not_found' | 'answer_too_large' | 'bad_answer' | 'engine_error' | 'bad_definition';
+
+/** A rollback that could not be sent or whose answer is not understood. A fixed code only. */
+export class RollbackError extends Error {
+  constructor(readonly code: RollbackErrorCode) {
+    super(`rollback: ${code}`);
+    this.name = 'RollbackError';
+  }
+}
+
+export interface RollbackAnswer {
+  /** False: the engine did not take the definition (its revision moved, or a conflict). */
+  updated: boolean;
+  /** The engine's revision that was written into the definition. */
+  revision: number;
+}
+
+/** Mirth answers the update with a boolean: `{"boolean":true}` as JSON (M1 probe), or bare. */
+function updatedOf(body: string): boolean | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body.trim());
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed === 'boolean') return parsed;
+  if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+    const keys = Object.keys(parsed);
+    const value = (parsed as Record<string, unknown>).boolean;
+    if (keys.length === 1 && typeof value === 'boolean') return value;
+  }
+  return undefined;
+}
+
+/**
+ * Puts a stored channel definition back. `channelId` must already be a checked UUID.
+ * Throws RollbackError; resolves `updated: false` when the engine refused the revision.
+ */
+export function runChannelRollback(
+  transport: ReadTransport,
+  channelId: string,
+  definition: string,
+  limits: BackupLimits,
+  /**
+   * The revision of the backup made just before the rollback (M10 AC6b1). When the engine's
+   * current revision is another one, the channel was edited after that backup: nothing is
+   * sent and the answer is `updated: false`.
+   */
+  expectedRevision: number,
+): Promise<RollbackAnswer> {
+  return runDefinitionUpdate(
+    transport,
+    { kind: 'channel', id: channelId },
+    definition,
+    limits,
+    expectedRevision,
+  );
+}
+
+/** What a definition is put back over: one channel, or one code template (M10 AC6b2a). */
+export interface UpdateTarget {
+  kind: 'channel' | 'code_template';
+  /** The engine's id of it; must already be a checked UUID. */
+  id: string;
+}
+
+/**
+ * The one runner of every definition write: a person's rollback and an agent's update of a
+ * channel (`PUT /api/channels/{id}`), and an agent's update of a code template
+ * (`PUT /api/codeTemplates/{id}`, M10 AC6b2a; the same shape in the engine's OpenAPI
+ * document: the only query it offers is `override`, which is never sent). The current
+ * revision is read first with the backup's GET; another revision than `expectedRevision`
+ * sends nothing. The PUT is sent once and never retried.
+ */
+export async function runDefinitionUpdate(
+  transport: ReadTransport,
+  target: UpdateTarget,
+  definition: string,
+  limits: BackupLimits,
+  expectedRevision: number,
+): Promise<RollbackAnswer> {
+  const id = target.id.toLowerCase();
+  const isChannel = target.kind === 'channel';
+  let stored: unknown;
+  try {
+    stored = JSON.parse(definition);
+  } catch {
+    throw new RollbackError('bad_definition');
+  }
+  if (typeof stored !== 'object' || stored === null || Array.isArray(stored)) {
+    throw new RollbackError('bad_definition');
+  }
+  // The same object inside `stored`: writing its revision changes what is sent.
+  const channel = isChannel ? channelOf(stored) : unwrap(stored);
+  // A backup of another channel (or template) is never written over this one.
+  if (str(channel.id, 64)?.toLowerCase() !== id) throw new RollbackError('bad_definition');
+
+  let revision: number | null;
+  try {
+    ({ revision } = isChannel
+      ? await runBackup(transport, 'backup.channel', { channel_id: id }, limits)
+      : await runBackup(transport, 'backup.code_template', { code_template_id: id }, limits));
+  } catch (error) {
+    if (error instanceof ReadError) {
+      throw new RollbackError(error.code === 'not_installed' ? 'engine_error' : error.code);
+    }
+    throw error;
+  }
+  if (revision === null) throw new RollbackError('bad_answer');
+  // Edited since the pre-change backup: that edit has no backup, so it is not overwritten.
+  if (revision !== expectedRevision) return { updated: false, revision };
+  channel.revision = revision;
+
+  // No query: `override` and `startEdit` are never sent.
+  const response = await transport.call({
+    method: 'PUT',
+    path: isChannel ? `/api/channels/${id}` : `/api/codeTemplates/${id}`,
+    body: { kind: isChannel ? 'channel-json' : 'code-template-json', text: JSON.stringify(stored) },
+  });
+  if (response.status === 409) return { updated: false, revision };
+  if (response.status === 404) throw new RollbackError('not_found');
+  if (response.status !== 200) throw new RollbackError('engine_error');
+  const updated = updatedOf(response.body);
+  if (updated === undefined) throw new RollbackError('bad_answer');
+  return { updated, revision };
+}

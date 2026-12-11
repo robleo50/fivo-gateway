@@ -1,0 +1,119 @@
+/**
+ * Agent control (M10, slice AC1b; docs/design/m10-agent-control.md, section 6): the fixed
+ * engine levels, the fixed agent ceilings, the tier of each tool, and the rules both the
+ * api and the gateway apply. One table, used on both sides, so the gateway refuses what the
+ * api would refuse even if the api were wrong.
+ */
+import { z } from 'zod';
+
+/** The engine's agent control level. Off by default; only an operator admin sets it. */
+export const AGENT_CONTROL_LEVELS = ['off', 'operate', 'change', 'full'] as const;
+export type AgentControlLevel = (typeof AGENT_CONTROL_LEVELS)[number];
+export const AgentControlLevelSchema = z.enum(AGENT_CONTROL_LEVELS);
+
+/** An agent's control ceiling. Read by default; an organization admin raises it a level at a time. */
+export const AGENT_CEILINGS = ['read', 'operate', 'change', 'full'] as const;
+export type AgentCeiling = (typeof AGENT_CEILINGS)[number];
+export const AgentCeilingSchema = z.enum(AGENT_CEILINGS);
+
+/** The highest tier each level allows. Off allows nothing, not even a read. */
+const LEVEL_MAX_TIER: Record<AgentControlLevel, number> = {
+  off: -1,
+  operate: 1,
+  change: 3,
+  full: 4,
+};
+
+/** The highest tier each ceiling allows. */
+const CEILING_MAX_TIER: Record<AgentCeiling, number> = {
+  read: 0,
+  operate: 1,
+  change: 3,
+  full: 4,
+};
+
+/**
+ * The tier of every gateway tool an agent's command can carry. A tool that is not here has
+ * no tier and is refused to an agent at every level. Gateway tools (`gateway.*`) are never
+ * an agent's.
+ */
+export const AGENT_TOOL_TIERS: Readonly<Record<string, number>> = {
+  'engine.read_status': 0,
+  'channel.start': 1,
+  'channel.stop': 1,
+  'channel.pause': 1,
+  'channel.resume': 1,
+  'channel.deploy': 1,
+  'channel.redeploy': 1,
+  'channel.undeploy': 1,
+  // M10 AC6a (the tier 1 agent branch of 0049).
+  'channel.halt': 1,
+  'connector.start': 1,
+  'connector.stop': 1,
+  // M10 AC6b1 (the tier 3 and tier 4 agent branches of 0049).
+  'channel.set_enabled': 3,
+  'channel.set_initial_state': 3,
+  'message.reprocess': 3,
+  'channel.clear_statistics': 4,
+  // M10 AC6b2a (0049's tier 3 branches for a channel's and a code template's update).
+  'channel.update': 3,
+  'code_template.update': 3,
+  // M10 AC6b2b (0049's tier 3 branch for a new channel: no channel row, no backup).
+  'channel.import': 3,
+};
+
+/** The tier of a tool, or undefined when an agent may never send it. */
+export function agentToolTier(tool: string): number | undefined {
+  return Object.hasOwn(AGENT_TOOL_TIERS, tool) ? AGENT_TOOL_TIERS[tool] : undefined;
+}
+
+/** True when an engine at `level` lets an agent run `tool`. An unknown level allows nothing. */
+export function engineLevelAllows(level: unknown, tool: string): boolean {
+  const tier = agentToolTier(tool);
+  if (tier === undefined || typeof level !== 'string') return false;
+  if (!(AGENT_CONTROL_LEVELS as readonly string[]).includes(level)) return false;
+  return tier <= LEVEL_MAX_TIER[level as AgentControlLevel];
+}
+
+/** True when an agent with `ceiling` may run `tool`. An unknown ceiling allows nothing. */
+export function ceilingAllows(ceiling: unknown, tool: string): boolean {
+  const tier = agentToolTier(tool);
+  if (tier === undefined || typeof ceiling !== 'string') return false;
+  if (!(AGENT_CEILINGS as readonly string[]).includes(ceiling)) return false;
+  return tier <= CEILING_MAX_TIER[ceiling as AgentCeiling];
+}
+
+/**
+ * How a ceiling may change in one step: lowered to any level, raised by one level only.
+ * Unknown values are never allowed.
+ */
+export function ceilingStepAllowed(from: unknown, to: unknown): boolean {
+  const order = AGENT_CEILINGS as readonly unknown[];
+  const a = order.indexOf(from);
+  const b = order.indexOf(to);
+  return a >= 0 && b >= 0 && b <= a + 1;
+}
+
+/**
+ * The marker a signed `command` body carries when an agent issued it (`issued_by`). Absent:
+ * a person issued it, or the command predates M10. A gateway built before M10 refuses a
+ * body with the marker as malformed (its schema is strict), which is the safe answer: it
+ * could not check the level.
+ */
+export const COMMAND_ISSUERS = ['agent'] as const;
+export const CommandIssuerSchema = z.enum(COMMAND_ISSUERS);
+
+/** The gateway's refusal of an agent's command above the engine's level. */
+export const AGENT_LEVEL_REFUSAL = 'agent_level';
+
+/** PUT /orgs/:orgId/engines/:engineId/agent-level (an operator admin). */
+export const SetEngineAgentLevelRequestSchema = z.strictObject({
+  level: AgentControlLevelSchema,
+  /** The customer's written approval (D-51); required above off on an engine not classified test. */
+  approvalRef: z.string().min(1).max(200).optional(),
+});
+export type SetEngineAgentLevelRequest = z.infer<typeof SetEngineAgentLevelRequestSchema>;
+
+/** PUT /orgs/:orgId/agents/:agentId/ceiling (an admin of the organization). */
+export const SetAgentCeilingRequestSchema = z.strictObject({ ceiling: AgentCeilingSchema });
+export type SetAgentCeilingRequest = z.infer<typeof SetAgentCeilingRequestSchema>;

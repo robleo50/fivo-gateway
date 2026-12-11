@@ -1,6 +1,15 @@
 export type Phase = 'a' | 'b';
 export type Method = 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH';
-export type BodyKind = 'none' | 'login-form' | 'channel-xml' | 'message-text';
+export type BodyKind =
+  | 'none'
+  | 'login-form'
+  | 'channel-xml'
+  | 'channel-json'
+  // M10 AC6b2a: the body of an agent's code template update.
+  | 'code-template-json'
+  | 'message-text'
+  // M10 AC6b1: the body of clear statistics, exactly one channel id (runtime-allowlist.ts).
+  | 'connector-map-xml';
 
 /** One permitted call. `path` may hold the placeholder `{channelId}` (phase B only). */
 export interface AllowedCall {

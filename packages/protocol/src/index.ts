@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AgentCeilingSchema, AgentControlLevelSchema } from './agent-control';
 import { HISTORY_GRANULARITIES } from './agent-tools';
 
 /** Wire contracts shared by api, worker, gateway and web. */
@@ -21,7 +22,19 @@ export * from './messages';
 export * from './sealing';
 // M7: the read tools of /mcp (names, limits, instructions, strict schemas).
 export * from './agent-tools';
+export * from './agent-control';
+export * from './approvals';
 export * from './alert-rules';
+// M10 AC2a: the live engine reads (read commands, args and result field lists).
+export * from './engine-reads';
+// M10 AC2b: the 21 read tools on /mcp (names, inputs, outputs, text, refusals).
+export * from './engine-read-tools';
+// M10 AC5: backup commands (whole definitions, gateway -> hub only, encrypted at the hub).
+export * from './engine-backups';
+// M10 AC6b1: enable, initial state, reprocess and clear statistics (agents only).
+export * from './agent-changes';
+export * from './agent-updates';
+export * from './agent-import';
 // ---------------------------------------------------------------------------------------
 // M3 slice 3a: sign-in, sessions, members, facilities.
 // ---------------------------------------------------------------------------------------
@@ -175,6 +188,8 @@ export const AgentSchema = z.strictObject({
   createdAt: IsoTime,
   expiresAt: IsoTime.nullable(),
   revokedAt: IsoTime.nullable(),
+  /** M10 AC1c: the agent's control ceiling. */
+  ceiling: AgentCeilingSchema,
   /** The live token's display fields, never the token. */
   token: z
     .strictObject({
@@ -263,6 +278,11 @@ export const UploadEngineCredentialsRequestSchema = z.strictObject({
 });
 export type UploadEngineCredentialsRequest = z.infer<typeof UploadEngineCredentialsRequestSchema>;
 
+/** An engine's data classification (db/migrations/0004). Anything but test is a customer engine. */
+export const PHI_CLASSIFICATIONS = ['none', 'test', 'phi'] as const;
+export const PhiClassificationSchema = z.enum(PHI_CLASSIFICATIONS);
+export type PhiClassification = z.infer<typeof PhiClassificationSchema>;
+
 export const EngineSchema = z.strictObject({
   id: Uuid,
   name: z.string(),
@@ -278,6 +298,10 @@ export const EngineSchema = z.strictObject({
   createdAt: IsoTime,
   /** Null for an active engine (M6a). */
   retiredAt: IsoTime.nullable(),
+  /** M10 AC1c: none, test or phi. Anything but test is a customer engine (D-51). */
+  phiClassification: PhiClassificationSchema,
+  /** M10 AC1c: the agent control level an operator admin set; off when none. */
+  agentLevel: AgentControlLevelSchema,
 });
 export type EngineResponse = z.infer<typeof EngineSchema>;
 

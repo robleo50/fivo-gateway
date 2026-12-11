@@ -7,6 +7,8 @@ import { configBodySchema, makeEnvelope, openCredentials } from '@fivo/protocol'
 import type { AnyEnvelope, ConfigBody, Envelope } from '@fivo/protocol';
 import { importSigningPublicKey, openSigned } from '@fivo/protocol/signing';
 import { CommandRunner } from './commands';
+import { ReadRunner } from './reads';
+import { BackupRunner, diskCopyOf } from './backups';
 import { collectHostFacts } from './host';
 import { renewCertificate } from './enroll';
 import { Link } from './link';
@@ -149,6 +151,8 @@ export class Gateway {
         log,
         ...options.discover,
       }),
+      reads: new ReadRunner({ session: (id) => this.pool.get(id), log }),
+      backups: new BackupRunner({ session: (id) => this.pool.get(id), log }),
       log,
       ...(timing.repollMs === undefined ? {} : { repollMs: timing.repollMs }),
     });
@@ -216,6 +220,15 @@ export class Gateway {
   }
 
   async #sendResult(envelope: Envelope<'result'>): Promise<void> {
+    // M10 AC5: a result that carries a whole definition (a backup) never waits on disk. What
+    // the queue keeps in its place is a failure with no data; it is removed once the real
+    // answer is sent, and reaches the hub later only if the live send failed.
+    const stub = diskCopyOf(envelope);
+    if (stub !== envelope) {
+      this.queue.putResult(stub);
+      if (await this.link.sendEnvelope(envelope)) this.queue.removeResult(stub.id);
+      return;
+    }
     // On disk first: a result survives a crash or a drop between here and the hub.
     this.queue.putResult(envelope);
     if (await this.link.sendEnvelope(envelope)) this.queue.removeResult(envelope.id);
@@ -283,6 +296,10 @@ export class Gateway {
         baseUrl: engine.base_url,
         fingerprint: engine.fingerprint,
         serverId: engine.server_id,
+        // M10 AC2a: the allow-list asks the current config at every call.
+        sensitiveReads: () =>
+          this.#config?.engines.find((e) => e.engine_id === engine.engine_id)?.sensitive_reads ??
+          [],
         // Opened in memory at each login, bound to this organization, gateway and engine.
         credentials: async () => {
           const sealed = this.#config?.engines.find(

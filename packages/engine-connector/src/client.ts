@@ -200,5 +200,8 @@ class PinnedAgent extends http.Agent {
 const CONTENT_TYPES = {
   'login-form': 'application/x-www-form-urlencoded',
   'channel-xml': 'application/xml',
+  'channel-json': 'application/json',
+  'code-template-json': 'application/json',
   'message-text': 'text/plain',
+  'connector-map-xml': 'application/xml',
 } as const;

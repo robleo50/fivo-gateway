@@ -3,6 +3,7 @@
  * long-poll fallback. Times are epoch milliseconds. See docs/design/m4-engine-gateway.md.
  */
 import { z } from 'zod';
+import { AgentControlLevelSchema, CommandIssuerSchema } from './agent-control';
 
 export const PROTOCOL_VERSION = 1;
 
@@ -49,6 +50,19 @@ export const engineConfigSchema = z.strictObject({
   poll_interval_s: z.number().int().min(10).max(3600).default(60),
   /** Channel controls are off unless Fivo turns them on for this engine. */
   controls_enabled: z.boolean().default(false),
+  /**
+   * M10 AC2a: reads that are off unless listed here (`server_log`, `message_content`; test
+   * engine only until a customer's written approval, D-51). Absent means none.
+   */
+  sensitive_reads: z
+    .array(z.enum(['server_log', 'message_content']))
+    .max(2)
+    .optional(),
+  /**
+   * The engine's agent control level (M10). Absent means off: the hub leaves it out at off,
+   * so a config for a gateway built before M10 is unchanged.
+   */
+  agent_control_level: AgentControlLevelSchema.default('off'),
   credentials: sealedSchema.nullable().default(null),
 });
 export type EngineConfig = z.infer<typeof engineConfigSchema>;
@@ -78,6 +92,19 @@ export const TOOLS = [...READ_TOOLS, ...CONTROL_TOOLS] as const;
 export type Tool = (typeof TOOLS)[number];
 export type ControlTool = (typeof CONTROL_TOOLS)[number];
 /**
+ * M10 AC6a, agents only: halt (`POST /channels/{id}/_halt`, drops the messages in flight) and
+ * the two connector controls (`POST /channels/{id}/connector/{metaDataId}/_start` and
+ * `_stop`). Runtime controls like the seven above: controls must be on for the engine.
+ */
+export const HALT_TOOL = 'channel.halt';
+export const CONNECTOR_TOOLS = ['connector.start', 'connector.stop'] as const;
+export type ConnectorTool = (typeof CONNECTOR_TOOLS)[number];
+export const isConnectorTool = (tool: string): tool is ConnectorTool =>
+  (CONNECTOR_TOOLS as readonly string[]).includes(tool);
+/** A connector's metaDataId: a non-negative 32-bit integer. 0 is the source connector. */
+export const META_DATA_ID_MAX = 2_147_483_647;
+export const metaDataIdSchema = z.number().int().min(0).max(META_DATA_ID_MAX);
+/**
  * Tools addressed to the gateway itself, not to one of its engines (M8f). Their names start
  * with `gateway.`. `gateway.discover_engine` (M8g) finds a Mirth engine that is not in the
  * gateway's config yet.
@@ -101,6 +128,8 @@ export const commandBodySchema = z
     args: z.record(z.string(), z.unknown()).default({}),
     issued_at: time,
     deadline: time,
+    /** `agent` when an agent issued the command (M10); absent for a person. */
+    issued_by: CommandIssuerSchema.optional(),
   })
   .refine((body) => isGatewayToolName(body.tool) === (body.engine_id === undefined), {
     message: 'a gateway tool carries no engine_id; every other tool must carry one',
@@ -204,6 +233,8 @@ export const REFUSAL_REASONS = [
   'update_disabled',
   'not_newer',
   'update_unsupported',
+  // An agent's command above the engine's agent control level (M10)
+  'agent_level',
 ] as const;
 export type RefusalReason = (typeof REFUSAL_REASONS)[number];
 

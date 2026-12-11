@@ -8,29 +8,69 @@
  * re-read every 2 s until the expected state or the deadline, with a `progress` each time.
  */
 import type { KeyObject } from 'node:crypto';
+import {
+  ImportError,
+  RollbackError,
+  runChannelImport,
+  runChannelRollback,
+  runDefinitionUpdate,
+} from '@fivo/engine-connector';
+import type { UpdateTarget } from '@fivo/engine-connector';
 import type { ControlAction, EngineSession } from '@fivo/engine-connector';
 import {
+  BACKUP_LIMITS,
+  BACKUP_FIRST_TOOLS,
   CONTROL_TOOLS,
+  changeArgsSchemas,
+  isChangeTool,
+  isUpdateTool,
+  IMPORT_NOT_TAKEN,
+  IMPORT_TOOL,
+  importArgsSchema,
+  UPDATE_CONFLICT,
+  UPDATE_CONFLICT_SENTENCE,
+  updateArgsSchemas,
+  ROLLBACK_CONFLICT,
+  ROLLBACK_CONFLICT_SENTENCE,
+  ROLLBACK_TOOL,
+  rollbackArgsSchema,
+  HALT_TOOL,
+  isConnectorTool,
+  metaDataIdSchema,
   channelIdSchema,
   commandBodySchema,
+  engineLevelAllows,
+  isBackupCommand,
   isGatewayToolName,
+  isReadCommand,
 } from '@fivo/protocol';
 import type {
+  ChangeTool,
   CommandBody,
+  ConnectorTool,
   ControlTool,
   EngineConfig,
   Payload,
+  ReadRefusalReason,
   RefusalReason,
 } from '@fivo/protocol';
 import { openSigned } from '@fivo/protocol/signing';
 import type { Logger } from './log';
+import type { BackupRunner } from './backups';
+import type { ReadRunner } from './reads';
 import { FILES } from './state';
 import type { StateDir } from './state';
 
 const UNDEPLOYED = 'UNDEPLOYED';
 
 /** For each control: the Mirth call and the state that means it is done. */
-const CONTROLS: Record<ControlTool, { action: ControlAction; done: (state: string) => boolean }> = {
+type ChannelControl = ControlTool | typeof HALT_TOOL;
+const CONTROLS: Record<
+  ChannelControl,
+  { action: ControlAction; done: (state: string) => boolean }
+> = {
+  // M10 AC6a: halt stops at once and drops the messages in flight (agents, hard-confirmed).
+  'channel.halt': { action: 'halt', done: (state) => state === 'STOPPED' },
   'channel.start': { action: 'start', done: (state) => state === 'STARTED' },
   'channel.resume': { action: 'resume', done: (state) => state === 'STARTED' },
   'channel.stop': { action: 'stop', done: (state) => state === 'STOPPED' },
@@ -72,6 +112,10 @@ export interface RunnerDeps {
       commandId: string,
     ) => Promise<Omit<Payload<'result'>, 'command_id' | 'at'>>;
   };
+  /** M10 AC2a: the live read commands (`read.*`). Without it they are not on the allowlist. */
+  reads?: ReadRunner;
+  /** M10 AC5: the backup commands (`backup.*`). Without it they are not on the allowlist. */
+  backups?: BackupRunner;
   log: Logger;
   repollMs?: number;
 }
@@ -123,10 +167,24 @@ export class CommandRunner {
         outcome = await this.#deps.discover.run(command.args, command.id);
       } else if (command.engine_id === undefined) {
         outcome = { status: 'failed', reason: 'engine_error' };
+      } else if (isBackupCommand(command.tool) && this.#deps.backups !== undefined) {
+        outcome = await this.#deps.backups.run(command.engine_id, command.tool, command.args);
+      } else if (isReadCommand(command.tool) && this.#deps.reads !== undefined) {
+        outcome = await this.#deps.reads.run(command.engine_id, command.tool, command.args);
       } else if (command.tool === 'engine.read_status') {
         outcome = { status: 'ok', data: await this.#deps.readStatus(command.engine_id) };
+      } else if (command.tool === ROLLBACK_TOOL) {
+        outcome = await this.#rollback(command, command.engine_id);
+      } else if (isUpdateTool(command.tool)) {
+        outcome = await this.#update(command, command.engine_id);
+      } else if (command.tool === IMPORT_TOOL) {
+        outcome = await this.#import(command, command.engine_id);
+      } else if (isChangeTool(command.tool)) {
+        outcome = await this.#change(command, command.engine_id, command.tool);
+      } else if (isConnectorTool(command.tool)) {
+        outcome = await this.#connector(command, command.engine_id, command.tool);
       } else {
-        outcome = await this.#control(command, command.engine_id, command.tool as ControlTool);
+        outcome = await this.#control(command, command.engine_id, command.tool as ChannelControl);
       }
     } catch (error) {
       const code = (error as { code?: unknown }).code;
@@ -141,11 +199,13 @@ export class CommandRunner {
     this.#deps.result({ command_id: command.id, ...outcome, at: hubNow() });
   }
 
-  #check(payload: unknown): { command: CommandBody } | { refused: RefusalReason; id: string } {
+  #check(
+    payload: unknown,
+  ): { command: CommandBody } | { refused: RefusalReason | ReadRefusalReason; id: string } {
     const deps = this.#deps;
     const claimed = (payload as { body?: { id?: unknown } } | null)?.body?.id;
     const id = typeof claimed === 'string' ? claimed.slice(0, 128) : '';
-    const refuse = (refused: RefusalReason) => ({ refused, id });
+    const refuse = (refused: RefusalReason | ReadRefusalReason) => ({ refused, id });
     // 1. Signature, over the body exactly as it arrived.
     const opened = openSigned('command', payload, deps.commandKey);
     if (opened === undefined) return refuse('bad_signature');
@@ -179,20 +239,346 @@ export class CommandRunner {
       return refused === undefined ? { command } : refuse(refused);
     }
     if (engine === undefined) return refuse('unknown_engine');
+    // M10 AC2a: a live read. Its own checks: agent level, sensitive switch, arguments.
+    if (isReadCommand(command.tool)) {
+      if (deps.reads === undefined) return refuse('tool_not_allowed');
+      const refused = deps.reads.check(engine, command.tool, command.args);
+      return refused === undefined ? { command } : refuse(refused);
+    }
+    // M10 AC5: a backup. An agent's: the checks of a read (agent level above off, arguments).
+    // A person's (AC6a): controls on, no agent level.
+    if (isBackupCommand(command.tool)) {
+      if (deps.backups === undefined) return refuse('tool_not_allowed');
+      const refused = deps.backups.check(engine, command.tool, command.args, command.issued_by);
+      return refused === undefined ? { command } : refuse(refused);
+    }
+    // M10 AC6a: a person's rollback from a stored backup. Never an agent's (D-81), whatever
+    // the engine's level; only where controls are on; the frame's arguments are strict.
+    if (command.tool === ROLLBACK_TOOL) {
+      if (command.issued_by === 'agent') return refuse('tool_not_allowed');
+      if (!engine.controls_enabled) return refuse('controls_disabled');
+      if (!rollbackArgsSchema.safeParse(command.args).success) return refuse('bad_args');
+      return { command };
+    }
+    // M10 AC6b2a: an agent's update of a channel's code or of a code template. Never a
+    // person's (no person has a path to them): only a command marked as an agent's, only
+    // where controls are on, only at or under the engine's level in the signed config (tier
+    // 3: change or full), and the frame's arguments are strict (a rollback's frame).
+    if (isUpdateTool(command.tool)) {
+      if (command.issued_by !== 'agent') return refuse('tool_not_allowed');
+      if (!engine.controls_enabled) return refuse('controls_disabled');
+      if (!engineLevelAllows(engine.agent_control_level, command.tool)) {
+        return refuse('agent_level');
+      }
+      if (!updateArgsSchemas[command.tool].safeParse(command.args).success) {
+        return refuse('bad_args');
+      }
+      return { command };
+    }
+    // M10 AC6b2b: an agent's import of a new channel. The checks of an update: never a
+    // person's, only where controls are on, only at or under the engine's level in the signed
+    // config (tier 3: change or full), and the frame's arguments are strict.
+    if (command.tool === IMPORT_TOOL) {
+      if (command.issued_by !== 'agent') return refuse('tool_not_allowed');
+      if (!engine.controls_enabled) return refuse('controls_disabled');
+      if (!engineLevelAllows(engine.agent_control_level, command.tool)) {
+        return refuse('agent_level');
+      }
+      if (!importArgsSchema.safeParse(command.args).success) return refuse('bad_args');
+      return { command };
+    }
+    // M10 AC6b1: an agent's enable, initial state, reprocess and clear statistics. Never a
+    // person's (no person has a path to them): only a command marked as an agent's, only
+    // where controls are on, only at or under the engine's level in the signed config (tier 3
+    // needs change or full, tier 4 needs full), and every argument is checked before any
+    // call. The strict schemas of the two definition changes require `backupId`.
+    if (isChangeTool(command.tool)) {
+      if (command.issued_by !== 'agent') return refuse('tool_not_allowed');
+      if (!engine.controls_enabled) return refuse('controls_disabled');
+      if (!engineLevelAllows(engine.agent_control_level, command.tool)) {
+        return refuse('agent_level');
+      }
+      if (!changeArgsSchemas[command.tool].safeParse(command.args).success) {
+        return refuse('bad_args');
+      }
+      return { command };
+    }
     // Controls only where they are turned on.
-    const isControl = (CONTROL_TOOLS as readonly string[]).includes(command.tool);
+    // The seven channel controls, halt, and the two connector controls (M10 AC6a).
+    const isConnector = isConnectorTool(command.tool);
+    const isControl =
+      (CONTROL_TOOLS as readonly string[]).includes(command.tool) ||
+      command.tool === HALT_TOOL ||
+      isConnector;
     if (!isControl && command.tool !== 'engine.read_status') return refuse('tool_not_allowed');
     if (isControl && !engine.controls_enabled) return refuse('controls_disabled');
+    // An agent's command (M10): the engine's agent control level from the signed config
+    // must allow the tool's tier, whatever the api decided. A person's command has no marker.
+    if (
+      command.issued_by === 'agent' &&
+      !engineLevelAllows(engine.agent_control_level, command.tool)
+    ) {
+      return refuse('agent_level');
+    }
     if (isControl && !channelIdSchema.safeParse(command.args.channel_id).success) {
+      return refuse('bad_args');
+    }
+    // A connector's metaDataId: a non-negative integer, checked before anything is sent.
+    if (isConnector && !metaDataIdSchema.safeParse(command.args.meta_data_id).success) {
       return refuse('bad_args');
     }
     return { command };
   }
 
+  /**
+   * A person's rollback (M10 AC6a; D-81, D-86): the channel's current revision is read, written
+   * into the stored definition, and the definition is PUT once with no query (never
+   * `override`), never retried. A channel whose revision is not the one of the backup made
+   * just before the rollback (`expected_revision`, M10 AC6b1) gets no PUT at all; that, and an
+   * engine that did not take the definition (the channel changed in between), end `failed
+   * revision_conflict`. The definition is in the signed frame only: it
+   * is never logged, never in a result, never on disk.
+   */
+  async #rollback(
+    command: CommandBody,
+    engineId: string,
+  ): Promise<Omit<Payload<'result'>, 'command_id' | 'at'>> {
+    const { hubNow, log } = this.#deps;
+    const session = this.#deps.session(engineId);
+    if (session === undefined) return { status: 'failed', reason: 'engine_not_ready' };
+    const args = rollbackArgsSchema.safeParse(command.args);
+    if (!args.success) return { status: 'refused', reason: 'bad_args' };
+    if (this.#cancelled.has(command.id)) return { status: 'cancelled' };
+    // Commands that change an engine never run late.
+    if (command.deadline <= hubNow()) return { status: 'refused', reason: 'deadline_passed' };
+    let updated: boolean;
+    try {
+      ({ updated } = await runChannelRollback(
+        session,
+        args.data.channel_id,
+        args.data.definition,
+        { maxDefinitionBytes: BACKUP_LIMITS.maxDefinitionBytes },
+        // M10 AC6b1: the revision of the backup made just before. Another revision on the
+        // engine: nothing is sent, and the answer below is `failed revision_conflict`.
+        args.data.expected_revision,
+      ));
+    } catch (error) {
+      // A fixed code only: an error here could otherwise carry engine text.
+      const code = error instanceof RollbackError ? error.code : 'engine_error';
+      log.warn('rollback.failed', { command_id: command.id, code });
+      return { status: 'failed', reason: code };
+    } finally {
+      this.#deps.afterControl(engineId);
+    }
+    if (!updated) {
+      log.warn('rollback.failed', {
+        command_id: command.id,
+        code: ROLLBACK_CONFLICT,
+        message: ROLLBACK_CONFLICT_SENTENCE,
+      });
+      return { status: 'failed', reason: ROLLBACK_CONFLICT };
+    }
+    return { status: 'ok' };
+  }
+
+  /**
+   * An agent's update (M10 AC6b2a): the definition the hub built from the backup made just
+   * before and the agent's code edits. The engine-side path is the rollback's, through the
+   * same runner: the current revision is read, another one than the backup's
+   * (`expected_revision`) gets no PUT at all, and the PUT is sent once with no query (never
+   * `override`), never retried. That, and an engine that did not take the definition, end
+   * `failed revision_conflict`. The definition is in the signed frame only: it is never
+   * logged, never in a result, never on disk.
+   */
+  async #update(
+    command: CommandBody,
+    engineId: string,
+  ): Promise<Omit<Payload<'result'>, 'command_id' | 'at'>> {
+    if (command.issued_by !== 'agent') return { status: 'refused', reason: 'tool_not_allowed' };
+    const { hubNow, log } = this.#deps;
+    const session = this.#deps.session(engineId);
+    if (session === undefined) return { status: 'failed', reason: 'engine_not_ready' };
+    let target: UpdateTarget;
+    let definition: string;
+    let expectedRevision: number;
+    if (command.tool === 'channel.update') {
+      const args = updateArgsSchemas['channel.update'].safeParse(command.args);
+      if (!args.success) return { status: 'refused', reason: 'bad_args' };
+      target = { kind: 'channel', id: args.data.channel_id };
+      ({ definition, expected_revision: expectedRevision } = args.data);
+    } else {
+      const args = updateArgsSchemas['code_template.update'].safeParse(command.args);
+      if (!args.success) return { status: 'refused', reason: 'bad_args' };
+      target = { kind: 'code_template', id: args.data.code_template_id };
+      ({ definition, expected_revision: expectedRevision } = args.data);
+    }
+    if (this.#cancelled.has(command.id)) return { status: 'cancelled' };
+    // Commands that change an engine never run late.
+    if (command.deadline <= hubNow()) return { status: 'refused', reason: 'deadline_passed' };
+    let updated: boolean;
+    try {
+      ({ updated } = await runDefinitionUpdate(
+        session,
+        target,
+        definition,
+        { maxDefinitionBytes: BACKUP_LIMITS.maxDefinitionBytes },
+        expectedRevision,
+      ));
+    } catch (error) {
+      // A fixed code only: an error here could otherwise carry engine text.
+      const code = error instanceof RollbackError ? error.code : 'engine_error';
+      log.warn('update.failed', { command_id: command.id, code });
+      return { status: 'failed', reason: code };
+    } finally {
+      this.#deps.afterControl(engineId);
+    }
+    if (!updated) {
+      log.warn('update.failed', {
+        command_id: command.id,
+        code: UPDATE_CONFLICT,
+        message: UPDATE_CONFLICT_SENTENCE,
+      });
+      return { status: 'failed', reason: UPDATE_CONFLICT };
+    }
+    return { status: 'ok' };
+  }
+
+  /**
+   * An agent's import of a new channel (M10 AC6b2b). The channel's id is read first (the
+   * backup's GET): only a 404 lets the one POST go, so an import can never overwrite a
+   * channel; any other answer ends `failed channel_exists` and nothing is posted. The POST
+   * has no query and is sent once, never retried. Nothing here deploys or starts the channel.
+   * The definition is in the signed frame only: it is never logged, never in a result, never
+   * on disk.
+   */
+  async #import(
+    command: CommandBody,
+    engineId: string,
+  ): Promise<Omit<Payload<'result'>, 'command_id' | 'at'>> {
+    if (command.issued_by !== 'agent') return { status: 'refused', reason: 'tool_not_allowed' };
+    const { hubNow, log } = this.#deps;
+    const session = this.#deps.session(engineId);
+    if (session === undefined) return { status: 'failed', reason: 'engine_not_ready' };
+    const args = importArgsSchema.safeParse(command.args);
+    if (!args.success) return { status: 'refused', reason: 'bad_args' };
+    if (this.#cancelled.has(command.id)) return { status: 'cancelled' };
+    // Commands that change an engine never run late.
+    if (command.deadline <= hubNow()) return { status: 'refused', reason: 'deadline_passed' };
+    let created: boolean;
+    try {
+      ({ created } = await runChannelImport(session, args.data.channel_id, args.data.definition));
+    } catch (error) {
+      // A fixed code only: an error here could otherwise carry engine text.
+      const code = error instanceof ImportError ? error.code : 'engine_error';
+      log.warn('import.failed', { command_id: command.id, code });
+      return { status: 'failed', reason: code };
+    } finally {
+      this.#deps.afterControl(engineId);
+    }
+    if (!created) {
+      log.warn('import.failed', { command_id: command.id, code: IMPORT_NOT_TAKEN });
+      return { status: 'failed', reason: IMPORT_NOT_TAKEN };
+    }
+    return { status: 'ok' };
+  }
+
+  /**
+   * An agent's change (M10 AC6b1): enable or disable a channel, set its initial state,
+   * reprocess one message (never with `replace`) or clear the statistics of one channel. The
+   * arguments are parsed again here, strictly; the call is sent once and never retried;
+   * success is the engine's 204. Nothing of the engine's answer is returned or logged.
+   */
+  async #change(
+    command: CommandBody,
+    engineId: string,
+    tool: ChangeTool,
+  ): Promise<Omit<Payload<'result'>, 'command_id' | 'at'>> {
+    const { hubNow } = this.#deps;
+    const session = this.#deps.session(engineId);
+    if (session === undefined) return { status: 'failed', reason: 'engine_not_ready' };
+    // The check again, where the call is made: never an unmarked command, never one of the
+    // definition changes without its backup.
+    if (command.issued_by !== 'agent') return { status: 'refused', reason: 'tool_not_allowed' };
+    if (BACKUP_FIRST_TOOLS.includes(tool) && typeof command.args.backupId !== 'string') {
+      return { status: 'refused', reason: 'bad_args' };
+    }
+    if (this.#cancelled.has(command.id)) return { status: 'cancelled' };
+    // Commands that change an engine never run late.
+    if (command.deadline <= hubNow()) return { status: 'refused', reason: 'deadline_passed' };
+    try {
+      switch (tool) {
+        case 'channel.set_enabled': {
+          const args = changeArgsSchemas[tool].safeParse(command.args);
+          if (!args.success) return { status: 'refused', reason: 'bad_args' };
+          await session.setChannelEnabled(args.data.channel_id.toLowerCase(), args.data.enabled);
+          break;
+        }
+        case 'channel.set_initial_state': {
+          const args = changeArgsSchemas[tool].safeParse(command.args);
+          if (!args.success) return { status: 'refused', reason: 'bad_args' };
+          await session.setInitialState(args.data.channel_id.toLowerCase(), args.data.state);
+          break;
+        }
+        case 'message.reprocess': {
+          const args = changeArgsSchemas[tool].safeParse(command.args);
+          if (!args.success) return { status: 'refused', reason: 'bad_args' };
+          await session.reprocessMessage(args.data.channel_id.toLowerCase(), args.data.message_id);
+          break;
+        }
+        case 'channel.clear_statistics': {
+          const args = changeArgsSchemas[tool].safeParse(command.args);
+          if (!args.success) return { status: 'refused', reason: 'bad_args' };
+          // One channel id: the only form of this call the connector has.
+          await session.clearStatistics(args.data.channel_id.toLowerCase());
+          break;
+        }
+      }
+    } finally {
+      this.#deps.afterControl(engineId);
+    }
+    return { status: 'ok' };
+  }
+
+  /**
+   * One connector control (M10 AC6a): sent once, never retried. Success is the engine's 204;
+   * the channel's state is read once afterwards for the result (a connector has no state of
+   * its own in the channel status this gateway reads).
+   */
+  async #connector(
+    command: CommandBody,
+    engineId: string,
+    tool: ConnectorTool,
+  ): Promise<Omit<Payload<'result'>, 'command_id' | 'at'>> {
+    const { hubNow } = this.#deps;
+    const session = this.#deps.session(engineId);
+    if (session === undefined) return { status: 'failed', reason: 'engine_not_ready' };
+    const channelId = String(command.args.channel_id).toLowerCase();
+    const metaDataId = metaDataIdSchema.safeParse(command.args.meta_data_id);
+    if (!metaDataId.success) return { status: 'refused', reason: 'bad_args' };
+    const read = async (): Promise<string> =>
+      (await session.channelStatus(channelId))?.state ?? UNDEPLOYED;
+    const before = await read();
+    if (before === UNDEPLOYED) {
+      return { status: 'failed', reason: 'not_deployed', final_state: before };
+    }
+    if (this.#cancelled.has(command.id)) return { status: 'cancelled', final_state: before };
+    if (command.deadline <= hubNow()) return { status: 'refused', reason: 'deadline_passed' };
+    try {
+      await session.connectorControl(
+        tool === 'connector.start' ? 'start' : 'stop',
+        channelId,
+        metaDataId.data,
+      );
+    } finally {
+      this.#deps.afterControl(engineId);
+    }
+    return { status: 'ok', final_state: await read() };
+  }
+
   async #control(
     command: CommandBody,
     engineId: string,
-    tool: ControlTool,
+    tool: ChannelControl,
   ): Promise<Omit<Payload<'result'>, 'command_id' | 'at'>> {
     const { hubNow, repollMs = 2000 } = this.#deps;
     const session = this.#deps.session(engineId);

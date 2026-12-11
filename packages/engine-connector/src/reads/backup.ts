@@ -1,0 +1,67 @@
+/**
+ * M10 AC5: the backup read on the gateway. One GET from the backup catalogue (read-calls.ts),
+ * through the session and therefore the allow-list. The answer is kept whole and exactly as
+ * the engine sent it (it is what a person restores, AC6); it is only checked to be JSON of the
+ * definition that was asked for, and its revision is read. Nothing here masks, logs or
+ * keeps it. Errors carry a fixed code, never engine text.
+ */
+import { BACKUP_CATALOGUE, READ_CALLS } from '../read-calls';
+import type { BackupName } from '../read-calls';
+import { channelOf } from './channel';
+import { int, str, unwrap } from './mirth-json';
+import { ReadError } from './run';
+import type { ReadTransport } from './run';
+
+export interface BackupLimits {
+  maxDefinitionBytes: number;
+}
+
+export interface BackupAnswer {
+  kind: 'channel' | 'code_template';
+  id: string;
+  revision: number | null;
+  definition: string;
+}
+
+/**
+ * Reads one definition whole. `args` must already be checked against the command's strict
+ * schema (a UUID). Throws ReadError: not_found (404, or an answer for another id),
+ * answer_too_large, bad_answer (not JSON, or not a definition), engine_error.
+ */
+export async function runBackup(
+  transport: ReadTransport,
+  name: BackupName,
+  args: Record<string, unknown>,
+  limits: BackupLimits,
+): Promise<BackupAnswer> {
+  const channel = name === 'backup.channel';
+  const [key] = BACKUP_CATALOGUE[name];
+  const call = READ_CALLS[key];
+  const id = String(channel ? args.channel_id : args.code_template_id).toLowerCase();
+  const path = call.path.replace(channel ? '{channelId}' : '{codeTemplateId}', id);
+  const response = await transport.call({ method: 'GET', path });
+  if (response.status === 404) throw new ReadError('not_found');
+  if (response.status !== 200) throw new ReadError('engine_error');
+  if (Buffer.byteLength(response.body, 'utf8') > limits.maxDefinitionBytes) {
+    throw new ReadError('answer_too_large');
+  }
+  if (response.body.trim() === '') throw new ReadError('not_found');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(response.body);
+  } catch {
+    throw new ReadError('bad_answer');
+  }
+  const inner = channel ? channelOf(parsed) : unwrap(parsed);
+  const answeredId = str(inner.id, 64)?.toLowerCase() ?? null;
+  if (answeredId === null) throw new ReadError('bad_answer');
+  // The engine answered for another definition: never store it under this id.
+  if (answeredId !== id) throw new ReadError('not_found');
+  const revision = int(inner.revision);
+  return {
+    kind: channel ? 'channel' : 'code_template',
+    id,
+    revision: revision !== null && revision >= 0 ? revision : null,
+    definition: response.body,
+  };
+}

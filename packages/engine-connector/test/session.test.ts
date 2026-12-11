@@ -56,6 +56,19 @@ describe('runtime allow-list', () => {
       'resume-channel',
       'deploy-channel',
       'undeploy-channel',
+      // M10 AC6a: halt and the two connector controls.
+      'halt-channel',
+      'start-connector',
+      'stop-connector',
+      // M10 AC6a: the PUT of a person's rollback.
+      'update-channel',
+      'update-code-template',
+      'create-channel',
+      // M10 AC6b1: an agent's enable, initial state, reprocess and clear statistics.
+      'set-channel-enabled',
+      'set-channel-initial-state',
+      'reprocess-message',
+      'clear-channel-statistics',
     ]);
   });
 
@@ -67,11 +80,23 @@ describe('runtime allow-list', () => {
     expect(list.check(status).id).toBe('channel-status');
   });
 
+  it('M10 AC2a: reads a channel definition only as the read-channel GET', () => {
+    const definition = { method: 'GET' as const, path: `/api/channels/${CHANNEL}` };
+    expect(list.check(definition).id).toBe('read-channel');
+  });
+
   it.each([
     ['message search', { method: 'GET' as const, path: `/api/channels/${CHANNEL}/messages` }],
     ['channel delete', { method: 'DELETE' as const, path: `/api/channels/${CHANNEL}` }],
     ['channel create', { method: 'POST' as const, path: '/api/channels' }],
-    ['channel export', { method: 'GET' as const, path: `/api/channels/${CHANNEL}` }],
+    [
+      'channel export with its code template libraries',
+      {
+        method: 'GET' as const,
+        path: `/api/channels/${CHANNEL}`,
+        query: { includeCodeTemplateLibraries: 'true' },
+      },
+    ],
     ['an id that is not a UUID', control('stop', '..%2Fusers')],
     ['a control without returnErrors', { method: 'POST' as const, path: control('stop').path }],
     ['an extra query', { ...control('stop'), query: { returnErrors: 'true', x: '1' } }],
@@ -156,6 +181,34 @@ describe('engine session', () => {
     const session = new EngineSession(options({ fingerprint: wrong }));
     await expect(session.version()).rejects.toThrow(PinMismatchError);
     expect(engine.requests).toHaveLength(0);
+  });
+
+  it('M10 AC6a: halts a channel and controls one connector; a metaDataId that is not a non-negative integer is refused before any call', async () => {
+    engine = await FakeEngine.start({ [CHANNEL]: 'Made-up Channel A' });
+    const pool = new SessionPool();
+    await pool.configure(new Map([['eng-1', options()]]));
+    const session = pool.get('eng-1');
+    if (session === undefined) throw new Error('no session');
+    await session.connectorControl('stop', CHANNEL, 1);
+    await session.connectorControl('start', CHANNEL, 0);
+    await session.control('halt', CHANNEL);
+    expect((await session.channelStatus(CHANNEL))?.state).toBe('STOPPED');
+    expect(
+      engine.requests.filter((r) => r.method === 'POST' && r.path.includes('/channels/')),
+    ).toEqual([
+      { method: 'POST', path: `/api/channels/${CHANNEL}/connector/1/_stop` },
+      { method: 'POST', path: `/api/channels/${CHANNEL}/connector/0/_start` },
+      { method: 'POST', path: `/api/channels/${CHANNEL}/_halt` },
+    ]);
+    const before = engine.requests.length;
+    for (const bad of [-1, 1.5, Number.NaN, Infinity, 2147483648, '1', null, undefined]) {
+      await expect(
+        session.connectorControl('start', CHANNEL, bad as number),
+        String(bad),
+      ).rejects.toBeInstanceOf(RuntimeAllowListError);
+    }
+    expect(engine.requests).toHaveLength(before);
+    await pool.close();
   });
 
   it('sends controls, reads 404 as not deployed and logs out on close', async () => {

@@ -1,0 +1,906 @@
+{
+  "_header": "SYNTHETIC, NOT RECORDED. Built by hand from the Mirth 4.5.2 OpenAPI document read from the test engine (fivo-test-mirth) on 10 Dec 2026, for M10 AC2a. All data is made up; values starting FAKE- are planted fake secrets that must never reach a result, a log line or an audit row. No message content, no HL7. A later live recording replaces each entry; the calls that already have a recorded shape are listed in reads.test.ts.",
+  "calls": {
+    "server-id": { "status": 200, "body": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" },
+    "server-version": { "status": 200, "body": "4.5.2" },
+    "read-server-about": {
+      "status": 200,
+      "body": {
+        "map": {
+          "entry": [
+            { "string": ["date", "2024-07-11"] },
+            { "string": ["version", "4.5.2"] },
+            { "string": "name", "null": null }
+          ]
+        }
+      }
+    },
+    "read-server-status": { "status": 200, "body": { "int": 0 } },
+    "read-server-time": {
+      "status": 200,
+      "body": { "gregorian-calendar": { "time": 1765400000000, "timezone": "America/New_York" } }
+    },
+    "read-server-timezone": { "status": 200, "body": "America/New_York" },
+    "read-server-jvm": { "status": 200, "body": "17.0.12" },
+    "read-server-settings": {
+      "status": 200,
+      "body": {
+        "serverSettings": {
+          "environmentName": "test",
+          "serverName": "fake-test-engine",
+          "clearGlobalMap": true,
+          "queueBufferSize": 1000,
+          "smtpHost": "smtp.example.test",
+          "smtpPort": "587",
+          "smtpTimeout": "5000",
+          "smtpFrom": "engine@example.test",
+          "smtpSecure": "tls",
+          "smtpAuth": true,
+          "smtpUsername": "FAKE-SMTP-USER@example.test",
+          "smtpPassword": "FAKE-SMTP-PW-3XZ",
+          "loginNotificationEnabled": false,
+          "loginNotificationMessage": "FAKE-LOGIN-BANNER",
+          "administratorAutoLogoutIntervalEnabled": false,
+          "administratorAutoLogoutIntervalField": 5,
+          "properties": { "FAKE-PROP": "FAKE-PROPERTIES-VALUE" }
+        }
+      }
+    },
+    "read-system-info": {
+      "status": 200,
+      "body": {
+        "com.mirth.connect.model.SystemInfo": {
+          "jvmVersion": "17.0.12",
+          "osName": "Linux",
+          "osVersion": "6.8",
+          "osArchitecture": "amd64",
+          "dbName": "PostgreSQL",
+          "dbVersion": "16.4"
+        }
+      }
+    },
+    "system-stats": {
+      "status": 200,
+      "body": {
+        "com.mirth.connect.model.SystemStats": {
+          "timestamp": { "time": 1765400000000, "timezone": "America/New_York" },
+          "cpuUsagePct": 4.5,
+          "allocatedMemoryBytes": 536870912,
+          "freeMemoryBytes": 268435456,
+          "maxMemoryBytes": 1073741824,
+          "diskFreeBytes": 10737418240,
+          "diskTotalBytes": 21474836480
+        }
+      }
+    },
+    "read-server-encryption": {
+      "status": 200,
+      "body": {
+        "com.mirth.connect.model.EncryptionSettings": {
+          "encryptExport": false,
+          "encryptProperties": false,
+          "encryptionAlgorithm": "AES",
+          "encryptionCharset": "UTF-8",
+          "encryptionKeyLength": 128,
+          "digestAlgorithm": "SHA256",
+          "securityProvider": "org.bouncycastle.jce.provider.BouncyCastleProvider",
+          "secretKey": "FAKE-SECRET-KEY-BYTES"
+        }
+      }
+    },
+    "read-channel-ids-and-names": {
+      "status": 200,
+      "body": {
+        "map": {
+          "entry": [
+            { "string": ["11111111-2222-4333-8444-555555555555", "Lab feed in"] },
+            { "string": ["66666666-7777-4888-9999-aaaaaaaaaaaa", "Results out"] }
+          ]
+        }
+      }
+    },
+    "read-channel-metadata": {
+      "status": 200,
+      "body": {
+        "map": {
+          "entry": [
+            {
+              "string": "11111111-2222-4333-8444-555555555555",
+              "channelMetadata": {
+                "enabled": true,
+                "lastModified": { "time": 1765300000000, "timezone": "America/New_York" },
+                "pruningSettings": {
+                  "pruneMetaDataDays": 30,
+                  "pruneContentDays": 7,
+                  "archiveEnabled": false
+                }
+              }
+            },
+            {
+              "string": "66666666-7777-4888-9999-aaaaaaaaaaaa",
+              "channelMetadata": {
+                "enabled": false,
+                "lastModified": { "time": 1765200000000, "timezone": "America/New_York" },
+                "pruningSettings": { "archiveEnabled": false }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "read-channel-groups": {
+      "status": 200,
+      "body": {
+        "list": {
+          "channelGroup": {
+            "@version": "4.5.2",
+            "id": "0aaaaaaa-1bbb-4ccc-8ddd-2eeeeeeeeeee",
+            "name": "Lab feeds",
+            "revision": 1,
+            "description": "FAKE-GROUP-DESCRIPTION",
+            "channels": {
+              "channel": { "@version": "4.5.2", "id": "11111111-2222-4333-8444-555555555555", "revision": 0 }
+            }
+          }
+        }
+      }
+    },
+    "read-channel-tags": {
+      "status": 200,
+      "body": {
+        "set": {
+          "channelTag": {
+            "id": "1ccccccc-2ddd-4eee-8fff-3aaaaaaaaaaa",
+            "name": "inbound",
+            "channelIds": { "string": "11111111-2222-4333-8444-555555555555" },
+            "backgroundColor": { "red": 0, "green": 0, "blue": 255, "alpha": 255 }
+          }
+        }
+      }
+    },
+    "read-channel-dependencies": {
+      "status": 200,
+      "body": {
+        "set": {
+          "channelDependency": {
+            "dependentId": "66666666-7777-4888-9999-aaaaaaaaaaaa",
+            "dependencyId": "11111111-2222-4333-8444-555555555555"
+          }
+        }
+      }
+    },
+    "read-ports-in-use": {
+      "status": 200,
+      "body": {
+        "list": {
+          "ports": { "name": "Lab feed in", "id": "11111111-2222-4333-8444-555555555555", "port": "6661" }
+        }
+      }
+    },
+    "read-channel": {
+      "status": 200,
+      "body": {
+        "channel": {
+          "@version": "4.5.2",
+          "id": "11111111-2222-4333-8444-555555555555",
+          "nextMetaDataId": 4,
+          "name": "Lab feed in",
+          "description": "Receives fake lab results. Partner api_key=FAKE-DESC-KEY-4",
+          "revision": 7,
+          "sourceConnector": {
+            "@version": "4.5.2",
+            "metaDataId": 0,
+            "name": "sourceConnector",
+            "properties": {
+              "@class": "com.mirth.connect.connectors.tcp.TcpReceiverProperties",
+              "pluginProperties": null,
+              "listenerConnectorProperties": { "host": "0.0.0.0", "port": "6661" },
+              "sourceConnectorProperties": { "responseVariable": "None", "queueBufferSize": 1000 }
+            },
+            "transformer": {
+              "elements": {
+                "com.mirth.connect.plugins.javascriptstep.JavaScriptStep": [
+                  {
+                    "name": "Set creds",
+                    "sequenceNumber": "0",
+                    "enabled": true,
+                    "script": "var password = \"FAKE-SCRIPT-PW-M4T\";\nvar host = \"partner.example.test\";\nchannelMap.put('stage', 'one');"
+                  },
+                  {
+                    "name": "Call partner",
+                    "sequenceNumber": "1",
+                    "enabled": true,
+                    "script": "var header = 'Bearer FAKEBEARERTOKENabcdef123456';\nlogger.info('calling');"
+                  }
+                ],
+                "com.mirth.connect.plugins.mapper.MapperStep": {
+                  "name": "Map id",
+                  "sequenceNumber": "2",
+                  "enabled": false,
+                  "variable": "sampleId",
+                  "mapping": "msg['ORDER']['ID'].toString()",
+                  "defaultValue": ""
+                }
+              },
+              "inboundDataType": "HL7V2",
+              "outboundDataType": "HL7V2",
+              "inboundTemplate": "FAKE-INBOUND-TEMPLATE"
+            },
+            "filter": {
+              "elements": {
+                "com.mirth.connect.plugins.rulebuilder.RuleBuilderRule": {
+                  "name": "Only results",
+                  "sequenceNumber": "0",
+                  "enabled": true,
+                  "field": "msg['TYPE']",
+                  "condition": "EQUALS",
+                  "values": { "string": "RESULT" }
+                }
+              }
+            },
+            "transportName": "TCP Listener",
+            "mode": "SOURCE",
+            "enabled": true,
+            "waitForPrevious": true
+          },
+          "destinationConnectors": {
+            "connector": [
+              {
+                "@version": "4.5.2",
+                "metaDataId": 1,
+                "name": "To partner",
+                "properties": {
+                  "@class": "com.mirth.connect.connectors.http.HttpDispatcherProperties",
+                  "destinationConnectorProperties": {
+                    "queueEnabled": true,
+                    "sendFirst": false,
+                    "retryIntervalMillis": 10000,
+                    "regenerateTemplate": false,
+                    "retryCount": 3,
+                    "rotate": false,
+                    "includeFilterTransformer": false,
+                    "threadCount": 1
+                  },
+                  "host": "https://fake-user:FAKE-URL-PW-55@partner.example.test:8443/api/results?token=FAKE-QUERY-TOKEN-1",
+                  "method": "post",
+                  "useAuthentication": true,
+                  "username": "FAKE-CONNECTOR-USER",
+                  "password": "FAKE-CONNECTOR-PW-7Q2",
+                  "content": "FAKE-REQUEST-TEMPLATE"
+                },
+                "transformer": { "elements": null, "inboundDataType": "HL7V2", "outboundDataType": "XML" },
+                "responseTransformer": {
+                  "elements": {
+                    "com.mirth.connect.plugins.javascriptstep.JavaScriptStep": {
+                      "name": "Read reply",
+                      "sequenceNumber": "0",
+                      "enabled": true,
+                      "script": "var secret = 'FAKE-RESPONSE-SECRET-8';"
+                    }
+                  }
+                },
+                "filter": { "elements": null },
+                "transportName": "HTTP Sender",
+                "mode": "DESTINATION",
+                "enabled": true,
+                "waitForPrevious": true
+              },
+              {
+                "@version": "4.5.2",
+                "metaDataId": 2,
+                "name": "To database",
+                "properties": {
+                  "@class": "com.mirth.connect.connectors.jdbc.DatabaseDispatcherProperties",
+                  "destinationConnectorProperties": {
+                    "queueEnabled": false,
+                    "retryCount": 0,
+                    "retryIntervalMillis": 10000,
+                    "threadCount": 1,
+                    "rotate": false
+                  },
+                  "driver": "org.postgresql.Driver",
+                  "url": "jdbc:postgresql://db.example.test:5432/fake;password=FAKE-JDBC-PW-9",
+                  "username": "FAKE-DB-USER",
+                  "password": "FAKE-DB-PW-2",
+                  "query": "FAKE-QUERY-TEXT",
+                  "useScript": false
+                },
+                "transformer": { "elements": null },
+                "responseTransformer": { "elements": null },
+                "filter": { "elements": null },
+                "transportName": "Database Writer",
+                "mode": "DESTINATION",
+                "enabled": false,
+                "waitForPrevious": true
+              },
+              {
+                "@version": "4.5.2",
+                "metaDataId": 3,
+                "name": "Plain feed",
+                "properties": {
+                  "@class": "com.mirth.connect.connectors.http.HttpDispatcherProperties",
+                  "destinationConnectorProperties": { "queueEnabled": false, "threadCount": 1 },
+                  "host": "http://legacy.example.test/feed",
+                  "method": "post",
+                  "username": "",
+                  "password": ""
+                },
+                "transformer": { "elements": null },
+                "responseTransformer": { "elements": null },
+                "filter": { "elements": null },
+                "transportName": "HTTP Sender",
+                "mode": "DESTINATION",
+                "enabled": true
+              },
+              {
+                "@version": "4.5.2",
+                "metaDataId": 4,
+                "name": "Script writer",
+                "properties": {
+                  "@class": "com.mirth.connect.connectors.js.JavaScriptDispatcherProperties",
+                  "destinationConnectorProperties": { "queueEnabled": false, "threadCount": 1 },
+                  "script": "var apiKey = 'FAKE-JS-WRITER-KEY-1';\nreturn;"
+                },
+                "transformer": { "elements": null },
+                "responseTransformer": { "elements": null },
+                "filter": { "elements": null },
+                "transportName": "JavaScript Writer",
+                "mode": "DESTINATION",
+                "enabled": true
+              }
+            ]
+          },
+          "preprocessingScript": "return message;",
+          "postprocessingScript": "",
+          "deployScript": "globalMap.put('apiKey', 'FAKE-DEPLOY-KEY-77');",
+          "undeployScript": "",
+          "properties": {
+            "clearGlobalChannelMap": true,
+            "messageStorageMode": "DEVELOPMENT",
+            "initialState": "STARTED",
+            "storeAttachments": false
+          },
+          "exportData": {
+            "metadata": {
+              "enabled": true,
+              "lastModified": { "time": 1765300000000, "timezone": "America/New_York" },
+              "pruningSettings": { "pruneMetaDataDays": 30, "pruneContentDays": 7, "archiveEnabled": false }
+            },
+            "codeTemplateLibraries": null,
+            "channelTags": null
+          }
+        }
+      }
+    },
+    "read-channel-statistics": {
+      "status": 200,
+      "body": {
+        "channelStatistics": {
+          "serverId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+          "channelId": "11111111-2222-4333-8444-555555555555",
+          "received": 10,
+          "sent": 8,
+          "error": 2,
+          "filtered": 0,
+          "queued": 1
+        }
+      }
+    },
+    "channel-status": {
+      "status": 200,
+      "body": {
+        "dashboardStatus": {
+          "channelId": "11111111-2222-4333-8444-555555555555",
+          "name": "Lab feed in",
+          "state": "STARTED",
+          "deployedRevisionDelta": 0,
+          "deployedDate": { "time": 1765300000000, "timezone": "America/New_York" },
+          "statistics": {
+            "@class": "linked-hash-map",
+            "entry": [
+              { "com.mirth.connect.donkey.model.message.Status": "RECEIVED", "long": 10 },
+              { "com.mirth.connect.donkey.model.message.Status": "ERROR", "long": 2 }
+            ]
+          },
+          "lifetimeStatistics": { "entry": null },
+          "queueEnabled": true,
+          "queued": 1,
+          "waitForPrevious": false,
+          "statusType": "CHANNEL",
+          "childStatuses": {
+            "dashboardStatus": [
+              {
+                "channelId": "11111111-2222-4333-8444-555555555555",
+                "name": "Source",
+                "state": "STARTED",
+                "metaDataId": 0,
+                "statistics": {
+                  "entry": { "com.mirth.connect.donkey.model.message.Status": "RECEIVED", "long": 10 }
+                },
+                "lifetimeStatistics": { "entry": null },
+                "queueEnabled": false,
+                "queued": 0,
+                "waitForPrevious": false,
+                "statusType": "SOURCE_CONNECTOR"
+              },
+              {
+                "channelId": "11111111-2222-4333-8444-555555555555",
+                "name": "To partner",
+                "state": "STOPPED",
+                "metaDataId": 1,
+                "statistics": {
+                  "entry": [
+                    { "com.mirth.connect.donkey.model.message.Status": "SENT", "long": 8 },
+                    { "com.mirth.connect.donkey.model.message.Status": "ERROR", "long": 2 }
+                  ]
+                },
+                "lifetimeStatistics": { "entry": null },
+                "queueEnabled": true,
+                "queued": 1,
+                "waitForPrevious": true,
+                "statusType": "DESTINATION_CONNECTOR"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "read-connector-names": {
+      "status": 200,
+      "body": {
+        "map": {
+          "entry": [
+            { "int": 0, "string": "Source" },
+            { "int": 1, "string": "To partner" },
+            { "int": 2, "string": "To database" },
+            { "int": 3, "string": "Plain feed" },
+            { "int": 4, "string": "Script writer" }
+          ]
+        }
+      }
+    },
+    "read-metadata-columns": {
+      "status": 200,
+      "body": {
+        "list": {
+          "metaDataColumn": [
+            { "name": "SOURCE", "type": "STRING", "mappingName": "mirth_source" },
+            { "name": "TYPE", "type": "STRING", "mappingName": "mirth_type" }
+          ]
+        }
+      }
+    },
+    "read-code-template-libraries": {
+      "status": 200,
+      "body": {
+        "list": {
+          "codeTemplateLibrary": {
+            "@version": "4.5.2",
+            "id": "2ddddddd-3eee-4fff-8aaa-4bbbbbbbbbbb",
+            "name": "Shared helpers",
+            "revision": 2,
+            "lastModified": { "time": 1765100000000, "timezone": "America/New_York" },
+            "description": "FAKE-LIBRARY-DESCRIPTION",
+            "includeNewChannels": true,
+            "enabledChannelIds": { "string": "11111111-2222-4333-8444-555555555555" },
+            "disabledChannelIds": null,
+            "codeTemplates": {
+              "codeTemplate": { "@version": "4.5.2", "id": "0bbbbbbb-cccc-4ddd-8eee-ffffffffffff" }
+            }
+          }
+        }
+      }
+    },
+    "read-code-templates": {
+      "status": 200,
+      "body": {
+        "list": {
+          "codeTemplate": {
+            "@version": "4.5.2",
+            "id": "0bbbbbbb-cccc-4ddd-8eee-ffffffffffff",
+            "name": "lookupToken",
+            "revision": 3,
+            "lastModified": { "time": 1765100000000, "timezone": "America/New_York" },
+            "contextSet": { "delegate": { "contextType": ["SOURCE_FILTER_TRANSFORMER"] } },
+            "properties": {
+              "@class": "com.mirth.connect.model.codetemplates.BasicCodeTemplateProperties",
+              "type": "FUNCTION",
+              "code": "function lookupToken() {\n  var token = 'FAKE-TEMPLATE-TOKEN-5';\n  return token;\n}"
+            }
+          }
+        }
+      }
+    },
+    "read-code-template": {
+      "status": 200,
+      "body": {
+        "codeTemplate": {
+          "@version": "4.5.2",
+          "id": "0bbbbbbb-cccc-4ddd-8eee-ffffffffffff",
+          "name": "lookupToken",
+          "revision": 3,
+          "lastModified": { "time": 1765100000000, "timezone": "America/New_York" },
+          "properties": {
+            "@class": "com.mirth.connect.model.codetemplates.BasicCodeTemplateProperties",
+            "type": "FUNCTION",
+            "code": "function lookupToken() {\n  var token = 'FAKE-TEMPLATE-TOKEN-5';\n  return token;\n}"
+          }
+        }
+      }
+    },
+    "read-global-scripts": {
+      "status": 200,
+      "body": {
+        "map": {
+          "entry": [
+            { "string": ["Deploy", "globalMap.put('ready', true);"] },
+            { "string": ["Undeploy", ""] },
+            { "string": ["Preprocessor", "var auth = \"Basic RkFLRTpGQUtFLUJBU0lDLVBX\";\nreturn message;"] },
+            { "string": ["Postprocessor", "var dbPassword = 'FAKE-GLOBAL-PW-31';\nreturn;"] }
+          ]
+        }
+      }
+    },
+    "read-configuration-map": {
+      "status": 200,
+      "body": {
+        "map": {
+          "entry": [
+            {
+              "string": "partner.password",
+              "com.mirth.connect.util.ConfigurationProperty": {
+                "value": "FAKE-CONFIGMAP-PW-K9D",
+                "comment": "rotate yearly; old password=FAKE-COMMENT-PW-8"
+              }
+            },
+            {
+              "string": "partner.host",
+              "com.mirth.connect.util.ConfigurationProperty": { "value": "partner.example.test", "comment": "" }
+            },
+            {
+              "string": "unused.key",
+              "com.mirth.connect.util.ConfigurationProperty": { "value": "", "comment": null }
+            }
+          ]
+        }
+      }
+    },
+    "read-events": {
+      "status": 200,
+      "body": {
+        "list": {
+          "event": [
+            {
+              "id": 105,
+              "level": "INFORMATION",
+              "name": "Deploy channels",
+              "attributes": { "map": { "entry": { "string": ["filter", "FAKE-PATIENT-NAME"] } } },
+              "outcome": "SUCCESS",
+              "userId": 1,
+              "patientId": "FAKE-PATIENT-ID-1",
+              "ipAddress": "203.0.113.5",
+              "serverId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+              "channelId": "11111111-2222-4333-8444-555555555555",
+              "channelName": "FAKE-CHANNEL-NAME-IN-EVENT",
+              "messageId": "55",
+              "eventTime": { "time": 1765400000000, "timezone": "America/New_York" }
+            },
+            {
+              "id": 104,
+              "level": "INFORMATION",
+              "name": "Get messages",
+              "attributes": { "map": { "entry": { "string": ["textSearch", "FAKE-SEARCH-TEXT"] } } },
+              "outcome": "SUCCESS",
+              "userId": 1,
+              "ipAddress": "203.0.113.5",
+              "channelId": "not-a-uuid FAKE-ODD-CHANNEL",
+              "eventTime": { "time": 1765399000000, "timezone": "America/New_York" }
+            }
+          ]
+        }
+      }
+    },
+    "read-event-count": { "status": 200, "body": { "long": 105 } },
+    "read-connection-logs": {
+      "status": 200,
+      "body": {
+        "list": {
+          "com.mirth.connect.plugins.dashboardstatus.ConnectionLogItem": [
+            {
+              "logId": 41,
+              "serverId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+              "channelId": "11111111-2222-4333-8444-555555555555",
+              "metadataId": 0,
+              "dateAdded": "2026-12-10 10:00:00.000",
+              "channelName": "FAKE-CHANNEL-NAME-IN-LOG",
+              "connectorType": "Source: TCP Listener",
+              "eventState": "CONNECTED",
+              "information": "FAKE-CONN-INFO-TEXT from 203.0.113.9"
+            },
+            {
+              "logId": 42,
+              "channelId": "11111111-2222-4333-8444-555555555555",
+              "metadataId": 1,
+              "dateAdded": "2026-12-10 10:00:01.000",
+              "connectorType": "Destination: HTTP Sender",
+              "eventState": "SENDING",
+              "information": "FAKE-CONN-INFO-TEXT-2"
+            }
+          ]
+        }
+      }
+    },
+    "read-channel-connection-logs": {
+      "status": 200,
+      "body": {
+        "list": {
+          "com.mirth.connect.plugins.dashboardstatus.ConnectionLogItem": {
+            "logId": 41,
+            "channelId": "11111111-2222-4333-8444-555555555555",
+            "metadataId": 0,
+            "dateAdded": "2026-12-10 10:00:00.000",
+            "connectorType": "Source: TCP Listener",
+            "eventState": "CONNECTED",
+            "information": "FAKE-CONN-INFO-TEXT"
+          }
+        }
+      }
+    },
+    "read-connector-states": {
+      "status": 200,
+      "body": {
+        "map": {
+          "entry": {
+            "string": "11111111-2222-4333-8444-555555555555_0",
+            "object-array": {
+              "java.awt.Color": { "red": 0, "green": 255, "blue": 0, "alpha": 255 },
+              "string": "Connected"
+            }
+          }
+        }
+      }
+    },
+    "read-server-log": {
+      "status": 200,
+      "body": {
+        "list": {
+          "com.mirth.connect.plugins.serverlog.ServerLogItem": [
+            {
+              "serverId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+              "id": 7,
+              "level": "ERROR",
+              "date": "2026-12-10 10:00:01,123",
+              "threadName": "FAKE-THREAD-NAME",
+              "category": "com.mirth.connect.connectors.http.HttpDispatcher",
+              "lineNumber": "88",
+              "message": "Auth failed for partner; password=FAKE-LOG-PW-6",
+              "throwableInformation": "FAKE-THROWABLE-TEXT"
+            },
+            {
+              "id": 8,
+              "level": "INFO",
+              "date": "2026-12-10 10:00:02,000",
+              "category": "com.mirth.connect.server.Mirth",
+              "message": "Channel deployed"
+            }
+          ]
+        }
+      }
+    },
+    "read-alerts": {
+      "status": 200,
+      "body": {
+        "list": {
+          "alertModel": {
+            "id": "3eeeeeee-4fff-4aaa-8bbb-5ccccccccccc",
+            "name": "Lab feed errors",
+            "enabled": true,
+            "trigger": {
+              "@class": "com.mirth.connect.model.alert.DefaultTrigger",
+              "alertChannels": {
+                "newChannelSource": false,
+                "newChannelDestination": false,
+                "enabledChannels": { "string": "11111111-2222-4333-8444-555555555555" },
+                "disabledChannels": null,
+                "partialChannels": null
+              },
+              "errorEventTypes": { "errorEventType": ["ANY"] },
+              "regex": "FAKE-REGEX-TEXT"
+            },
+            "actionGroups": {
+              "alertActionGroup": {
+                "actions": { "alertAction": { "protocol": "Email", "recipient": "FAKE-ONCALL@example.test" } },
+                "subject": "FAKE-ALERT-SUBJECT",
+                "template": "FAKE-ALERT-TEMPLATE"
+              }
+            },
+            "properties": null
+          }
+        }
+      }
+    },
+    "read-alert-statuses": {
+      "status": 200,
+      "body": {
+        "list": {
+          "alertStatus": {
+            "id": "3eeeeeee-4fff-4aaa-8bbb-5ccccccccccc",
+            "name": "Lab feed errors",
+            "enabled": true,
+            "alertedCount": 4
+          }
+        }
+      }
+    },
+    "read-plugins": {
+      "status": 200,
+      "body": {
+        "map": {
+          "entry": [
+            {
+              "string": "Dashboard Connector Service",
+              "pluginMetaData": {
+                "path": "dashboardstatus",
+                "name": "Dashboard Connector Service",
+                "author": "FAKE-AUTHOR",
+                "mirthVersion": "4.5.2",
+                "pluginVersion": "4.5.2",
+                "sqlScript": "FAKE-SQL"
+              }
+            },
+            {
+              "string": "Data Pruner",
+              "pluginMetaData": { "path": "datapruner", "name": "Data Pruner", "mirthVersion": "4.5.2", "pluginVersion": "4.5.2" }
+            }
+          ]
+        }
+      }
+    },
+    "read-connectors": {
+      "status": 200,
+      "body": {
+        "map": {
+          "entry": {
+            "string": "HTTP Sender",
+            "connectorMetaData": {
+              "path": "http",
+              "name": "HTTP Sender",
+              "mirthVersion": "4.5.2",
+              "pluginVersion": "4.5.2",
+              "type": "DESTINATION"
+            }
+          }
+        }
+      }
+    },
+    "read-pruner-status": {
+      "status": 200,
+      "body": {
+        "map": {
+          "entry": [
+            { "string": ["isRunning", "false"] },
+            { "string": ["currentState", "Not running"] },
+            { "string": ["lastProcess", "2026-12-09 02:00"] },
+            { "string": ["nextProcess", "2026-12-11 02:00"] }
+          ]
+        }
+      }
+    },
+    "read-tls-local-certificates": {
+      "status": 200,
+      "body": {
+        "list": {
+          "certificate": {
+            "alias": "partner-a",
+            "subject": "CN=partner.example.test",
+            "issuer": "CN=Fake Test CA",
+            "notAfter": 1800000000000,
+            "keySize": 2048,
+            "signatureAlgorithm": "SHA256withRSA",
+            "privateKey": "FAKE-PEM-PRIVATE-BODY",
+            "pem": "FAKE-PEM-CERT-BODY",
+            "channelIds": { "string": "11111111-2222-4333-8444-555555555555" }
+          }
+        }
+      }
+    },
+    "read-tls-trusted-certificates": {
+      "status": 200,
+      "body": {
+        "list": {
+          "certificate": {
+            "alias": "fake-ca",
+            "subject": "CN=Fake Test CA",
+            "issuer": "CN=Fake Test CA",
+            "notAfter": 1900000000000,
+            "keySize": 4096,
+            "signatureAlgorithm": "SHA256withRSA",
+            "pem": "FAKE-PEM-CA-BODY"
+          }
+        }
+      }
+    },
+    "read-message-count": { "status": 200, "body": { "long": 12 } },
+    "read-error-messages": {
+      "status": 200,
+      "body": {
+        "list": {
+          "message": {
+            "messageId": 9,
+            "serverId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+            "channelId": "11111111-2222-4333-8444-555555555555",
+            "receivedDate": { "time": 1765390000000, "timezone": "America/New_York" },
+            "processed": true,
+            "connectorMessages": {
+              "@class": "linked-hash-map",
+              "entry": [
+                {
+                  "int": 0,
+                  "connectorMessage": {
+                    "messageId": 9,
+                    "metaDataId": 0,
+                    "channelId": "11111111-2222-4333-8444-555555555555",
+                    "connectorName": "Source",
+                    "receivedDate": { "time": 1765390000000, "timezone": "America/New_York" },
+                    "status": "TRANSFORMED",
+                    "errorCode": 0,
+                    "metaDataMap": null
+                  }
+                },
+                {
+                  "int": 1,
+                  "connectorMessage": {
+                    "messageId": 9,
+                    "metaDataId": 1,
+                    "channelId": "11111111-2222-4333-8444-555555555555",
+                    "connectorName": "To partner",
+                    "receivedDate": { "time": 1765390000100, "timezone": "America/New_York" },
+                    "status": "ERROR",
+                    "errorCode": 5,
+                    "processingError": "FAKE-ERROR-TEXT with FAKE-PATIENT-NAME",
+                    "metaDataMap": { "entry": { "string": ["SOURCE", "FAKE-METADATA-VALUE"] } }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "read-global-map": {
+      "status": 200,
+      "body": "<map>\n  <entry>\n    <string>lastRun</string>\n    <string>1765400000000</string>\n  </entry>\n  <entry>\n    <string>partnerKey</string>\n    <string>FAKE-MAP-VALUE-SECRET</string>\n  </entry>\n  <entry>\n    <string>ready</string>\n    <boolean>true</boolean>\n  </entry>\n</map>"
+    },
+    "read-channel-map": {
+      "status": 200,
+      "body": "<map>\n  <entry>\n    <string>stage</string>\n    <string>FAKE-CHANNEL-MAP-VALUE</string>\n  </entry>\n</map>"
+    },
+    "read-message-content": {
+      "status": 200,
+      "body": {
+        "message": {
+          "messageId": 9,
+          "serverId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+          "channelId": "11111111-2222-4333-8444-555555555555",
+          "receivedDate": { "time": 1765390000000, "timezone": "America/New_York" },
+          "processed": true,
+          "connectorMessages": {
+            "entry": {
+              "int": 0,
+              "connectorMessage": {
+                "messageId": 9,
+                "metaDataId": 0,
+                "connectorName": "Source",
+                "status": "TRANSFORMED",
+                "receivedDate": { "time": 1765390000000, "timezone": "America/New_York" },
+                "raw": { "contentType": "RAW", "content": "FAKE-MSG-CONTENT plain made-up text, not a message", "dataType": "RAW" },
+                "encoded": { "contentType": "ENCODED", "content": "FAKE-MSG-CONTENT encoded", "dataType": "RAW" },
+                "sourceMapContent": { "content": "FAKE-SOURCE-MAP" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

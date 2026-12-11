@@ -21,6 +21,7 @@ const NEXT: Record<string, string | undefined> = {
   _resume: 'STARTED',
   _pause: 'PAUSED',
   _stop: 'STOPPED',
+  _halt: 'STOPPED',
   _undeploy: undefined,
 };
 
@@ -33,6 +34,33 @@ export class FakeEngine {
   readonly channels = new Map<string, FakeChannel>();
   readonly certificate = makeSelfSignedCertificate('fake-engine');
   readonly requests: { method: string; path: string }[] = [];
+  /**
+   * M10 AC6a: channel definitions for `GET` and `PUT /api/channels/{id}` (made up). Without an
+   * entry the channel has no definition (404), as before.
+   */
+  readonly definitions = new Map<string, { revision: number; body: Record<string, unknown> }>();
+  /** M10 AC6b2a: code templates for `GET` and `PUT /api/codeTemplates/{id}` (made up). */
+  readonly templates = new Map<string, { revision: number; body: Record<string, unknown> }>();
+  /** Every PUT of a definition: its raw query string and body. */
+  readonly puts: { path: string; query: string; contentType: string; body: string }[] = [];
+  /** Someone edits the channel right after each read of its definition (revision + 1). */
+  editAfterRead = false;
+  /**
+   * M10 AC6b1: every change call an agent's tier 3 and 4 tools make (enable, initial state,
+   * clear statistics, reprocess): its path, raw query string, content type and body.
+   */
+  readonly changes: { path: string; query: string; contentType: string; body: string }[] = [];
+  /** What the change calls set: channel id -> enabled, initial state. */
+  readonly enabled = new Map<string, boolean>();
+  readonly initialStates = new Map<string, string>();
+  /** M10 AC6b2b: every `POST /api/channels` (an import): its raw query string and body. */
+  readonly posts: { path: string; query: string; contentType: string; body: string }[] = [];
+  /** Answer every import with this status instead of Mirth's boolean. */
+  postStatus: number | undefined;
+  /** Answer every read of a definition with this status (an engine in trouble). */
+  getStatus: number | undefined;
+  /** Answer every PUT with this status instead of Mirth's boolean. */
+  putStatus: number | undefined;
   serverId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
   user = 'made-up-user';
   password = 'made-up-pass phrase&=1';
@@ -184,7 +212,100 @@ export class FakeEngine {
       }));
       return json(200, { list: collapse('channelStatistics', list) });
     }
-    const match = /^\/api\/channels\/([^/]+)\/(status|_[a-z]+)$/.exec(path);
+    // M10 AC6b1: the four change calls. 204 like every void call of Mirth 4.5.2.
+    const change =
+      method === 'POST'
+        ? (/^\/api\/channels\/([0-9a-f-]{36})\/(enabled|initialState)\/([A-Za-z]+)$/.exec(path) ??
+          /^\/api\/channels\/([0-9a-f-]{36})\/(messages)\/(\d+)\/_reprocess$/.exec(path) ??
+          /^\/api\/channels\/(_clearStatistics)$/.exec(path))
+        : null;
+    if (change !== null) {
+      this.changes.push({
+        path,
+        query: url.search,
+        contentType: String(request.headers['content-type'] ?? ''),
+        body,
+      });
+      if (change[1] === '_clearStatistics') {
+        // Only the channels the body names, and only what the query asks for.
+        for (const [, id] of body.matchAll(/<string>([0-9a-f-]{36})<\/string>/g)) {
+          const named = this.channels.get(id ?? '');
+          if (named !== undefined && url.searchParams.get('received') === 'true') {
+            named.received = 0;
+          }
+        }
+        response.writeHead(204).end();
+        return;
+      }
+      const target = change[1] ?? '';
+      if (!this.channels.has(target)) return json(404, { status: '404' });
+      if (change[2] === 'enabled') this.enabled.set(target, change[3] === 'true');
+      if (change[2] === 'initialState') this.initialStates.set(target, change[3] ?? '');
+      response.writeHead(204).end();
+      return;
+    }
+    // M10 AC6b2b: the create of a channel. As Mirth 4.5.2: a boolean; false when it has the id.
+    if (method === 'POST' && path === '/api/channels') {
+      this.posts.push({
+        path,
+        query: url.search,
+        contentType: String(request.headers['content-type'] ?? ''),
+        body,
+      });
+      if (this.postStatus !== undefined) return json(this.postStatus, { status: 'made-up' });
+      let sent: { channel?: Record<string, unknown> } & Record<string, unknown>;
+      try {
+        sent = JSON.parse(body) as typeof sent;
+      } catch {
+        return json(400, { status: '400' });
+      }
+      const made: Record<string, unknown> = { ...(sent.channel ?? sent) };
+      const madeId = String(made.id ?? '').toLowerCase();
+      if (this.definitions.has(madeId)) return json(200, { boolean: false });
+      delete made.id;
+      delete made.revision;
+      this.definitions.set(madeId, { revision: 1, body: made });
+      return json(200, { boolean: true });
+    }
+    const definitionOf = /^\/api\/(channels|codeTemplates)\/([0-9a-f-]{36})$/.exec(path);
+    if (definitionOf !== null && (method === 'GET' || method === 'PUT')) {
+      const channelId = definitionOf[2] ?? '';
+      const kind = definitionOf[1] === 'channels' ? 'channel' : 'codeTemplate';
+      const store = kind === 'channel' ? this.definitions : this.templates;
+      const held = store.get(channelId);
+      if (method === 'GET' && this.getStatus !== undefined) {
+        return json(this.getStatus, { status: 'made-up' });
+      }
+      if (held === undefined) return json(404, { status: '404' });
+      if (method === 'GET') {
+        const answer = { [kind]: { ...held.body, id: channelId, revision: held.revision } };
+        if (this.editAfterRead) held.revision++;
+        return json(200, answer);
+      }
+      this.puts.push({
+        path,
+        query: url.search,
+        contentType: String(request.headers['content-type'] ?? ''),
+        body,
+      });
+      if (this.putStatus !== undefined) return json(this.putStatus, { status: 'made-up' });
+      // As Mirth 4.5.2 without `override`: a stale revision is not written; the answer is false.
+      let sent: Record<string, ({ revision?: unknown } & Record<string, unknown>) | undefined>;
+      try {
+        sent = JSON.parse(body) as typeof sent;
+      } catch {
+        return json(400, { status: '400' });
+      }
+      const override = url.searchParams.get('override') === 'true';
+      if (!override && sent[kind]?.revision !== held.revision) return json(200, { boolean: false });
+      const rest: Record<string, unknown> = { ...(sent[kind] ?? {}) };
+      delete rest.id;
+      delete rest.revision;
+      store.set(channelId, { revision: held.revision + 1, body: rest });
+      return json(200, { boolean: true });
+    }
+    const match =
+      /^\/api\/channels\/([^/]+)\/(status|_[a-z]+|connector\/\d+\/_(?:start|stop))$/.exec(path);
     const id = match?.[1] ?? '';
     const channel = this.channels.get(id);
     if (match === null || channel === undefined) return json(404, { status: '404' });
@@ -198,6 +319,12 @@ export class FakeEngine {
       return json(200, { dashboardStatus: this.#status(id, channel) });
     }
     const action = match[2] ?? '';
+    // A connector control (M10 AC6a): 204 on a deployed channel; the channel's state stays.
+    if (method === 'POST' && action.startsWith('connector/')) {
+      if (channel.state === undefined) return json(404, { status: '404' });
+      response.writeHead(204).end();
+      return;
+    }
     if (method === 'POST' && action in NEXT) {
       if (this.settleReads > 0)
         this.#pending.set(id, { reads: this.settleReads, state: NEXT[action] });

@@ -1,0 +1,169 @@
+/**
+ * M10 slice AC5: channel and code template backups (docs/design/m10-agent-control.md, "Tool
+ * catalogue" action tools, "Safety model" point 5; D-86).
+ *
+ * A backup is one signed command to the gateway: `backup.channel` reads `GET
+ * /api/channels/{id}`, `backup.code_template` reads `GET /api/codeTemplates/{id}`, both on the
+ * gateway allow-list generated from the backup catalogue (@fivo/engine-connector
+ * read-calls.ts). Unlike a read, the answer is the whole definition, unmasked: a backup must be
+ * restorable by a person (AC6). It travels only gateway -> hub inside the signed, pinned link
+ * as `result.data`, is never written to the gateway's disk queue, never logged, and is
+ * encrypted by the hub before it touches the database (D-86). No tool result, log line, error
+ * or audit row carries any part of it.
+ */
+import { z } from 'zod';
+
+export const BACKUP_COMMANDS = ['backup.channel', 'backup.code_template'] as const;
+export type BackupCommand = (typeof BACKUP_COMMANDS)[number];
+
+export const isBackupCommand = (tool: string): tool is BackupCommand =>
+  (BACKUP_COMMANDS as readonly string[]).includes(tool);
+
+/** What a backup holds: a whole channel, or one code template. */
+export const BACKUP_KINDS = ['channel', 'code_template'] as const;
+export type BackupKind = (typeof BACKUP_KINDS)[number];
+
+export const backupKindOf = (command: BackupCommand): BackupKind =>
+  command === 'backup.channel' ? 'channel' : 'code_template';
+export const backupCommandOf = (kind: BackupKind): BackupCommand =>
+  kind === 'channel' ? 'backup.channel' : 'backup.code_template';
+
+export const BACKUP_LIMITS = {
+  /**
+   * The engine's answer, in bytes. The answer travels as a JSON string inside the link's
+   * 4 MiB frame (api gateway/routes.ts maxPayload), so it is held well below that.
+   */
+  maxDefinitionBytes: 3 * 1024 * 1024,
+  /** The serialized `result.data`, escaping included. A bigger one fails `result_too_large`. */
+  maxResultBytes: 3_900_000,
+  /** The optional reason a caller gives, in characters (stored, never a secret). */
+  maxReasonChars: 200,
+} as const;
+
+const uuid = z
+  .string()
+  .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)
+  .transform((value) => value.toLowerCase());
+
+/** The arguments of each backup command. Strict: anything else is `bad_args`. */
+export const backupArgsSchemas = {
+  'backup.channel': z.strictObject({ channel_id: uuid }),
+  'backup.code_template': z.strictObject({ code_template_id: uuid }),
+} as const;
+
+/**
+ * `result.data` of a backup. `definition` is the engine's JSON answer exactly as it came, so
+ * a person can put it back (AC6); `revision` is the engine's revision of it, when it has one.
+ */
+export const backupResultSchema = z.strictObject({
+  kind: z.enum(BACKUP_KINDS),
+  id: uuid,
+  revision: z.number().int().nonnegative().nullable(),
+  definition: z.string().min(2).max(BACKUP_LIMITS.maxDefinitionBytes),
+});
+export type BackupResult = z.infer<typeof backupResultSchema>;
+
+/** Why a backup failed after it was accepted. Fixed codes, never engine text. */
+export const BACKUP_FAILURE_CODES = [
+  'engine_not_ready',
+  'engine_error',
+  'not_found',
+  'answer_too_large',
+  'bad_answer',
+  'result_too_large',
+] as const;
+export type BackupFailureCode = (typeof BACKUP_FAILURE_CODES)[number];
+
+/**
+ * What the gateway puts on its disk queue in place of a backup's answer: the definition
+ * never waits on disk. If the live send fails, this failure is what reaches the hub later.
+ */
+export const BACKUP_NOT_DELIVERED = 'backup_not_delivered';
+
+/**
+ * M10 AC6a: a person's rollback of one channel from a stored backup (D-81: only a person, no
+ * agent tool; D-86). The command row holds `{ backupId, preBackupId, reason }` only. At
+ * dispatch the hub opens the backup and builds the frame's arguments below: the definition
+ * rides only inside the signed command frame, hub -> gateway, and is never written to
+ * `commands.arguments`, a result, a log line, an error or an audit row.
+ */
+export const ROLLBACK_TOOL = 'channel.rollback';
+
+/** The arguments of the signed `channel.rollback` frame. Strict: anything else is `bad_args`. */
+export const rollbackArgsSchema = z.strictObject({
+  channel_id: uuid,
+  /** The stored definition, exactly as the engine gave it for the backup (JSON). */
+  definition: z.string().min(2).max(BACKUP_LIMITS.maxDefinitionBytes),
+  /**
+   * The revision of the person's backup of the channel as it was just before the rollback
+   * (`preBackupId`; M10 AC6b1). The gateway reads the channel's revision just before the PUT
+   * and sends nothing when it differs: an edit made after that backup is never overwritten
+   * without a backup of it.
+   */
+  expected_revision: z.number().int().min(0),
+});
+export type RollbackArgs = z.infer<typeof rollbackArgsSchema>;
+
+/**
+ * The channel changed: its revision is no longer the one of the backup made just before the
+ * rollback (nothing is sent), or the engine did not take the definition because the channel
+ * changed between the gateway's read of its revision and the update (Fivo never sets Mirth's
+ * `override`).
+ */
+export const ROLLBACK_CONFLICT = 'revision_conflict';
+export const ROLLBACK_CONFLICT_SENTENCE = 'the channel changed while rolling back; try again';
+
+/** Why a rollback failed after it was accepted. Fixed codes, never engine text. */
+export const ROLLBACK_FAILURE_CODES = [
+  'engine_not_ready',
+  'engine_error',
+  'not_found',
+  'bad_answer',
+  'answer_too_large',
+  'bad_definition',
+  ROLLBACK_CONFLICT,
+] as const;
+export type RollbackFailureCode = (typeof ROLLBACK_FAILURE_CODES)[number];
+
+/** POST /orgs/:orgId/engines/:engineId/channels/:channelRowId/backups (admin or approver). */
+export const BackupChannelRequestSchema = z.strictObject({
+  reason: z.string().max(BACKUP_LIMITS.maxReasonChars).optional(),
+});
+export type BackupChannelRequest = z.infer<typeof BackupChannelRequestSchema>;
+
+/** One stored backup as a person sees it: metadata only, never any part of the definition. */
+export interface ChannelBackupItem {
+  id: string;
+  createdAt: string;
+  revision: number | null;
+  sizeBytes: number;
+  /** Who made it: a person or an agent (ids; never a definition, never a secret). */
+  createdBy: { type: 'user' | 'agent'; id: string };
+  reason: string | null;
+}
+export interface ChannelBackupsResponse {
+  backups: ChannelBackupItem[];
+}
+export interface BackupChannelResponse {
+  backup: ChannelBackupItem;
+  commandId: string;
+}
+
+/** POST /orgs/:orgId/engines/:engineId/channels/:channelRowId/rollback (admin or approver). */
+export const RollbackChannelRequestSchema = z.strictObject({
+  backupId: uuid,
+  reason: z.string().trim().min(1).max(BACKUP_LIMITS.maxReasonChars),
+  /** The customer's written change approval (D-51): required on an engine not classified test. */
+  approvalRef: z.string().trim().min(1).max(160).optional(),
+});
+export type RollbackChannelRequest = z.infer<typeof RollbackChannelRequestSchema>;
+
+export interface RollbackChannelResponse {
+  commandId: string;
+  /** The backup of the channel as it was just before the rollback. */
+  preBackupId: string;
+  status: 'succeeded' | 'failed' | 'pending';
+  /** A fixed code when failed (`revision_conflict`, ...); null otherwise. */
+  reason: string | null;
+  summary: string;
+}

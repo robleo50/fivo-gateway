@@ -14,8 +14,15 @@ import {
   systemStatsResponseSchema,
 } from './contract';
 import type { ChannelStatistics, DashboardStatus, SystemStats } from './contract';
-import { RuntimeAllowList } from './runtime-allowlist';
-import type { ControlAction } from './runtime-allowlist';
+import {
+  INITIAL_STATE_VALUES,
+  RuntimeAllowList,
+  RuntimeAllowListError,
+  connectorMapXml,
+  isMessageId,
+  isMetaDataId,
+} from './runtime-allowlist';
+import type { ConnectorAction, ControlAction, InitialStateValue } from './runtime-allowlist';
 
 export interface EngineCredentials {
   username: string;
@@ -38,6 +45,8 @@ export interface EngineSessionOptions extends EngineTarget {
   backoffBaseMs?: number;
   backoffMaxMs?: number;
   now?: () => number;
+  /** M10 AC2a: the sensitive reads this engine's config turns on; none when absent. */
+  sensitiveReads?: () => readonly string[];
 }
 
 /** A call that did not give the expected answer. Carries a fixed code, never engine text. */
@@ -77,7 +86,9 @@ export class EngineSession {
     this.#client = new MirthClient({
       target: options.baseUrl,
       fingerprint: options.fingerprint,
-      allowList: new RuntimeAllowList(),
+      allowList: new RuntimeAllowList(
+        options.sensitiveReads === undefined ? {} : { sensitiveReads: options.sensitiveReads },
+      ),
       ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
     });
   }
@@ -207,6 +218,83 @@ export class EngineSession {
     if (response.status !== 204) {
       throw new EngineCallError('unexpected_status', response.call.id, response.status);
     }
+  }
+
+  /**
+   * Starts or stops one connector of a channel (M10 AC6a). `metaDataId` must be a
+   * non-negative integer (0 is the source): anything else is refused before any call.
+   * Success is the 204 itself.
+   */
+  async connectorControl(
+    action: ConnectorAction,
+    channelId: string,
+    metaDataId: number,
+  ): Promise<void> {
+    if (!isMetaDataId(metaDataId)) throw new RuntimeAllowListError('POST');
+    const response = await this.call({
+      method: 'POST',
+      path: `/api/channels/${channelId}/connector/${metaDataId}/_${action}`,
+      query: { returnErrors: 'true' },
+    });
+    if (response.status !== 204) {
+      throw new EngineCallError('unexpected_status', response.call.id, response.status);
+    }
+  }
+
+  /**
+   * M10 AC6b1: the four change calls of an agent's tier 3 and 4 tools. Each is sent once;
+   * success is the 204 itself. Every argument is checked before any call.
+   */
+  async #change(spec: RequestSpec): Promise<void> {
+    const response = await this.call(spec);
+    if (response.status !== 204) {
+      throw new EngineCallError('unexpected_status', response.call.id, response.status);
+    }
+  }
+
+  /** `POST /channels/{id}/enabled/{true|false}`. */
+  async setChannelEnabled(channelId: string, enabled: boolean): Promise<void> {
+    if (typeof enabled !== 'boolean') throw new RuntimeAllowListError('POST');
+    await this.#change({
+      method: 'POST',
+      path: `/api/channels/${channelId}/enabled/${enabled ? 'true' : 'false'}`,
+    });
+  }
+
+  /** `POST /channels/{id}/initialState/{STARTED|PAUSED|STOPPED}`. */
+  async setInitialState(channelId: string, state: InitialStateValue): Promise<void> {
+    if (!(INITIAL_STATE_VALUES as readonly unknown[]).includes(state)) {
+      throw new RuntimeAllowListError('POST');
+    }
+    await this.#change({
+      method: 'POST',
+      path: `/api/channels/${channelId}/initialState/${state}`,
+    });
+  }
+
+  /**
+   * `POST /channels/_clearStatistics` for exactly one channel: received, filtered, sent and
+   * error. The body names that one channel id and nothing else (connectorMapXml).
+   */
+  async clearStatistics(channelId: string): Promise<void> {
+    await this.#change({
+      method: 'POST',
+      path: '/api/channels/_clearStatistics',
+      query: { received: 'true', filtered: 'true', sent: 'true', error: 'true' },
+      body: { kind: 'connector-map-xml', text: connectorMapXml(channelId) },
+    });
+  }
+
+  /**
+   * `POST /channels/{id}/messages/{messageId}/_reprocess` with no query: `replace` is never
+   * sent, so the engine's default (false) holds and the original message stays as it is.
+   */
+  async reprocessMessage(channelId: string, messageId: number): Promise<void> {
+    if (!isMessageId(messageId)) throw new RuntimeAllowListError('POST');
+    await this.#change({
+      method: 'POST',
+      path: `/api/channels/${channelId}/messages/${messageId}/_reprocess`,
+    });
   }
 
   /** Logs out if a session is open. Never throws. */

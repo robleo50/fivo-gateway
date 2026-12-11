@@ -1,0 +1,176 @@
+import { describe, expect, it } from 'vitest';
+import {
+  ImportError,
+  RuntimeAllowList,
+  RuntimeAllowListError,
+  readChannelDefinition,
+  runChannelImport,
+} from '../src/index';
+import type { RequestSpec } from '../src/index';
+
+// M10 AC6b2b: an agent's import of a new channel. Every name, id and script here is made up.
+
+const ID = '0a000000-0000-4000-8000-0000000000a1';
+const OTHER = '0a000000-0000-4000-8000-0000000000a2';
+const MARKER = 'PLANTED_MARKER_7c1e';
+
+const channel = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+  id: ID,
+  name: 'Made-up import',
+  revision: 0,
+  deployScript: `return '${MARKER}';`,
+  preprocessingScript: 'return message;',
+  sourceConnector: {
+    metaDataId: 0,
+    name: 'Source',
+    properties: { script: 'var a = 1;' },
+    filter: { elements: [{ sequenceNumber: 0, name: 'rule', script: 'return true;' }] },
+    transformer: {
+      elements: [
+        { sequenceNumber: 0, name: 'mapper', variable: 'x', mapping: 'msg' },
+        { sequenceNumber: 1, name: 'step', script: 'var b = 2;' },
+      ],
+    },
+  },
+  destinationConnectors: {
+    connector: [
+      {
+        metaDataId: 1,
+        name: 'Out',
+        properties: {},
+        transformer: { elements: [{ sequenceNumber: 0, name: 'd', script: 'var c = 3;' }] },
+      },
+    ],
+  },
+  ...over,
+});
+const text = (over: Record<string, unknown> = {}): string =>
+  JSON.stringify({ channel: channel(over) });
+
+describe('readChannelDefinition', () => {
+  it('reads the id and every script, addressed as read.channel_code addresses code', () => {
+    const facts = readChannelDefinition(text());
+    expect(facts.problem).toBeUndefined();
+    expect(facts.id).toBe(ID);
+    expect(facts.pieces.map((p) => `${p.script}:${p.metaDataId ?? ''}:${p.step ?? ''}`)).toEqual([
+      'deploy::',
+      'preprocessor::',
+      'connector_script:0:',
+      'filter_rule:0:0',
+      // The mapper-style step at 0 holds no script of its own.
+      'transformer_step:0:1',
+      'transformer_step:1:0',
+    ]);
+    // The bare channel object (no wrapper) reads the same.
+    expect(readChannelDefinition(JSON.stringify(channel())).id).toBe(ID);
+  });
+
+  it('names the first problem with a fixed code and never throws', () => {
+    expect(readChannelDefinition('{nope').problem).toBe('not_json');
+    expect(readChannelDefinition('[1]').problem).toBe('not_json');
+    expect(readChannelDefinition('{"list":{}}').problem).toBe('not_a_channel');
+    expect(readChannelDefinition(text({ id: 'abc' })).problem).toBe('channel_id_missing');
+    expect(readChannelDefinition(text({ id: undefined })).problem).toBe('channel_id_missing');
+    expect(readChannelDefinition(text({ name: '  ' })).problem).toBe('channel_name_missing');
+  });
+});
+
+describe('runChannelImport', () => {
+  function transport(get: number, post: { status: number; body: string }) {
+    const calls: RequestSpec[] = [];
+    return {
+      calls,
+      call: (request: RequestSpec) => {
+        // Every call is one the gateway's gate allows.
+        new RuntimeAllowList().check(request);
+        calls.push(request);
+        return Promise.resolve(
+          request.method === 'GET' ? { status: get, body: get === 200 ? text() : '' } : post,
+        );
+      },
+    };
+  }
+  const yes = { status: 200, body: '{"boolean":true}' };
+
+  it('reads the id first and, on a 404, posts the definition once, unchanged, with no query', async () => {
+    const t = transport(404, yes);
+    await expect(runChannelImport(t as never, ID.toUpperCase(), text())).resolves.toEqual({
+      created: true,
+    });
+    expect(t.calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+      `GET /api/channels/${ID}`,
+      'POST /api/channels',
+    ]);
+    expect(t.calls[1]?.query).toBeUndefined();
+    expect(t.calls[1]?.body).toEqual({ kind: 'channel-json', text: text() });
+  });
+
+  it('posts nothing when the engine answers anything but 404 for the id', async () => {
+    for (const status of [200, 204, 401, 500]) {
+      const t = transport(status, yes);
+      const error = await runChannelImport(t as never, ID, text()).catch((e: unknown) => e);
+      expect(error, String(status)).toBeInstanceOf(ImportError);
+      expect((error as ImportError).code).toBe('channel_exists');
+      expect(t.calls.filter((c) => c.method !== 'GET')).toEqual([]);
+    }
+  });
+
+  it('answers created false when the engine did not take it, and fixed codes for the rest', async () => {
+    await expect(
+      runChannelImport(transport(404, { status: 200, body: 'false' }) as never, ID, text()),
+    ).resolves.toEqual({ created: false });
+    for (const [post, code] of [
+      [{ status: 500, body: `engine text ${MARKER}` }, 'engine_error'],
+      [{ status: 204, body: '' }, 'engine_error'],
+      [{ status: 200, body: `{"x":"${MARKER}"}` }, 'bad_answer'],
+    ] as const) {
+      const t = transport(404, post);
+      const error = (await runChannelImport(t as never, ID, text()).catch(
+        (e: unknown) => e,
+      )) as ImportError;
+      expect(error).toBeInstanceOf(ImportError);
+      expect(error.code).toBe(code);
+      expect(error.message).not.toContain(MARKER);
+      // Once, never retried.
+      expect(t.calls.filter((c) => c.method === 'POST')).toHaveLength(1);
+    }
+  });
+
+  it('makes no call at all for a definition of another id, not a channel, or with the mask word', async () => {
+    for (const definition of [
+      text({ id: OTHER }),
+      '{"list":{}}',
+      'not json',
+      text({ deployScript: 'var p = "***masked***";' }),
+    ]) {
+      const t = transport(404, yes);
+      await expect(runChannelImport(t as never, ID, definition)).rejects.toThrow(/bad_definition/);
+      expect(t.calls).toEqual([]);
+    }
+  });
+});
+
+describe('the runtime allow-list entry of the import', () => {
+  const gate = new RuntimeAllowList();
+  const body = { kind: 'channel-json' as const, text: '{}' };
+  it('allows the POST with no query and refuses every other form', () => {
+    expect(gate.check({ method: 'POST', path: '/api/channels', body })).toMatchObject({
+      id: 'create-channel',
+      query: {},
+    });
+    const refused: RequestSpec[] = [
+      { method: 'POST', path: '/api/channels', body, query: { override: 'true' } },
+      { method: 'POST', path: '/api/channels', body, query: { override: 'false' } },
+      { method: 'POST', path: '/api/channels' },
+      { method: 'POST', path: '/api/channels', body: { kind: 'channel-xml', text: '<channel/>' } },
+      { method: 'POST', path: '/api/channels/', body },
+      { method: 'POST', path: `/api/channels/${ID}`, body },
+      { method: 'PUT', path: '/api/channels', body },
+      { method: 'DELETE', path: `/api/channels/${ID}` },
+      { method: 'POST', path: '/api/channels/_removeChannels', body },
+    ];
+    for (const request of refused) {
+      expect(() => gate.check(request), JSON.stringify(request)).toThrow(RuntimeAllowListError);
+    }
+  });
+});

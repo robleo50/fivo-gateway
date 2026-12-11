@@ -12,12 +12,45 @@ export type { AllowedCall, BodyKind, Method, Phase, RequestSpec } from './allowl
 export { MirthClient, parseTarget } from './client';
 export type { MirthClientOptions, MirthResponse, RequestGate } from './client';
 export {
+  CONNECTOR_ACTIONS,
   CONTROL_ACTIONS,
+  INITIAL_STATE_VALUES,
+  META_DATA_ID_MAX,
+  connectorMapXml,
+  isMessageId,
+  isMetaDataId,
   RuntimeAllowList,
   RuntimeAllowListError,
   runtimeCalls,
 } from './runtime-allowlist';
-export type { ControlAction } from './runtime-allowlist';
+export type { ConnectorAction, ControlAction, InitialStateValue } from './runtime-allowlist';
+// M10 AC2a: the live read tools (calls, allow-list part, field lists, masking).
+export { READ_CALLS, READ_CATALOGUE, READ_NAMES, matchReadCall, readCalls } from './read-calls';
+export type { QueryRule, ReadCall, ReadCallKey, ReadName, SensitiveReadName } from './read-calls';
+export { ReadError, maskMapKey, runRead } from './reads/run';
+export type { ReadErrorCode, ReadLimits, ReadTransport } from './reads/run';
+// M10 AC5: backups (whole definitions for the hub's encrypted store) and their masked compare.
+export { BACKUP_CATALOGUE } from './read-calls';
+export type { BackupName } from './read-calls';
+export { runBackup } from './reads/backup';
+// M10 AC6a: a person's rollback from a stored backup (the one call that changes a definition).
+export { RollbackError, runChannelRollback, runDefinitionUpdate } from './rollback';
+export type { RollbackAnswer, RollbackErrorCode, UpdateTarget } from './rollback';
+export { EditError, applyChannelEdits, applyTemplateEdit } from './edits';
+// M10 AC6b2b: an agent's import of a new channel (the one call that creates a channel).
+export { ImportError, readChannelDefinition, runChannelImport } from './import';
+export type { ChannelDefinitionFacts, ChannelDefinitionProblem, ImportErrorCode } from './import';
+export type { CodePiece } from './reads/channel';
+export type { CodeEdit, EditErrorCode } from './edits';
+export type { BackupAnswer, BackupLimits } from './reads/backup';
+export {
+  COMPARE_LIMITS,
+  compareChannelDefinitions,
+  compareCodeTemplateDefinitions,
+  lineDiff,
+} from './reads/compare';
+export type { CodeChange, DefinitionComparison, DiffLine } from './reads/compare';
+export { MASK, maskCode, maskText } from './reads/mask';
 export { EngineBackoffError, EngineCallError, EngineSession, SessionPool } from './session';
 export type { EngineCredentials, EngineSessionOptions, EngineTarget } from './session';
 export { PinMismatchError, connectPinned, normalizeFingerprint } from './pin';
