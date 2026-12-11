@@ -186,6 +186,13 @@ const AgentEngine = z.strictObject({
   retired: z.boolean(),
 });
 
+/**
+ * The stored inventory of an engine or a channel (M11 IS1): named facts the gateway's
+ * filter let through and the hub stored in columns, with `collected_at`. Null before the
+ * first sync. Never a definition, code, a password, a user name or message content.
+ */
+const StoredInventory = z.record(z.string(), z.unknown()).nullable();
+
 const AgentChannel = z.strictObject({
   /** Fivo's id of the channel row: the `channelRowId` of fivo_get_channel. */
   id: Id,
@@ -368,6 +375,7 @@ export const AgentToolOutputSchemas = {
     engine: AgentEngine.extend({
       channelsByState: z.array(StateCount),
       counterTotals: CounterTotals,
+      inventory: StoredInventory,
     }),
   }),
   fivo_list_channels: z.strictObject({ channels: z.array(AgentChannel), nextCursor: NextCursor }),
@@ -378,6 +386,7 @@ export const AgentToolOutputSchemas = {
         state: Text.nullable(),
         retired: z.boolean(),
       }),
+      inventory: StoredInventory,
     }),
   }),
   fivo_fleet_status: z.strictObject({

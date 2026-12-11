@@ -5,7 +5,8 @@
  * agent's backup (the signed body says `issued_by: agent`) the same as a read, the engine's
  * agent control level from the signed config above `off`; for a person's backup (M10 AC6a: no
  * marker) the engine's channel controls on, whatever the agent level, since a person needs no
- * agent level. Then the arguments must match the command's strict schema.
+ * agent level. The inventory sync's backup of a new revision (M11 IS1b, `issued_by: system`,
+ * `backup.channel` only) is checked like an agent's: the agent control level above `off`. Then the arguments must match the command's strict schema.
  *
  * The answer is the whole definition, unmasked, as `result.data`: it goes to the hub only,
  * which encrypts it before it is stored. The gateway never logs it (only the command id, the
@@ -23,6 +24,7 @@ import {
 import type {
   BackupCommand,
   BackupFailureCode,
+  CommandIssuer,
   EngineConfig,
   Envelope,
   Payload,
@@ -70,9 +72,10 @@ export class BackupRunner {
     engine: EngineConfig,
     command: BackupCommand,
     args: Record<string, unknown>,
-    issuedBy?: 'agent',
+    issuedBy?: CommandIssuer,
   ): RefusalReason | ReadRefusalReason | undefined {
-    if (issuedBy === 'agent') {
+    // The inventory sync's backup (M11 IS1b, `system`) passes the same gate as an agent's.
+    if (issuedBy === 'agent' || issuedBy === 'system') {
       if (agentControlLevel(engine) === 'off') return 'agent_control_off';
     } else if (!engine.controls_enabled) {
       // A person's backup: controls on and the person's scope (checked in Fivo), no agent level.

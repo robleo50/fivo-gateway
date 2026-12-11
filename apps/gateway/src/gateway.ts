@@ -3,13 +3,14 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { SessionPool } from '@fivo/engine-connector';
 import type { EngineSessionOptions } from '@fivo/engine-connector';
-import { configBodySchema, makeEnvelope, openCredentials } from '@fivo/protocol';
+import { FACTS_REJECTED, configBodySchema, makeEnvelope, openCredentials } from '@fivo/protocol';
 import type { AnyEnvelope, ConfigBody, Envelope } from '@fivo/protocol';
 import { importSigningPublicKey, openSigned } from '@fivo/protocol/signing';
 import { CommandRunner } from './commands';
 import { ReadRunner } from './reads';
 import { BackupRunner, diskCopyOf } from './backups';
 import { collectHostFacts } from './host';
+import { InventorySync } from './inventory';
 import { renewCertificate } from './enroll';
 import { Link } from './link';
 import type { Logger } from './log';
@@ -74,6 +75,8 @@ export interface GatewayStatus {
 export class Gateway {
   readonly link: Link;
   readonly poller: Poller;
+  /** M11 IS1: the facts pass of each engine. */
+  readonly inventory: InventorySync;
   readonly queue: DiskQueue;
   readonly pool = new SessionPool();
   readonly #options: GatewayOptions;
@@ -120,6 +123,12 @@ export class Gateway {
       session: (id) => this.pool.get(id),
       send: (type, payload) => this.link.send(type, payload),
       queue: this.queue,
+      now: () => this.link.hubNow(),
+      log,
+    });
+    this.inventory = new InventorySync({
+      session: (id) => this.pool.get(id),
+      send: (payload) => this.link.send('facts', payload),
       now: () => this.link.hubNow(),
       log,
     });
@@ -178,6 +187,7 @@ export class Gateway {
   async stop(): Promise<void> {
     clearInterval(this.#renewal);
     this.poller.stop();
+    this.inventory.stop();
     await this.link.stop();
     await this.pool.close();
     await new Promise<void>((resolve) =>
@@ -241,6 +251,10 @@ export class Gateway {
     }
     await this.poller.drain();
     await this.poller.snapshotAll();
+    // A new link: the hub may have missed a pass, so every channel is read and sent again.
+    // After the snapshots, so the hub knows every channel row the facts refer to.
+    this.inventory.forget();
+    void this.inventory.runAll();
   }
 
   async #onMessage(envelope: AnyEnvelope): Promise<void> {
@@ -254,6 +268,10 @@ export class Gateway {
         return this.#runner.cancel(envelope.payload.command_id);
       case 'error':
         log.warn('hub.error', { code: envelope.payload.code });
+        if (envelope.payload.code === FACTS_REJECTED) {
+          // The hub did not store a pass: the next one sends every channel again.
+          return this.inventory.forget(envelope.payload.engine_id);
+        }
         if (envelope.payload.code !== 'sequence_gap') return;
         if (envelope.payload.engine_id === undefined) return this.poller.snapshotAll();
         return this.poller.poll(envelope.payload.engine_id, true);
@@ -317,6 +335,7 @@ export class Gateway {
     }
     await this.pool.configure(sessions);
     this.poller.configure(config.engines);
+    this.inventory.configure(config.engines);
     log.info('config.applied', { seq: config.seq, engines: config.engines.length });
     if (fromHub) await this.poller.snapshotAll();
     else for (const engine of config.engines) void this.poller.poll(engine.engine_id);

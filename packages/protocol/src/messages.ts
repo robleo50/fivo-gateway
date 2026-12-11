@@ -1,9 +1,10 @@
 /**
- * The gateway link: one envelope, eleven message types, the same on the WebSocket and on the
+ * The gateway link: one envelope, twelve message types, the same on the WebSocket and on the
  * long-poll fallback. Times are epoch milliseconds. See docs/design/m4-engine-gateway.md.
  */
 import { z } from 'zod';
 import { AgentControlLevelSchema, CommandIssuerSchema } from './agent-control';
+import { factsPayloadSchema } from './inventory';
 
 export const PROTOCOL_VERSION = 1;
 
@@ -19,6 +20,9 @@ export const MESSAGE_TYPES = [
   'cancel',
   'heartbeat',
   'error',
+  // M11 IS1: the inventory facts of one engine, gateway to hub. A gateway built before M11
+  // never sends it; the hub stores nothing for such a gateway and refuses nothing.
+  'facts',
 ] as const;
 export type MessageType = (typeof MESSAGE_TYPES)[number];
 
@@ -128,7 +132,8 @@ export const commandBodySchema = z
     args: z.record(z.string(), z.unknown()).default({}),
     issued_at: time,
     deadline: time,
-    /** `agent` when an agent issued the command (M10); absent for a person. */
+    /** `agent` when an agent issued the command (M10), `system` for the inventory sync's
+     *  backup (M11 IS1b); absent for a person. */
     issued_by: CommandIssuerSchema.optional(),
   })
   .refine((body) => isGatewayToolName(body.tool) === (body.engine_id === undefined), {
@@ -362,6 +367,8 @@ export const payloadSchemas = {
     message: z.string().max(500),
     engine_id: id.optional(),
   }),
+  /** Gateway -> hub: one part of the inventory facts of one engine (inventory.ts). */
+  facts: factsPayloadSchema,
 } as const satisfies Record<MessageType, z.ZodType>;
 
 export type Payload<T extends MessageType> = z.infer<(typeof payloadSchemas)[T]>;

@@ -97,12 +97,13 @@ const samples = {
   cancel: { command_id: 'cmd-1' },
   heartbeat: { server_time: 9 },
   error: { code: 'sequence_gap', message: 'send a snapshot' },
+  facts: { engine_id: 'eng-1', pass: 1, part: 1, parts: 1, data: '{}' },
 } as const;
 
 describe('gateway link messages', () => {
-  it('has exactly the eleven message types of the design note', () => {
+  it('has exactly the eleven message types of the design note and the facts frame (M11)', () => {
     expect([...MESSAGE_TYPES].sort()).toEqual(Object.keys(payloadSchemas).sort());
-    expect(MESSAGE_TYPES).toHaveLength(11);
+    expect(MESSAGE_TYPES).toHaveLength(12);
   });
 
   it.each(MESSAGE_TYPES)('round-trips a %s envelope', (type) => {

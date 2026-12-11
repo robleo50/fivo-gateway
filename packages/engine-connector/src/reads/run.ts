@@ -28,6 +28,10 @@ import {
   time,
   unwrap,
 } from './mirth-json';
+import { ReadError } from './errors';
+import type { ReadErrorCode } from './errors';
+import { INVENTORY_DETAIL_CALLS, INVENTORY_LIST_CALLS } from './inventory';
+import type { FactsReader } from './inventory';
 
 export interface ReadLimits {
   maxPage: number;
@@ -43,15 +47,8 @@ export interface ReadTransport {
   call(spec: RequestSpec): Promise<{ status: number; body: string }>;
 }
 
-export type ReadErrorCode =
-  'not_found' | 'answer_too_large' | 'bad_answer' | 'engine_error' | 'not_installed';
-
-export class ReadError extends Error {
-  constructor(readonly code: ReadErrorCode) {
-    super(`read failed: ${code}`);
-    this.name = 'ReadError';
-  }
-}
+export { ReadError };
+export type { ReadErrorCode };
 
 type Args = Record<string, unknown>;
 const STATUSES = ['RECEIVED', 'FILTERED', 'TRANSFORMED', 'SENT', 'QUEUED', 'ERROR', 'PENDING'];
@@ -895,6 +892,18 @@ async function messageContent(r: Reader, args: Args) {
     received_at: time(connector.receivedDate ?? message.receivedDate),
     parts,
   };
+}
+
+/**
+ * A reader for the inventory sync (M11 IS1): the calls of the list read, or the one call of
+ * a channel detail read. No other call has a path through it.
+ */
+export function inventoryReader(
+  transport: ReadTransport,
+  limits: ReadLimits,
+  detail = false,
+): FactsReader {
+  return new Reader(transport, limits, detail ? INVENTORY_DETAIL_CALLS : INVENTORY_LIST_CALLS);
 }
 
 /**

@@ -65,6 +65,20 @@ describe('backup commands on the gateway', () => {
     ).toBeUndefined();
   });
 
+  it('checks the inventory sync’s backup (issued_by system) like an agent’s: agent control above off', () => {
+    const runner = new BackupRunner({ session: () => undefined, log });
+    const args = { channel_id: CHANNEL };
+    expect(runner.check(engine('off'), 'backup.channel', args, 'system')).toBe('agent_control_off');
+    // Controls on do not stand in for the agent level.
+    expect(runner.check(engine('off', true), 'backup.channel', args, 'system')).toBe(
+      'agent_control_off',
+    );
+    expect(runner.check(engine('operate'), 'backup.channel', args, 'system')).toBeUndefined();
+    expect(
+      runner.check(engine('operate'), 'backup.channel', { channel_id: 'not-a-uuid' }, 'system'),
+    ).toBe('bad_args');
+  });
+
   it('a person’s backup works at agent level off: it needs controls on, not an agent level', () => {
     const runner = new BackupRunner({ session: () => undefined, log });
     const args = { channel_id: CHANNEL };

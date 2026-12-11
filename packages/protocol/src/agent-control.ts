@@ -99,9 +99,38 @@ export function ceilingStepAllowed(from: unknown, to: unknown): boolean {
  * a person issued it, or the command predates M10. A gateway built before M10 refuses a
  * body with the marker as malformed (its schema is strict), which is the safe answer: it
  * could not check the level.
+ *
+ * `system` (M11 IS1b): Fivo's inventory sync issued it, in the name of the gateway's own
+ * service principal. Only `backup.channel` is ever issued that way, and the gateway allows
+ * nothing else under it; the engine's agent control level must be above off, as for an
+ * agent's backup. A gateway older than `SYSTEM_ISSUER_MIN_GATEWAY_VERSION` does not know
+ * the marker (its schema is strict), so the hub never sends it one.
  */
-export const COMMAND_ISSUERS = ['agent'] as const;
+export const COMMAND_ISSUERS = ['agent', 'system'] as const;
 export const CommandIssuerSchema = z.enum(COMMAND_ISSUERS);
+export type CommandIssuer = z.infer<typeof CommandIssuerSchema>;
+
+/** The first gateway version that knows `issued_by: system` (M11 IS1b). */
+export const SYSTEM_ISSUER_MIN_GATEWAY_VERSION = '0.1.6';
+
+/**
+ * True when a gateway's reported version (`0.1.2`, with or without `gateway-v`) is at least
+ * `minimum`. Anything that is not three numbers is too old: the hub then sends nothing new.
+ */
+export function gatewayVersionAtLeast(reported: unknown, minimum: string): boolean {
+  const parts = (value: unknown): number[] | undefined => {
+    if (typeof value !== 'string') return undefined;
+    const match = /^(?:gateway-v)?(\d{1,5})\.(\d{1,5})\.(\d{1,5})$/.exec(value);
+    return match === null ? undefined : [Number(match[1]), Number(match[2]), Number(match[3])];
+  };
+  const have = parts(reported);
+  const need = parts(minimum);
+  if (have === undefined || need === undefined) return false;
+  for (let i = 0; i < 3; i += 1) {
+    if (have[i] !== need[i]) return (have[i] as number) > (need[i] as number);
+  }
+  return true;
+}
 
 /** The gateway's refusal of an agent's command above the engine's level. */
 export const AGENT_LEVEL_REFUSAL = 'agent_level';

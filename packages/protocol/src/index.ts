@@ -19,6 +19,8 @@ export function buildSha(env: Record<string, string | undefined> = process.env):
 // so this entry stays usable in a browser (the web app seals credentials with it in M6).
 export * from './canonical';
 export * from './messages';
+// M11 IS1: the inventory facts of an engine and the `facts` frame.
+export * from './inventory';
 export * from './sealing';
 // M7: the read tools of /mcp (names, limits, instructions, strict schemas).
 export * from './agent-tools';

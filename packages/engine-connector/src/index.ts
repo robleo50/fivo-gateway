@@ -27,7 +27,27 @@ export type { ConnectorAction, ControlAction, InitialStateValue } from './runtim
 // M10 AC2a: the live read tools (calls, allow-list part, field lists, masking).
 export { READ_CALLS, READ_CATALOGUE, READ_NAMES, matchReadCall, readCalls } from './read-calls';
 export type { QueryRule, ReadCall, ReadCallKey, ReadName, SensitiveReadName } from './read-calls';
-export { ReadError, maskMapKey, runRead } from './reads/run';
+export { ReadError, inventoryReader, maskMapKey, runRead } from './reads/run';
+// M11 IS1: the inventory read and its secret and code filter.
+export {
+  INVENTORY_DETAIL_CALLS,
+  INVENTORY_LIST_CALLS,
+  channelFacts,
+  readChannelFacts,
+  readInventoryList,
+} from './reads/inventory';
+export type { FactsReader, InventoryList } from './reads/inventory';
+export {
+  AUTH_TYPE_NAMES,
+  CODE_NAME_PARTS,
+  SECRET_NAME_PARTS,
+  deniedName,
+  filterProperties,
+  safeText,
+  safeUrl,
+  stripUrl,
+} from './reads/inventory-filter';
+export type { FilteredProperty } from './reads/inventory-filter';
 export type { ReadErrorCode, ReadLimits, ReadTransport } from './reads/run';
 // M10 AC5: backups (whole definitions for the hub's encrypted store) and their masked compare.
 export { BACKUP_CATALOGUE } from './read-calls';

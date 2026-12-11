@@ -66,7 +66,7 @@ const TLS_SCHEMES = new Set(['https', 'sftp', 'ftps', 'ldaps', 'wss', 'smtps', '
 const PLAIN_SCHEMES = new Set(['http', 'ftp', 'ldap', 'ws', 'smtp', 'tcp', 'mllp']);
 
 /** Host, port, path and TLS of a connector from its named properties only. */
-function endpoint(props: Obj): {
+export function endpoint(props: Obj): {
   host: string | null;
   port: number | null;
   path: string | null;

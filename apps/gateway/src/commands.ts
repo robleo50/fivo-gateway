@@ -239,6 +239,10 @@ export class CommandRunner {
       return refused === undefined ? { command } : refuse(refused);
     }
     if (engine === undefined) return refuse('unknown_engine');
+    // M11 IS1b: the inventory sync issues one tool only, the backup of a channel.
+    if (command.issued_by === 'system' && command.tool !== 'backup.channel') {
+      return refuse('tool_not_allowed');
+    }
     // M10 AC2a: a live read. Its own checks: agent level, sensitive switch, arguments.
     if (isReadCommand(command.tool)) {
       if (deps.reads === undefined) return refuse('tool_not_allowed');

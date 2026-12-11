@@ -138,7 +138,9 @@ export interface ChannelBackupItem {
   revision: number | null;
   sizeBytes: number;
   /** Who made it: a person or an agent (ids; never a definition, never a secret). */
-  createdBy: { type: 'user' | 'agent'; id: string };
+  /** `system`: the inventory sync stored it for a new revision (M11 IS1b); the id is empty. */
+  createdBy: { type: 'user' | 'agent' | 'system'; id: string; name?: string };
+  /** Present on a person's backup when the server found the name (M11 IS2, F2). */
   reason: string | null;
 }
 export interface ChannelBackupsResponse {

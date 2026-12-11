@@ -1,0 +1,280 @@
+/**
+ * The facts pass of the inventory sync (M11 IS1, docs/design/m11-inventory-sync.md).
+ *
+ * Per engine, every sync interval: one inventory read (the channel list with what changes
+ * when a channel is saved, groups, tags, code template metadata, alerts, the server's facts
+ * and stats), then one channel detail read for each channel that changed since this gateway
+ * last sent it. The first pass after a start reads every channel; a quiet engine costs the
+ * list read and nothing else. Once a day every channel is read again.
+ *
+ * Read-only GETs on the runtime allow-list. The definitions are parsed into facts by
+ * @fivo/engine-connector (filter and mask included) and dropped; what is sent is checked
+ * against the strict facts schema and cut into `facts` frames. Only ids, counts and fixed
+ * codes are logged: never a name, never a value.
+ */
+import {
+  ReadError,
+  inventoryReader,
+  readChannelFacts,
+  readInventoryList,
+} from '@fivo/engine-connector';
+import type { EngineSession } from '@fivo/engine-connector';
+import {
+  CHANNEL_DETAIL_SPEC,
+  CHANNEL_LIST_SPEC,
+  CODE_TEMPLATE_SPEC,
+  CONNECTOR_SPEC,
+  ENGINE_ALERT_SPEC,
+  ENGINE_FACT_SPEC,
+  ENGINE_SAMPLE_SPEC,
+  FACT_TEXT_MAX,
+  FILTER_STEP_SPEC,
+  GROUP_SPEC,
+  LIBRARY_SPEC,
+  METADATA_COLUMN_SPEC,
+  READ_LIMITS,
+  TAG_SPEC,
+  TRANSFORMER_STEP_SPEC,
+  splitFacts,
+} from '@fivo/protocol';
+import type { EngineConfig, EngineFacts, FactSpec, FactValue, Payload } from '@fivo/protocol';
+import type { Logger } from './log';
+import { failureCode } from './poller';
+
+/** engines.sync_poll_seconds' default. The signed config does not carry the value yet. */
+export const FACTS_INTERVAL_MS = 300_000;
+/** Every channel is read again this often, whatever the list says. */
+export const FULL_REFRESH_MS = 24 * 60 * 60 * 1000;
+
+type Row = Record<string, unknown>;
+
+/** One row with exactly the spec's fields: a value of the wrong type or range reads as null. */
+export function fit(spec: FactSpec, row: Row): Record<string, FactValue> {
+  const out: Record<string, FactValue> = {};
+  for (const [name, kind] of Object.entries(spec)) {
+    const value = row[name];
+    let kept: FactValue = null;
+    if (typeof kind === 'number' || kind === 'text') {
+      if (typeof value === 'string') {
+        kept = value.slice(0, typeof kind === 'number' ? kind : FACT_TEXT_MAX);
+      }
+    } else if (kind === 'bool') {
+      if (typeof value === 'boolean') kept = value;
+    } else if (kind === 'texts') {
+      if (Array.isArray(value)) {
+        kept = value
+          .filter((item): item is string => typeof item === 'string')
+          .map((item) => item.slice(0, 64))
+          .slice(0, 64);
+      }
+    } else if (typeof value === 'number' && Number.isFinite(value)) {
+      if (kind === 'float') kept = value;
+      else if (kind === 'int') {
+        if (Number.isInteger(value) && Math.abs(value) <= 2_147_483_647) kept = value;
+      } else if (Number.isSafeInteger(value) && value >= 0) kept = value;
+    }
+    out[name] = kept;
+  }
+  return out;
+}
+
+const rows = (value: unknown): Row[] => (Array.isArray(value) ? (value as Row[]) : []);
+const texts = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+
+function detail(row: Row): EngineFacts['details'][number] {
+  return {
+    ...fit(CHANNEL_DETAIL_SPEC, row),
+    channel_id: String(row.channel_id),
+    connectors: rows(row.connectors).map((connector) => ({
+      ...fit(CONNECTOR_SPEC, connector),
+      meta_data_id: Number(connector.meta_data_id),
+      properties: rows(connector.properties).map((property) => ({
+        name: String(property.name),
+        value: typeof property.value === 'string' ? property.value : null,
+      })),
+      filter_steps: rows(connector.filter_steps).map((step) => ({
+        ...fit(FILTER_STEP_SPEC, step),
+        sequence_number: Number(step.sequence_number),
+      })),
+      transformer_steps: rows(connector.transformer_steps).map((step) => ({
+        ...fit(TRANSFORMER_STEP_SPEC, step),
+        sequence_number: Number(step.sequence_number),
+        response: step.response === true,
+      })),
+    })),
+    metadata_columns: rows(row.metadata_columns).map((column) => ({
+      ...fit(METADATA_COLUMN_SPEC, column),
+      name: String(column.name),
+    })),
+  };
+}
+
+interface Memory {
+  /** Channel id -> the change key of the definition this gateway last sent. */
+  sent: Map<string, string>;
+  pass: number;
+  fullAt: number;
+  timer: NodeJS.Timeout | undefined;
+  busy: Promise<void>;
+}
+
+export interface InventoryDeps {
+  session: (engineId: string) => EngineSession | undefined;
+  send: (payload: Payload<'facts'>) => Promise<boolean>;
+  now: () => number;
+  log: Logger;
+  intervalMs?: number;
+}
+
+export class InventorySync {
+  readonly #deps: InventoryDeps;
+  readonly #engines = new Map<string, Memory>();
+
+  constructor(deps: InventoryDeps) {
+    this.#deps = deps;
+  }
+
+  /** Makes the passes match the config. What is remembered about engines that stay is kept. */
+  configure(engines: readonly EngineConfig[]): void {
+    for (const [id, memory] of [...this.#engines]) {
+      clearInterval(memory.timer);
+      if (!engines.some((engine) => engine.engine_id === id)) this.#engines.delete(id);
+    }
+    for (const { engine_id: id } of engines) {
+      const memory: Memory = this.#engines.get(id) ?? {
+        sent: new Map(),
+        pass: 0,
+        fullAt: 0,
+        timer: undefined,
+        busy: Promise.resolve(),
+      };
+      memory.timer = setInterval(
+        () => void this.run(id),
+        this.#deps.intervalMs ?? FACTS_INTERVAL_MS,
+      );
+      memory.timer.unref();
+      this.#engines.set(id, memory);
+    }
+  }
+
+  stop(): void {
+    for (const memory of this.#engines.values()) clearInterval(memory.timer);
+  }
+
+  /** Forgets what was sent (of one engine, or of all): the next pass reads every channel. */
+  forget(engineId?: string): void {
+    for (const [id, memory] of this.#engines) {
+      if (engineId === undefined || engineId === id) memory.sent.clear();
+    }
+  }
+
+  runAll(): Promise<void> {
+    return Promise.all([...this.#engines.keys()].map((id) => this.run(id))).then(() => undefined);
+  }
+
+  /** One pass of one engine. Passes of the same engine run one after the other. */
+  run(engineId: string): Promise<void> {
+    const memory = this.#engines.get(engineId);
+    if (memory === undefined) return Promise.resolve();
+    memory.busy = memory.busy.then(() => this.#run(engineId, memory)).catch(() => undefined);
+    return memory.busy;
+  }
+
+  async #run(engineId: string, memory: Memory): Promise<void> {
+    const { log, now, send } = this.#deps;
+    const session = this.#deps.session(engineId);
+    if (session === undefined) return;
+    const fail = (error: unknown) =>
+      log.warn('facts.failed', {
+        engine_id: engineId,
+        code: error instanceof ReadError ? error.code : failureCode(error),
+      });
+    let list;
+    try {
+      list = await readInventoryList(inventoryReader(session, READ_LIMITS));
+    } catch (error) {
+      return fail(error);
+    }
+    const startedAt = now();
+    const full = startedAt - memory.fullAt >= FULL_REFRESH_MS;
+    const reader = inventoryReader(session, READ_LIMITS, true);
+    const details: EngineFacts['details'] = [];
+    const read = new Map<string, string>();
+    let failed = 0;
+    for (const [channelId, key] of list.changeKeys) {
+      if (!full && memory.sent.get(channelId) === key) continue;
+      try {
+        const facts = await readChannelFacts(reader, channelId);
+        if (facts === undefined) throw new ReadError('bad_answer');
+        details.push(detail(facts));
+        read.set(channelId, key);
+      } catch {
+        // This channel is read again on the next pass; the rest of the pass still goes out.
+        failed++;
+      }
+    }
+    let frames: Payload<'facts'>[];
+    try {
+      frames = splitFacts(
+        {
+          engine_id: engineId,
+          taken_at: startedAt,
+          engine: list.engine === null ? null : fit(ENGINE_FACT_SPEC, list.engine),
+          sample: list.sample === null ? null : fit(ENGINE_SAMPLE_SPEC, list.sample),
+          channels: list.channels.map((channel) => ({
+            ...fit(CHANNEL_LIST_SPEC, channel),
+            channel_id: String(channel.channel_id),
+          })),
+          details,
+          groups: list.groups.map((group) => ({
+            ...fit(GROUP_SPEC, group),
+            group_id: String(group.group_id),
+            channel_ids: texts(group.channel_ids),
+          })),
+          tags: list.tags.map((tag) => ({
+            ...fit(TAG_SPEC, tag),
+            tag_id: String(tag.tag_id),
+            channel_ids: texts(tag.channel_ids),
+          })),
+          libraries:
+            list.libraries?.map((library) => ({
+              ...fit(LIBRARY_SPEC, library),
+              library_id: String(library.library_id),
+              enabled_channel_ids: texts(library.enabled_channel_ids),
+              disabled_channel_ids: texts(library.disabled_channel_ids),
+            })) ?? null,
+          code_templates:
+            list.code_templates?.map((template) => ({
+              ...fit(CODE_TEMPLATE_SPEC, template),
+              template_id: String(template.template_id),
+            })) ?? null,
+          alerts:
+            list.alerts?.map((alert) => ({
+              ...fit(ENGINE_ALERT_SPEC, alert),
+              alert_id: String(alert.alert_id),
+            })) ?? null,
+        },
+        ++memory.pass,
+      );
+    } catch {
+      return log.warn('facts.failed', { engine_id: engineId, code: 'bad_facts' });
+    }
+    for (const frame of frames) {
+      // The link is down, or went down: nothing is remembered, the next pass sends it all.
+      if (!(await send(frame))) return;
+    }
+    for (const id of [...memory.sent.keys()]) {
+      if (!list.changeKeys.has(id)) memory.sent.delete(id);
+    }
+    for (const [id, key] of read) memory.sent.set(id, key);
+    if (full && failed === 0) memory.fullAt = startedAt;
+    log.info('facts.sent', {
+      engine_id: engineId,
+      channels: list.channels.length,
+      details: details.length,
+      failed,
+      parts: frames.length,
+    });
+  }
+}
