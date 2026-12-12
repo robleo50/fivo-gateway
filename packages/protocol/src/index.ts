@@ -1,6 +1,14 @@
 import { z } from 'zod';
 import { AgentCeilingSchema, AgentControlLevelSchema } from './agent-control';
 import { HISTORY_GRANULARITIES } from './agent-tools';
+import {
+  ENROLLMENT_MAX_TTL_HOURS,
+  GATEWAY_DOWN_LONG_DAYS,
+  GATEWAY_DOWN_LONG_DAYS_MAX,
+  GATEWAY_DOWN_LONG_DAYS_MIN,
+  GATEWAY_LINK_STATES,
+  GatewayLabelSchema,
+} from './gateway-labels';
 
 /** Wire contracts shared by api, worker, gateway and web. */
 export const HealthResponseSchema = z.object({
@@ -25,6 +33,8 @@ export * from './sealing';
 // M7: the read tools of /mcp (names, limits, instructions, strict schemas).
 export * from './agent-tools';
 export * from './agent-control';
+// M12 A1: gateway labels, the feature minimums and their limits.
+export * from './gateway-labels';
 export * from './approvals';
 export * from './alert-rules';
 // M10 AC2a: the live engine reads (read commands, args and result field lists).
@@ -521,6 +531,9 @@ export const GatewaySchema = z.strictObject({
   status: GatewayStatusSchema,
   /** True while this api holds a proved link of the gateway. */
   linkUp: z.boolean(),
+  /** The link as last recorded on the row (M9a), and when it last changed. */
+  linkState: z.enum(GATEWAY_LINK_STATES),
+  linkChangedAt: IsoTime.nullable(),
   lastSeenAt: IsoTime.nullable(),
   reportedVersion: z.string().nullable(),
   certExpiresAt: IsoTime.nullable(),
@@ -537,14 +550,42 @@ export const GatewaySchema = z.strictObject({
   remoteUpdateEnabled: z.boolean(),
   /** The last remote update asked for, and how it went. Null when there was none. */
   update: GatewayUpdateSchema.nullable(),
+  /**
+   * What is wrong with this row and what to do next (M12 A1), in the fixed label order.
+   * Computed at read time from the row; empty for a healthy or a revoked gateway.
+   */
+  labels: z.array(GatewayLabelSchema),
 });
 export type GatewayResponse = z.infer<typeof GatewaySchema>;
+
+/**
+ * The read-only check scripts of a gateway release (M12 B): the release tag and the SHA-256
+ * (lower-case hex) of `fivo-gateway-check.ps1` and `fivo-gateway-check.sh`, each null when
+ * that one is not known. Public values: a tag and hashes of public files.
+ */
+export const GatewayCheckSchema = z.strictObject({
+  version: z.string().regex(/^gateway-v\d+\.\d+\.\d+$/),
+  windowsSha256: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .nullable(),
+  linuxSha256: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .nullable(),
+});
+export type GatewayCheck = z.infer<typeof GatewayCheckSchema>;
 
 /** GET /orgs/:orgId/gateways. Every role except auditor. */
 export const GatewaysResponseSchema = z.strictObject({
   gateways: z.array(GatewaySchema),
   /** The release the api would update a gateway to (`gateway-v1.2.3`), or null when not set. */
   latestVersion: z.string().nullable(),
+  /**
+   * The check scripts of that release ("Check a machine"), or null when there is no release
+   * or it has neither script. An api from before M12 B leaves it out.
+   */
+  check: GatewayCheckSchema.nullable().optional(),
 });
 export type GatewaysResponse = z.infer<typeof GatewaysResponseSchema>;
 
@@ -553,7 +594,7 @@ export const EnrollGatewayRequestSchema = z.strictObject({
   facilityId: Uuid,
   name: Name,
   /** How long the token can be used. Default 24, at most 168. */
-  ttlHours: z.number().int().min(1).max(168).optional(),
+  ttlHours: z.number().int().min(1).max(ENROLLMENT_MAX_TTL_HOURS).optional(),
 });
 export type EnrollGatewayRequest = z.infer<typeof EnrollGatewayRequestSchema>;
 
@@ -880,6 +921,7 @@ export const ALERT_KINDS = [
   'engine_stale',
   'gateway_link_down',
   'cert_pin_change',
+  'gateway_attention',
 ] as const;
 export const AlertKindSchema = z.enum(ALERT_KINDS);
 export type AlertKindName = z.infer<typeof AlertKindSchema>;
@@ -916,6 +958,15 @@ export const AlertRuleParamsSchemas = {
   engine_stale: z.strictObject({ forSeconds: Seconds(86_400) }),
   gateway_link_down: z.strictObject({ forSeconds: Seconds(86_400) }),
   cert_pin_change: z.strictObject({ forSeconds: Seconds(0) }),
+  /** M12 A2: the `down_long` cut-off of the gateway labels, in whole days. */
+  gateway_attention: z.strictObject({
+    downLongDays: z
+      .number()
+      .int()
+      .min(GATEWAY_DOWN_LONG_DAYS_MIN)
+      .max(GATEWAY_DOWN_LONG_DAYS_MAX)
+      .default(GATEWAY_DOWN_LONG_DAYS),
+  }),
 } as const;
 export type AlertRuleParams = {
   [K in AlertKindName]: z.infer<(typeof AlertRuleParamsSchemas)[K]>;

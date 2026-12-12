@@ -1,0 +1,134 @@
+import { describe, expect, it } from 'vitest';
+import {
+  AgentToolInputSchemas,
+  AgentToolOutputSchemas,
+  ENROLLMENT_MAX_TTL_HOURS,
+  EnrollGatewayRequestSchema,
+  GATEWAY_FEATURE_MINIMUMS,
+  GATEWAY_LABEL_CODES,
+  GATEWAY_LABEL_TITLES,
+  GatewayLabelSchema,
+  SYSTEM_ISSUER_MIN_GATEWAY_VERSION,
+  gatewayFeatureMinimum,
+  gatewayVersionAtLeast,
+  highestGatewayMinimum,
+} from '../src/index';
+
+// M12 A1: the feature minimums, the label codes and the contracts that carry the labels.
+
+const ID = '00000000-0000-7000-8000-000000000001';
+const T = '2026-12-11T12:00:00.000Z';
+
+describe('gateway feature minimums', () => {
+  it('one ordered list, starting with the system issuer at 0.1.6', () => {
+    expect(GATEWAY_FEATURE_MINIMUMS[0]).toEqual({ feature: 'system_issuer', version: '0.1.6' });
+    // M12 C: the goodbye release, the next patch after the newest public tag (gateway-v0.1.6).
+    expect(GATEWAY_FEATURE_MINIMUMS[1]).toEqual({ feature: 'goodbye', version: '0.1.7' });
+    expect(gatewayFeatureMinimum('goodbye')).toBe('0.1.7');
+    for (const { version } of GATEWAY_FEATURE_MINIMUMS) {
+      expect(version).toMatch(/^\d+\.\d+\.\d+$/);
+      expect(gatewayVersionAtLeast(highestGatewayMinimum(), version)).toBe(true);
+    }
+  });
+
+  it('SYSTEM_ISSUER_MIN_GATEWAY_VERSION is read from the list', () => {
+    expect(SYSTEM_ISSUER_MIN_GATEWAY_VERSION).toBe('0.1.6');
+    expect(SYSTEM_ISSUER_MIN_GATEWAY_VERSION).toBe(gatewayFeatureMinimum('system_issuer'));
+  });
+
+  it('the highest minimum is by version, not by position', () => {
+    expect(highestGatewayMinimum()).toBe('0.1.7');
+    const of = (...versions: string[]) =>
+      highestGatewayMinimum(versions.map((version, n) => ({ feature: `made_up_${n}`, version })));
+    expect(of('0.1.6', '0.2.0', '0.1.10')).toBe('0.2.0');
+    expect(of('0.1.9', '0.1.10')).toBe('0.1.10');
+    expect(of('1.0.0', '0.9.9')).toBe('1.0.0');
+    expect(() => highestGatewayMinimum([])).toThrow();
+    expect(() => of('made-up')).toThrow();
+  });
+});
+
+describe('gateway labels on the wire', () => {
+  it('eight codes in the order of the label table, a title for each', () => {
+    expect(GATEWAY_LABEL_CODES).toEqual([
+      'enrollment_unused',
+      'no_host_facts',
+      'removed_from_host',
+      'down_long',
+      'cert_renewal_overdue',
+      'cert_expired',
+      'cert_recovered',
+      'below_minimum',
+    ]);
+    expect(Object.keys(GATEWAY_LABEL_TITLES)).toEqual([...GATEWAY_LABEL_CODES]);
+  });
+
+  it('a label is strict: a code of the list, a time, a next step, safe to revoke', () => {
+    const label = { code: 'down_long', since: T, nextStep: 'Made-up step.', safeToRevoke: false };
+    expect(GatewayLabelSchema.safeParse(label).success).toBe(true);
+    expect(GatewayLabelSchema.safeParse({ ...label, code: 'made_up' }).success).toBe(false);
+    expect(GatewayLabelSchema.safeParse({ ...label, nextStep: '' }).success).toBe(false);
+    expect(GatewayLabelSchema.safeParse({ ...label, extra: 1 }).success).toBe(false);
+  });
+
+  it('the longest enrollment code is one week, in one constant', () => {
+    expect(ENROLLMENT_MAX_TTL_HOURS).toBe(168);
+    const request = { facilityId: ID, name: 'Made-up gateway' };
+    expect(EnrollGatewayRequestSchema.safeParse({ ...request, ttlHours: 168 }).success).toBe(true);
+    expect(EnrollGatewayRequestSchema.safeParse({ ...request, ttlHours: 169 }).success).toBe(false);
+  });
+
+  it('fivo_list_gateways: facilityId and needsAttention; no field for a secret', () => {
+    const input = AgentToolInputSchemas.fivo_list_gateways;
+    expect(input.parse({})).toEqual({ limit: 50 });
+    expect(input.safeParse({ facilityId: ID, needsAttention: true }).success).toBe(true);
+    expect(input.safeParse({ needsAttention: 'yes' }).success).toBe(false);
+    expect(input.safeParse({ gatewayId: ID }).success).toBe(false);
+    const gateway = {
+      id: ID,
+      name: 'Made-up gateway',
+      facilityId: ID,
+      status: 'active',
+      linkState: 'down',
+      linkChangedAt: T,
+      reportedVersion: '0.1.6',
+      lastSeenAt: T,
+      hostname: 'MADE-UP-HOST',
+      addresses: ['192.0.2.1'],
+      os: 'Made-up OS',
+      seenFrom: '203.0.113.1',
+      engineCount: 0,
+      certExpiresAt: T,
+      createdAt: T,
+      labels: [],
+    };
+    const output = AgentToolOutputSchemas.fivo_list_gateways;
+    const answer = { asOf: T, gateways: [gateway], nextCursor: null };
+    expect(output.safeParse(answer).success).toBe(true);
+    for (const secret of ['certPem', 'certFingerprint', 'sealingPublicKey', 'tokenHash', 'notes']) {
+      expect(
+        output.safeParse({ ...answer, gateways: [{ ...gateway, [secret]: 'made-up' }] }).success,
+        secret,
+      ).toBe(false);
+    }
+  });
+});
+
+// M12 A2: the cut-off is the one number of the gateway_attention alert rule.
+describe('the gateway_attention rule params', () => {
+  it('is a kind, with downLongDays in whole days from 1 to 90, 7 when left out', async () => {
+    const { ALERT_KINDS, AlertRuleParamsSchemas, GATEWAY_DOWN_LONG_DAYS } =
+      await import('../src/index');
+    expect(ALERT_KINDS).toContain('gateway_attention');
+    const schema = AlertRuleParamsSchemas.gateway_attention;
+    expect(GATEWAY_DOWN_LONG_DAYS).toBe(7);
+    expect(schema.parse({})).toEqual({ downLongDays: 7 });
+    for (const days of [1, 7, 90])
+      expect(schema.parse({ downLongDays: days })).toEqual({ downLongDays: days });
+    for (const bad of [0, 91, -1, 2.5, '7', null]) {
+      expect(schema.safeParse({ downLongDays: bad }).success, String(bad)).toBe(false);
+    }
+    // Strict: no other key, so nothing but the number is ever stored.
+    expect(schema.safeParse({ downLongDays: 7, forSeconds: 0 }).success).toBe(false);
+  });
+});

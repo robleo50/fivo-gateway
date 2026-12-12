@@ -90,6 +90,17 @@ Run the newer release's installer the same way (Linkworks sends the line; an upg
 enrollment code). The service is stopped, the files are replaced and the service is started
 again. Keys, certificate and enrollment are kept.
 
+## Is there a gateway on this machine?
+
+Every release carries two read-only scripts, `fivo-gateway-check.ps1` (Windows PowerShell
+5.1) and `fivo-gateway-check.sh` (POSIX sh). Each prints which Fivo gateway, if any, is on
+the machine it runs on: its id and its Fivo address, whether it is running, and what it was
+found by (service, container, systemd unit, folders). It changes nothing, uses no network
+and always exits 0. From the state folder it reads `identity.json` only, and prints the
+gateway id and the Fivo address from it; it never opens a key, the configuration, the queue
+or the log. The Gateways screen of Fivo offers a copy-ready, hash-checked line for each
+under "Check a machine". Run it as administrator or root so the state folder can be read.
+
 ## Verify a release
 
 Every release carries `SHA256SUMS` over all of its files, and build provenance attestations

@@ -21,6 +21,10 @@ the real state folder is not touched.
    installer with another hash is not run; the host switch off stops it; a version that is
    not strictly newer than the installed one is not run; in each case the
    request and the staged file are removed and the outcome is written.
+7. uninstall.ps1 (M12 C) runs "fivo-gateway.exe goodbye" before anything is stopped or
+   deleted, with -RemoveState while the identity is still there; a goodbye that fails, and a
+   missing program, print one line and the uninstall goes on. ProgramData points at a
+   made-up folder for these runs, and they do not run on a machine with a real service.
 5. A Windows older than Windows 10 version 1607 / Server 2016 (10.0.14393) is refused with a
    plain message before anything is copied; 10.0.14393 itself goes on.
 #>
@@ -73,6 +77,19 @@ public static class Stub {
   public static int Main(string[] args) {
     string dir = AppDomain.CurrentDomain.BaseDirectory;
     File.AppendAllText(Path.Combine(dir, "stub-args.txt"), string.Join(" ", args) + "\n");
+    if (args.Length > 0 && args[0] == "goodbye") {
+      // Section 7: what uninstall.ps1 ran, whether the identity was still there, the proxy.
+      string log = Environment.GetEnvironmentVariable("FIVO_TEST_GOODBYE_LOG");
+      if (log != null) {
+        string data = Environment.GetEnvironmentVariable("ProgramData") ?? "";
+        bool identity = File.Exists(Path.Combine(data, "Fivo", "Gateway", "identity.json"));
+        File.AppendAllText(log, string.Join(" ", args) + " identity=" + (identity ? "present" : "absent")
+          + " proxy=" + (Environment.GetEnvironmentVariable("HTTPS_PROXY") ?? "none") + "\n");
+      }
+      if (Environment.GetEnvironmentVariable("FIVO_TEST_GOODBYE_EXIT") == "1") return 1;
+      Console.WriteLine("Fivo was told: this gateway is removed from its host. Revoke it on the Gateways page.");
+      return 0;
+    }
     if (args.Length > 0 && args[0] == "enroll") {
       string line = Console.In.ReadLine() ?? "";
       using (SHA256 sha = SHA256.Create()) {
@@ -268,6 +285,88 @@ public static class Stub {
     Pass '-TestOsVersion without -From is refused'
   }
   else { Fail "-TestOsVersion without -From was taken (exit $($run.Code))" }
+
+  # 7. uninstall.ps1 says goodbye first (M12 C).
+  $uninstaller = Join-Path $gatewayDir 'windows\uninstall.ps1'
+  $told = 'Fivo was told: this gateway is removed from its host. Revoke it on the Gateways page.'
+  $notTold = 'Fivo was not told; revoke the gateway on the Gateways page.'
+  $text = Get-Content -LiteralPath $uninstaller -Raw
+  $callAt = $text.IndexOf('& $program @goodbye')
+  $stopAt = $text.IndexOf('Stop-Service $ServiceName')
+  $removeAt = $text.IndexOf('Remove-Item -LiteralPath')
+  if ($callAt -gt 0 -and $callAt -lt $stopAt -and $callAt -lt $removeAt) {
+    Pass 'uninstall.ps1 calls goodbye before Stop-Service and before any Remove-Item'
+  }
+  else { Fail "uninstall.ps1 does not call goodbye first (call $callAt, stop $stopAt, remove $removeAt)" }
+
+  if (Get-Service 'FivoGateway' -ErrorAction SilentlyContinue) {
+    Fail 'a real FivoGateway service is on this machine: the uninstall tests do not run here'
+  }
+  else {
+    $hadData = $env:ProgramData
+    $data = Join-Path $work 'program-data'
+    $stateU = Join-Path $data 'Fivo\Gateway'
+    $goodbyeLog = Join-Path $work 'goodbye-log.txt'
+    $env:ProgramData = $data
+    $env:FIVO_TEST_GOODBYE_LOG = $goodbyeLog
+    function New-Installed([string]$Dir, [string]$Proxy) {
+      New-Item -ItemType Directory -Force -Path $Dir, $stateU | Out-Null
+      Copy-Item (Join-Path $assets 'fivo-gateway-windows-x64.exe') (Join-Path $Dir 'fivo-gateway.exe')
+      Set-Content -LiteralPath (Join-Path $stateU 'identity.json') -Value '{}' -Encoding ascii
+      if ($Proxy) {
+        Set-Content -LiteralPath (Join-Path $Dir 'fivo-gateway-service.xml') -Encoding ascii -Value "<service><id>FivoGateway</id><env name=`"HTTPS_PROXY`" value=`"$Proxy`" /></service>"
+      }
+      Remove-Item -LiteralPath $goodbyeLog -Force -ErrorAction SilentlyContinue
+    }
+    function Read-Goodbyes { if (Test-Path -LiteralPath $goodbyeLog) { @(Get-Content -LiteralPath $goodbyeLog) } else { @() } }
+    try {
+      # With -RemoveState: goodbye --state-removed while the identity is still there.
+      $dirU = Join-Path $work 'program-u1'
+      New-Installed $dirU ''
+      $env:FIVO_TEST_GOODBYE_EXIT = '0'
+      $run = Invoke-Installer $uninstaller @('-InstallDir', $dirU, '-RemoveState') ''
+      Write-Host "--- uninstall.ps1 -RemoveState (exit $($run.Code))`n$($run.Text.Trim())`n--- goodbye calls`n$((Read-Goodbyes) -join "`n")"
+      $said = @(Read-Goodbyes)
+      if ($run.Code -eq 0 -and $said.Count -eq 1 -and $said[0] -eq 'goodbye --state-removed identity=present proxy=none' -and
+        $run.Text.Contains($told) -and -not $run.Text.Contains($notTold) -and
+        $run.Text.IndexOf($told) -lt $run.Text.IndexOf('Removed ') -and
+        -not (Test-Path -LiteralPath $dirU) -and -not (Test-Path -LiteralPath $stateU) -and
+        $run.Text -match 'Rob must also revoke this gateway') {
+        Pass 'uninstall.ps1 -RemoveState says goodbye --state-removed first, with the identity still there, then removes everything'
+      }
+      else { Fail "uninstall.ps1 -RemoveState did not say goodbye first (exit $($run.Code)): $($said -join '; ')" }
+
+      # A goodbye that fails: one line, and the uninstall goes on (the state is kept here).
+      $dirU = Join-Path $work 'program-u2'
+      New-Installed $dirU 'http://proxy.example:3128'
+      $env:FIVO_TEST_GOODBYE_EXIT = '1'
+      $run = Invoke-Installer $uninstaller @('-InstallDir', $dirU) ''
+      Write-Host "--- uninstall.ps1, goodbye fails (exit $($run.Code))`n$($run.Text.Trim())`n--- goodbye calls`n$((Read-Goodbyes) -join "`n")"
+      $said = @(Read-Goodbyes)
+      if ($run.Code -eq 0 -and $said.Count -eq 1 -and $said[0] -eq 'goodbye identity=present proxy=http://proxy.example:3128' -and
+        $run.Text.Contains($notTold) -and -not $run.Text.Contains($told) -and
+        -not (Test-Path -LiteralPath $dirU) -and (Test-Path -LiteralPath (Join-Path $stateU 'identity.json')) -and
+        $run.Text -match 'Kept the state folder') {
+        Pass 'a goodbye that fails prints one line and the uninstall goes on; goodbye had the proxy of the service'
+      }
+      else { Fail "uninstall.ps1 stopped on a failed goodbye (exit $($run.Code)): $($said -join '; ')" }
+
+      # No program: nothing to run, one line, and the uninstall goes on.
+      $dirU = Join-Path $work 'program-u3'
+      New-Item -ItemType Directory -Force -Path $dirU | Out-Null
+      Remove-Item -LiteralPath $goodbyeLog -Force -ErrorAction SilentlyContinue
+      $run = Invoke-Installer $uninstaller @('-InstallDir', $dirU, '-RemoveState') ''
+      if ($run.Code -eq 0 -and @(Read-Goodbyes).Count -eq 0 -and $run.Text.Contains($notTold) -and
+        -not (Test-Path -LiteralPath $stateU) -and (Test-Path -LiteralPath $dirU)) {
+        Pass 'without the program no goodbye is tried, one line says so, and the uninstall goes on'
+      }
+      else { Fail "uninstall.ps1 without the program did not go on (exit $($run.Code)): $($run.Text)" }
+    }
+    finally {
+      $env:ProgramData = $hadData
+      Remove-Item Env:\FIVO_TEST_GOODBYE_LOG, Env:\FIVO_TEST_GOODBYE_EXIT -ErrorAction SilentlyContinue
+    }
+  }
 
   # The code is in no file under the work folder and in no output, in either encoding.
   $leaks = @()

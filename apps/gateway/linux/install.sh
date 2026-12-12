@@ -127,8 +127,50 @@ is_sha256() {
 
 has() { command -v "$1" >/dev/null 2>&1; }
 
+# Tells Fivo that this gateway is being uninstalled (`fivo-gateway goodbye`, M12 C). It runs
+# before anything is stopped or deleted, while the program, the identity and the certificate
+# are still here. Fivo then shows the gateway as "Removed from host"; revoking it stays a
+# person's step. Best effort: the program tries once, for 10 seconds, and prints one line.
+# If it is missing or fails, one line says so and the uninstall goes on as before.
+NOT_TOLD='Fivo was not told; revoke the gateway on the Gateways page.'
+goodbye() {
+  if [ "$REMOVE_STATE" -eq 1 ]; then set -- goodbye --state-removed; else set -- goodbye; fi
+  if has docker && docker container inspect "$NAME" >/dev/null 2>&1; then
+    told=1
+    if [ "$(docker container inspect --format '{{.State.Running}}' "$NAME" 2>/dev/null)" = 'true' ]; then
+      docker exec "$NAME" fivo-gateway "$@" && told=0
+    else
+      # A stopped container: one run of the same image on the state volume, never pulled.
+      image=$(docker container inspect --format '{{.Config.Image}}' "$NAME" 2>/dev/null) || image=''
+      proxy=$(docker container inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$NAME" 2>/dev/null |
+        sed -n 's/^HTTPS_PROXY=//p' | head -n 1) || proxy=''
+      if [ -n "$image" ] && [ -n "$proxy" ]; then
+        # Named, not given: docker takes the value from this environment.
+        HTTPS_PROXY="$proxy" docker run --rm --pull never -e HTTPS_PROXY -v "$NAME:$STATE" "$image" "$@" && told=0
+      elif [ -n "$image" ]; then
+        docker run --rm --pull never -v "$NAME:$STATE" "$image" "$@" && told=0
+      fi
+    fi
+    if [ "$told" -ne 0 ]; then say "$NOT_TOLD"; fi
+  fi
+  if [ -f "$UNIT" ]; then
+    told=1
+    if [ -x "$WRAPPER" ] && has runuser; then
+      proxy=''
+      if [ -f "$ENV_FILE" ]; then proxy=$(sed -n 's/^HTTPS_PROXY=//p' "$ENV_FILE" | head -n 1); fi
+      if [ -n "$proxy" ]; then
+        HTTPS_PROXY="$proxy" runuser -u "$NAME" -- "$WRAPPER" "$@" && told=0
+      else
+        runuser -u "$NAME" -- "$WRAPPER" "$@" && told=0
+      fi
+    fi
+    if [ "$told" -ne 0 ]; then say "$NOT_TOLD"; fi
+  fi
+}
+
 # The state volume or folder is removed only with --remove-state.
 uninstall() {
+  goodbye
   found=0
   if has docker && docker container inspect "$NAME" >/dev/null 2>&1; then
     docker rm -f "$NAME" >/dev/null

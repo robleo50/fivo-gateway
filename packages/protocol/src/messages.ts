@@ -451,6 +451,18 @@ export const enrollResponseSchema = z.object({
 });
 export const renewRequestSchema = z.strictObject({ csr: z.string().max(8192) });
 export const renewResponseSchema = z.object({ certificate: z.string(), chain: z.string() });
+/**
+ * POST /gateway/goodbye (M12 C): the gateway tells Fivo it is being uninstalled. Exactly
+ * these two fields: no host name, no address, no free text. `state_removed` says whether the
+ * state folder (keys, certificate) is deleted too, so the same gateway cannot come back.
+ */
+export const goodbyeRequestSchema = z.strictObject({
+  reason: z.literal('uninstall'),
+  state_removed: z.boolean(),
+});
+export type GoodbyeRequest = z.infer<typeof goodbyeRequestSchema>;
+/** The answer says only that the mark stands: the same for the first goodbye and a repeat. */
+export const goodbyeResponseSchema = z.object({ status: z.literal('recorded') });
 export const pollRequestSchema = z.strictObject({ session: z.string().max(128).nullable() });
 export const pollResponseSchema = z.object({
   session: z.string().max(128),

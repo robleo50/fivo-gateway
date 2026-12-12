@@ -1,6 +1,6 @@
 /**
  * `fivo-gateway`: run, enroll, status, diagnose, rotate-cert, seal-credentials,
- * support-bundle, version.
+ * support-bundle, goodbye, version.
  */
 import dns from 'node:dns/promises';
 import fs from 'node:fs';
@@ -10,7 +10,7 @@ import tls from 'node:tls';
 import { PinMismatchError, connectPinned, parseTarget } from '@fivo/engine-connector';
 import { buildSha, configBodySchema } from '@fivo/protocol';
 import type { ConfigBody } from '@fivo/protocol';
-import { enroll, renewCertificate } from './enroll';
+import { enroll, renewCertificate, sayGoodbye } from './enroll';
 import { CodeRefusal, readEnrollmentCode } from './enroll-code';
 import { Gateway } from './gateway';
 import { fileLogger } from './log';
@@ -38,10 +38,17 @@ const USAGE = `fivo-gateway ${VERSION}
   fivo-gateway seal-credentials --engine <engine id>
                                            seal an engine login typed at the prompt
   fivo-gateway support-bundle [--out <file>]
+  fivo-gateway goodbye [--state-removed]   tell Fivo this gateway is being uninstalled (the
+                                           uninstallers run it); it never revokes anything
   fivo-gateway version
 
 Environment: FIVO_GATEWAY_STATE (state folder), FIVO_GATEWAY_STATUS_PORT (default 8377),
 FIVO_GATEWAY_STATUS_LAN=1 (status page on the LAN instead of 127.0.0.1 only).`;
+
+/** What `goodbye` prints: one line either way (the uninstallers show it as it is). */
+export const GOODBYE_TOLD =
+  'Fivo was told: this gateway is removed from its host. Revoke it on the Gateways page.';
+export const GOODBYE_NOT_TOLD = 'Fivo was not told; revoke the gateway on the Gateways page.';
 
 export interface CliIo {
   env: NodeJS.ProcessEnv;
@@ -50,6 +57,8 @@ export interface CliIo {
   err?: (text: string) => void;
   /** Where `seal-credentials` reads the login and `enroll` reads the one-time code. */
   stdin?: TerminalInput;
+  /** Tests only: the time limit of `goodbye` (10 seconds when left out). */
+  goodbyeTimeoutMs?: number;
 }
 
 function flag(args: string[], name: string): string | undefined {
@@ -226,6 +235,26 @@ export async function runCli(args: string[], io: CliIo): Promise<number> {
   }
   if (command === 'help' || command === '--help') {
     io.out(USAGE);
+    return 0;
+  }
+  if (command === 'goodbye') {
+    // Best effort and always exit code 0: an uninstall never stops because Fivo could not be
+    // told. One try, 10 seconds. The reason for a failure is not printed: one fixed line.
+    let told: boolean;
+    try {
+      const dir = defaultStateDir(io.env);
+      // Never made here: a machine with no state folder has no gateway to speak for.
+      if (!fs.existsSync(dir)) throw new Error('no state folder');
+      await sayGoodbye(new StateDir(dir), {
+        stateRemoved: args.includes('--state-removed'),
+        env: io.env,
+        ...(io.goodbyeTimeoutMs === undefined ? {} : { timeoutMs: io.goodbyeTimeoutMs }),
+      });
+      told = true;
+    } catch {
+      told = false;
+    }
+    io.out(told ? GOODBYE_TOLD : GOODBYE_NOT_TOLD);
     return 0;
   }
   const state = new StateDir(defaultStateDir(io.env));

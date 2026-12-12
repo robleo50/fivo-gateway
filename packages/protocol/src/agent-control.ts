@@ -5,6 +5,7 @@
  * api would refuse even if the api were wrong.
  */
 import { z } from 'zod';
+import { gatewayFeatureMinimum } from './gateway-labels';
 
 /** The engine's agent control level. Off by default; only an operator admin sets it. */
 export const AGENT_CONTROL_LEVELS = ['off', 'operate', 'change', 'full'] as const;
@@ -110,8 +111,11 @@ export const COMMAND_ISSUERS = ['agent', 'system'] as const;
 export const CommandIssuerSchema = z.enum(COMMAND_ISSUERS);
 export type CommandIssuer = z.infer<typeof CommandIssuerSchema>;
 
-/** The first gateway version that knows `issued_by: system` (M11 IS1b). */
-export const SYSTEM_ISSUER_MIN_GATEWAY_VERSION = '0.1.6';
+/**
+ * The first gateway version that knows `issued_by: system` (M11 IS1b). Read from
+ * `GATEWAY_FEATURE_MINIMUMS` (gateway-labels.ts), where every feature minimum lives.
+ */
+export const SYSTEM_ISSUER_MIN_GATEWAY_VERSION: string = gatewayFeatureMinimum('system_issuer');
 
 /**
  * True when a gateway's reported version (`0.1.2`, with or without `gateway-v`) is at least

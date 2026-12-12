@@ -928,6 +928,8 @@ describe('config, queue, status page and CLI', () => {
     expect(JSON.parse((await get('/healthz')).body)).toEqual({ status: 'ok', build: 'test' });
     const page = await get('/');
     expect(page.body).toContain('Engine eng-1');
+    // M12 (decision 4): the gateway id is on the status page, in status.json and in `status`.
+    expect(page.body).toContain('<th scope="row">Gateway</th><td>gw-1</td>');
     expect((await get('/', 'POST')).status).toBe(405);
     const json = (await get('/status.json')).body;
     expect(JSON.parse(json)).toMatchObject({
@@ -937,7 +939,9 @@ describe('config, queue, status page and CLI', () => {
     });
     expect(JSON.parse(json).certificate.days_left).toBeGreaterThan(27);
 
+    expect(JSON.parse(json).gateway_id).toBe('gw-1');
     expect(await cli('status')).toBe(0);
+    expect(out.join('\n')).toMatch(/^version \S+, gateway gw-1$/m);
     expect(out.join('\n')).toContain('engine eng-1: answering');
     expect(await cli('diagnose')).toBe(0);
     expect(out.join('\n')).toMatch(/engine eng-1: reachable, certificate matches the pin/);

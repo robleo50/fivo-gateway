@@ -141,6 +141,10 @@ export class FakeHub {
   readonly tokens = new Set(['made-up-enrollment-token-0001']);
   /** Bodies of every enroll and renew request, as text. */
   readonly enrollBodies: string[] = [];
+  /** Bodies of every goodbye request that came with an enrolled certificate, parsed. */
+  readonly goodbyes: unknown[] = [];
+  /** What /gateway/goodbye does: answer, refuse as an unknown gateway, or never answer. */
+  goodbyeAnswer: 'recorded' | 'refused' | 'silent' = 'recorded';
   /** Messages from the gateway after its proof. */
   readonly received: AnyEnvelope[] = [];
   readonly sessionKinds: string[] = [];
@@ -425,6 +429,12 @@ export class FakeHub {
     }
     const key = this.#client(request);
     if (key === undefined) return answer(404, {});
+    if (request.url === '/gateway/goodbye') {
+      this.goodbyes.push(body);
+      if (this.goodbyeAnswer === 'silent') return;
+      if (this.goodbyeAnswer === 'refused') return answer(401, { error: 'unauthorized' });
+      return answer(200, { status: 'recorded' });
+    }
     if (request.url === '/gateway/renew') {
       this.enrollBodies.push(text);
       return answer(200, this.#issue(String(body.csr)));

@@ -16,7 +16,7 @@ import {
 const ID = '00000000-0000-7000-8000-000000000001';
 
 describe('agent tools', () => {
-  it('fourteen names, fivo_ and underscores only, a schema pair for each', () => {
+  it('fifteen names, fivo_ and underscores only, a schema pair for each', () => {
     expect(AGENT_TOOL_NAMES).toEqual([
       'fivo_whoami',
       'fivo_list_organizations',
@@ -32,6 +32,7 @@ describe('agent tools', () => {
       'fivo_alert_history',
       'fivo_channel_history',
       'fivo_engine_history',
+      'fivo_list_gateways',
     ]);
     for (const name of AGENT_TOOL_NAMES) expect(name).toMatch(/^fivo_[a-z]+(_[a-z]+)*$/);
     expect(Object.keys(AgentToolInputSchemas)).toEqual([...AGENT_TOOL_NAMES]);
@@ -118,6 +119,7 @@ describe('agent tools', () => {
           'fivo_alert_history',
           'fivo_channel_history',
           'fivo_engine_history',
+          'fivo_list_gateways',
         ].includes(name),
       );
       if (isList) {

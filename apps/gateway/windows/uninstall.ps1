@@ -6,6 +6,11 @@ Removes the Fivo gateway service and its program folder. Run in an elevated Powe
 Without -RemoveState the state folder %ProgramData%\Fivo\Gateway (keys, certificate, queue,
 log) is kept, so a later install comes back as the same gateway. With -RemoveState it is
 deleted and the gateway must be enrolled again with a new code.
+
+Before anything is stopped or deleted it runs "fivo-gateway.exe goodbye" (M12 C), which tells
+Fivo that this gateway is removed from its host, so its row shows that. Best effort: one try,
+10 seconds. If the program is missing or fails, one line says so and the uninstall goes on.
+Revoking the gateway in Fivo stays a person's step either way.
 #>
 param(
   [string]$InstallDir = (Join-Path $env:ProgramFiles 'Fivo\Gateway'),
@@ -19,6 +24,30 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
   [Console]::Error.WriteLine('uninstall.ps1: run this in an elevated PowerShell (Run as administrator).')
   exit 1
 }
+
+# Goodbye first: the program, the identity and the certificate are all still here, and with
+# -RemoveState they are gone afterwards. Nothing below depends on how this ends.
+$told = $false
+$program = Join-Path $InstallDir 'fivo-gateway.exe'
+if (Test-Path -LiteralPath $program -PathType Leaf) {
+  $hadProxy = $env:HTTPS_PROXY
+  try {
+    # The proxy the service uses is in its WinSW file; the program reads HTTPS_PROXY.
+    $installedXml = Join-Path $InstallDir 'fivo-gateway-service.xml'
+    if (-not $env:HTTPS_PROXY -and (Test-Path -LiteralPath $installedXml)) {
+      $kept = ([xml](Get-Content -LiteralPath $installedXml -Raw)).service.env |
+        Where-Object { $_.name -eq 'HTTPS_PROXY' } | Select-Object -First 1
+      if ($kept) { $env:HTTPS_PROXY = $kept.value }
+    }
+    $goodbye = @('goodbye')
+    if ($RemoveState) { $goodbye += '--state-removed' }
+    & $program @goodbye | ForEach-Object { Write-Host $_ }
+    $told = ($LASTEXITCODE -eq 0)
+  }
+  catch { $told = $false }
+  finally { $env:HTTPS_PROXY = $hadProxy }
+}
+if (-not $told) { Write-Host 'Fivo was not told; revoke the gateway on the Gateways page.' }
 
 $existing = Get-Service $ServiceName -ErrorAction SilentlyContinue
 if ($existing) {

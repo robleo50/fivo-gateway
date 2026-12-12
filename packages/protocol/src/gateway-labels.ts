@@ -1,0 +1,132 @@
+import { z } from 'zod';
+
+// M12 A1 (docs/design/m12-gateway-reconciliation.md, section A): what is wrong with a gateway
+// row and what to do next. The codes, their order, the feature minimums and the limits the
+// labels are computed from. The computing itself is `classifyGateway` in packages/domain;
+// a label is worked out when it is read and never stored.
+
+/**
+ * The first gateway release that carries each feature the hub relies on, oldest first. A
+ * linked gateway below the highest of them is labelled `below_minimum`. C adds the goodbye
+ * release and D the recovery release.
+ */
+export const GATEWAY_FEATURE_MINIMUMS = [
+  /** Knows `issued_by: system` (M11 IS1b). */
+  { feature: 'system_issuer', version: '0.1.6' },
+  /** Says goodbye on uninstall (`fivo-gateway goodbye`, M12 C). */
+  { feature: 'goodbye', version: '0.1.7' },
+] as const satisfies readonly { feature: string; version: string }[];
+
+export type GatewayFeature = (typeof GATEWAY_FEATURE_MINIMUMS)[number]['feature'];
+
+/** The first release that carries `feature`. */
+export function gatewayFeatureMinimum(feature: GatewayFeature): string {
+  const found = GATEWAY_FEATURE_MINIMUMS.find((entry) => entry.feature === feature);
+  if (found === undefined) throw new Error(`no gateway feature minimum for ${feature}`);
+  return found.version;
+}
+
+const versionParts = (text: string): [number, number, number] => {
+  const found = /^(\d{1,5})\.(\d{1,5})\.(\d{1,5})$/.exec(text);
+  if (found === null) throw new Error(`not a gateway version: ${text}`);
+  return [Number(found[1]), Number(found[2]), Number(found[3])];
+};
+
+/** The highest version in `GATEWAY_FEATURE_MINIMUMS`: a gateway at or above it has them all. */
+export function highestGatewayMinimum(
+  minimums: readonly { feature: string; version: string }[] = GATEWAY_FEATURE_MINIMUMS,
+): string {
+  let highest: string | undefined;
+  for (const { version } of minimums) {
+    if (highest === undefined) {
+      versionParts(version);
+      highest = version;
+      continue;
+    }
+    const a = versionParts(version);
+    const b = versionParts(highest);
+    const at = a.findIndex((part, index) => part !== b[index]);
+    if (at !== -1 && (a[at] as number) > (b[at] as number)) highest = version;
+  }
+  if (highest === undefined) throw new Error('the gateway feature minimums are empty');
+  return highest;
+}
+
+/** Every label, in the order the page and the tools show them (the note's label table). */
+export const GATEWAY_LABEL_CODES = [
+  'enrollment_unused',
+  'no_host_facts',
+  /** From C: the gateway said goodbye on uninstall. Never produced before C. */
+  'removed_from_host',
+  'down_long',
+  'cert_renewal_overdue',
+  'cert_expired',
+  /** From D: a recovery after expiry. Never produced before D. */
+  'cert_recovered',
+  'below_minimum',
+] as const;
+export type GatewayLabelCode = (typeof GATEWAY_LABEL_CODES)[number];
+
+/** The label's name as people read it. */
+export const GATEWAY_LABEL_TITLES: Record<GatewayLabelCode, string> = {
+  enrollment_unused: 'Never linked',
+  no_host_facts: 'Never said where it runs',
+  removed_from_host: 'Removed from host',
+  down_long: 'Down for a while',
+  cert_renewal_overdue: 'Renewal overdue',
+  cert_expired: 'Certificate expired',
+  cert_recovered: 'Recovered after expiry',
+  below_minimum: 'Behind the hub',
+};
+
+/**
+ * The longest a one-time enrollment code can last, in hours (one week). `createEnrollment`
+ * refuses a longer one, so a pending gateway older than this has certainly lost its code:
+ * that is what `enrollment_unused` is computed from, with no read of the enrollment row.
+ */
+export const ENROLLMENT_MAX_TTL_HOURS = 168;
+
+/** How long a gateway certificate lasts (the default of `signGatewayCertificate` in the api). */
+export const GATEWAY_CERT_LIFETIME_DAYS = 30;
+/** The gateway renews once this share of the certificate's life has passed (apps/gateway). */
+export const GATEWAY_CERT_RENEW_AT = 2 / 3;
+/** `cert_renewal_overdue` starts this long after the renewal point. */
+export const GATEWAY_CERT_RENEWAL_GRACE_DAYS = 1;
+/** An expired certificate older than this cannot be recovered (decision 7; built in D). */
+export const GATEWAY_CERT_RECOVERY_WINDOW_DAYS = 90;
+/** `cert_recovered` shows for this long after a recovery (built in D). */
+export const GATEWAY_CERT_RECOVERED_SHOWN_DAYS = 7;
+/**
+ * `down_long`: the default cut-off, in whole days. The organization's `gateway_attention`
+ * alert rule carries the cut-off in use (A2), within these bounds.
+ */
+export const GATEWAY_DOWN_LONG_DAYS = 7;
+export const GATEWAY_DOWN_LONG_DAYS_MIN = 1;
+export const GATEWAY_DOWN_LONG_DAYS_MAX = 90;
+
+/**
+ * How long after a goodbye a link of the same gateway leaves `removed_from_host_at` alone
+ * (M12 C). The uninstallers say goodbye before they stop the service, so the running
+ * gateway dials once more before it is stopped; that link must not read as a reinstall.
+ * A link proved, or still up, later than this clears the mark.
+ */
+export const GATEWAY_GOODBYE_SETTLE_SECONDS = 300;
+
+/** The most characters a label's next step has. */
+export const GATEWAY_LABEL_STEP_MAX = 500;
+
+/** One label of a gateway, as the web route and `fivo_list_gateways` answer it. */
+export const GatewayLabelSchema = z.strictObject({
+  code: z.enum(GATEWAY_LABEL_CODES),
+  /** When the label's condition became true. */
+  since: z.iso.datetime(),
+  /** One plain sentence or two: what a person does next. */
+  nextStep: z.string().min(1).max(GATEWAY_LABEL_STEP_MAX),
+  /** True when revoking the row loses nothing. Revoking stays a person's action (D-22). */
+  safeToRevoke: z.boolean(),
+});
+export type GatewayLabelResponse = z.infer<typeof GatewayLabelSchema>;
+
+/** The link as last recorded on the gateway's row (0040). */
+export const GATEWAY_LINK_STATES = ['up', 'down', 'unknown'] as const;
+export type GatewayLinkStateWord = (typeof GATEWAY_LINK_STATES)[number];

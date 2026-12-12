@@ -13,6 +13,8 @@
 #    (--remote-update off|on, and kept by an upgrade), the updater's files and units.
 # 6. update-runner.sh in a test folder: no request, a wrong hash, the switch off, an update
 #    that links (succeeded) and one that does not (the previous version is put back).
+# 7. --uninstall runs `fivo-gateway goodbye` before anything is stopped or deleted (M12 C),
+#    for the systemd and the container kind, and goes on when it fails.
 set -eu
 
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -403,6 +405,145 @@ if [ "$code" -ne 0 ] && outcome_is gateway-v0.0.3 rolled_back && gone && [ ! -e 
   pass 'update-runner: the new version does not link: the previous version is put back and restarted (rolled_back)'
 else
   fail "update-runner did not roll back (exit $code): $(cat "$work/out.txt"); outcome: $(cat "$state/update/outcome.json" 2>/dev/null)"
+fi
+
+# 7. --uninstall says goodbye first (M12 C): `fivo-gateway goodbye` runs before anything is
+# stopped or deleted, and a goodbye that fails does not stop the uninstall. "runuser" and
+# "docker" are stand-ins that log the call, say whether the identity was still there, and
+# end as the file "$work/goodbye-exit" says. No gateway and no Fivo is involved.
+TOLD='Fivo was told: this gateway is removed from its host. Revoke it on the Gateways page.'
+NOT_TOLD='Fivo was not told; revoke the gateway on the Gateways page.'
+cat >"$work/bin26/runuser" <<STUB
+#!/bin/sh
+echo "runuser \$*" >>"$work/calls.log"
+case " \$* " in
+  *" goodbye "*)
+    if [ -f "$state/identity.json" ]; then echo 'identity present at goodbye' >>"$work/calls.log"; fi
+    if [ "\$(cat "$work/goodbye-exit")" -ne 0 ]; then exit 1; fi
+    echo "$TOLD"
+    ;;
+esac
+exit 0
+STUB
+chmod +x "$work/bin26/runuser"
+uninstall26() {
+  : >"$work/calls.log"
+  code=0
+  PATH="$work/bin26:$PATH" sh "$work/pinned/install.sh" --uninstall --test-root "$root" "$@" >"$work/out.txt" 2>&1 </dev/null || code=$?
+  printf -- '--- install.sh --uninstall %s (exit %s)\n%s\n--- calls\n%s\n' "$*" "$code" "$(cat "$work/out.txt")" "$(cat "$work/calls.log")"
+}
+# The line of the first call that matches $1 in calls.log, or 0.
+at() { grep -n -- "$1" "$work/calls.log" | head -n 1 | cut -d : -f 1 | grep . || echo 0; }
+before() { [ "$(at "$1")" -gt 0 ] && [ "$(at "$2")" -gt 0 ] && [ "$(at "$1")" -lt "$(at "$2")" ]; }
+
+# systemd, goodbye fails: one line says so and the uninstall goes on exactly as before.
+run26 --remote-update on
+printf '1\n' >"$work/goodbye-exit"
+uninstall26
+if [ "$code" -eq 0 ] && grep -q "^$NOT_TOLD\$" "$work/out.txt" && ! grep -q "^$TOLD\$" "$work/out.txt" &&
+  before 'runuser -u fivo-gateway -- .*/usr/local/bin/fivo-gateway goodbye$' '^systemctl disable --now fivo-gateway.service$' &&
+  grep -q '^Removed the service fivo-gateway\.$' "$work/out.txt" &&
+  [ ! -e "$root/etc/systemd/system/fivo-gateway.service" ] && [ ! -e "$root/usr/local/bin/fivo-gateway" ] &&
+  [ ! -e "$root/opt/fivo-gateway" ] && [ -f "$state/identity.json" ] &&
+  grep -q 'The state (keys, certificate, queue, log) is kept' "$work/out.txt" &&
+  grep -q 'Rob must also revoke this gateway' "$work/out.txt"; then
+  pass '--uninstall (systemd): a goodbye that fails prints one line and the uninstall goes on; the state is kept'
+else
+  fail "--uninstall (systemd) stopped on a failed goodbye, or did not try it first (exit $code)"
+fi
+
+# systemd, with --remove-state: goodbye --state-removed runs while the identity is still
+# there, before the service is stopped and before the state folder is deleted.
+printf '{}\n' >"$state/identity.json"
+run26 --remote-update on
+printf '0\n' >"$work/goodbye-exit"
+uninstall26 --remove-state
+if [ "$code" -eq 0 ] && grep -q "^$TOLD\$" "$work/out.txt" && ! grep -q "^$NOT_TOLD\$" "$work/out.txt" &&
+  before 'runuser -u fivo-gateway -- .*/usr/local/bin/fivo-gateway goodbye --state-removed$' '^identity present at goodbye$' &&
+  before '^identity present at goodbye$' '^systemctl disable --now fivo-gateway-update.path$' &&
+  before '^identity present at goodbye$' '^systemctl disable --now fivo-gateway.service$' &&
+  [ ! -e "$state" ] && grep -q '^Removed the state folder' "$work/out.txt"; then
+  pass '--uninstall --remove-state (systemd): goodbye --state-removed runs first, with the identity still there'
+else
+  fail "--uninstall --remove-state (systemd) did not say goodbye first (exit $code)"
+fi
+
+# systemd, the proxy the service used is given to goodbye.
+mkdir -p "$state"
+printf '{}\n' >"$state/identity.json"
+run26 --remote-update on --proxy http://proxy.example:3128
+cat >"$work/bin26/runuser" <<STUB
+#!/bin/sh
+echo "runuser \$* proxy=\${HTTPS_PROXY:-none}" >>"$work/calls.log"
+exit 0
+STUB
+uninstall26
+if [ "$code" -eq 0 ] && grep -q 'fivo-gateway goodbye proxy=http://proxy.example:3128$' "$work/calls.log"; then
+  pass '--uninstall (systemd): goodbye goes through the proxy the service used'
+else
+  fail "--uninstall (systemd) did not give goodbye the proxy (exit $code)"
+fi
+
+# Nothing installed: no goodbye is tried and nothing is said about it.
+uninstall26
+if [ "$code" -eq 0 ] && ! grep -q 'goodbye' "$work/calls.log" && ! grep -q 'Fivo was' "$work/out.txt" &&
+  grep -q '^No Fivo gateway service or container on this machine\.$' "$work/out.txt"; then
+  pass '--uninstall with nothing installed tries no goodbye'
+else
+  fail "--uninstall with nothing installed tried a goodbye (exit $code)"
+fi
+
+# The container kind. "docker" answers the inspect calls from files.
+cat >"$work/bin26/docker" <<STUB
+#!/bin/sh
+echo "docker \$* proxy=\${HTTPS_PROXY:-none}" >>"$work/calls.log"
+case "\$*" in
+  'container inspect --format {{.State.Running}} fivo-gateway') cat "$work/docker-running" ;;
+  'container inspect --format {{.Config.Image}} fivo-gateway') echo 'made-up.example/fivo-gateway@sha256:made-up' ;;
+  'container inspect --format {{range .Config.Env}}{{println .}}{{end}} fivo-gateway') cat "$work/docker-env" ;;
+  'volume inspect fivo-gateway') exit 1 ;;
+  *' goodbye' | *' goodbye --state-removed')
+    if [ "\$(cat "$work/goodbye-exit")" -ne 0 ]; then exit 1; fi
+    echo "$TOLD"
+    ;;
+esac
+exit 0
+STUB
+chmod +x "$work/bin26/docker"
+printf 'PATH=/usr/bin\n' >"$work/docker-env"
+
+printf 'true\n' >"$work/docker-running"
+printf '0\n' >"$work/goodbye-exit"
+uninstall26
+if [ "$code" -eq 0 ] && grep -q "^$TOLD\$" "$work/out.txt" &&
+  before '^docker exec fivo-gateway fivo-gateway goodbye proxy=none$' '^docker rm -f fivo-gateway ' &&
+  grep -q '^Removed the container fivo-gateway\.$' "$work/out.txt"; then
+  pass '--uninstall (container, running): goodbye runs in the container before it is removed'
+else
+  fail "--uninstall (container, running) did not say goodbye first (exit $code)"
+fi
+
+printf '1\n' >"$work/goodbye-exit"
+uninstall26 --remove-state
+if [ "$code" -eq 0 ] && grep -q "^$NOT_TOLD\$" "$work/out.txt" &&
+  before '^docker exec fivo-gateway fivo-gateway goodbye --state-removed ' '^docker rm -f fivo-gateway ' &&
+  grep -q '^Removed the container fivo-gateway\.$' "$work/out.txt"; then
+  pass '--uninstall (container): a goodbye that fails prints one line and the container is still removed'
+else
+  fail "--uninstall (container) stopped on a failed goodbye (exit $code)"
+fi
+
+# A stopped container: one run of its own image on the state volume, never pulled, with the
+# proxy the container had.
+printf 'false\n' >"$work/docker-running"
+printf '0\n' >"$work/goodbye-exit"
+printf 'PATH=/usr/bin\nHTTPS_PROXY=http://proxy.example:3128\n' >"$work/docker-env"
+uninstall26 --remove-state
+if [ "$code" -eq 0 ] && grep -q "^$TOLD\$" "$work/out.txt" && ! grep -q '^docker exec ' "$work/calls.log" &&
+  before "^docker run --rm --pull never -e HTTPS_PROXY -v fivo-gateway:$state made-up.example/fivo-gateway@sha256:made-up goodbye --state-removed proxy=http://proxy.example:3128\$" '^docker rm -f fivo-gateway '; then
+  pass '--uninstall (container, stopped): goodbye runs once on the state volume before the container is removed'
+else
+  fail "--uninstall (container, stopped) did not say goodbye first (exit $code)"
 fi
 
 if [ "$failures" -ne 0 ]; then

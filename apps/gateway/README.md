@@ -72,6 +72,7 @@ fivo-gateway diagnose
 fivo-gateway rotate-cert
 fivo-gateway seal-credentials --engine <engine id>
 fivo-gateway support-bundle [--out <file>]
+fivo-gateway goodbye [--state-removed]
 fivo-gateway version
 ```
 
@@ -96,6 +97,9 @@ fivo-gateway version
   the same by itself at two thirds of the certificate's life.
 - `seal-credentials` seals an engine login typed at a prompt, on the gateway host; see
   "Sealing engine credentials" below.
+- `goodbye` tells Fivo that this gateway is being uninstalled, so its row shows "Removed from
+  host". The uninstallers run it before they stop or delete anything. One try, 10 seconds,
+  one line printed, exit code 0 either way. It revokes nothing: revoking stays a person's step.
 - `support-bundle` writes one JSON file with the log and the settings. It leaves out keys,
   sealed credentials, channel names and message content; engines appear by id, address and
   certificate fingerprint.
@@ -270,8 +274,8 @@ no space in it, or nothing is sent.
   to upgrade in place: the service is stopped, the files are swapped, the service is
   started; the state folder is kept. `-Proxy` is used for the download and is written to
   the installed WinSW file as `HTTPS_PROXY`; an upgrade without `-Proxy` keeps it.
-- **Windows, removal** (`windows/uninstall.ps1`): stops and removes the service and the
-  program folder. `-RemoveState` also deletes the state folder. Rob must also revoke the
+- **Windows, removal** (`windows/uninstall.ps1`): runs `fivo-gateway goodbye` first, then
+  stops and removes the service and the program folder. `-RemoveState` also deletes the state folder. Rob must also revoke the
   gateway in the Gateways tab; the script says so.
 - **Linux** (`linux/install.sh`, POSIX sh, as root):
   `install.sh --version gateway-vX.Y.Z [--url ...] [--proxy ...] [--from <dir>]`, and
@@ -295,9 +299,9 @@ no space in it, or nothing is sent.
 
 ## Remote update
 
-From 0.2.0 an admin in Fivo can ask a gateway to update itself to the release Fivo is set to
-(`gateway.update`, a signed command addressed to the gateway, not to an engine). The gateway
-never runs an installer itself and never takes a download address from the command.
+From gateway-v0.1.2 an admin in Fivo can ask a gateway to update itself to the release Fivo is
+set to (`gateway.update`, a signed command addressed to the gateway, not to an engine). The
+gateway never runs an installer itself and never takes a download address from the command.
 
 What the gateway checks, in this order, after the signature, addressee, deadline and replay
 checks of every command:
@@ -359,7 +363,8 @@ gateway reports it as `last_update`. `install_kind` in the state folder (`system
 updated on its host with the new install line. Both runners are release assets and are pinned
 by hash in the installers, like the executables.
 
-A gateway installed before 0.2.0 has no updater: run the new install line on its host once.
+A gateway installed before gateway-v0.1.2 has no updater: run the new install line on its host
+once.
 
 ## Packaging and release
 
@@ -389,6 +394,13 @@ A gateway installed before 0.2.0 has no updater: run the new install line on its
   hashes and the digest into `install.ps1` and `install.sh`, writes `SHA256SUMS` over every
   asset, adds build provenance attestations, and creates the GitHub Release. It uses no
   secret other than `GITHUB_TOKEN`. Nothing in this repository cuts a release.
+- **Check scripts** (M12 B): `windows/fivo-gateway-check.ps1` and
+  `linux/fivo-gateway-check.sh` are release assets too, listed in `SHA256SUMS`. Read-only, no
+  network, exit 0: each prints which gateway (id and Fivo address from `identity.json`, and
+  nothing else from the state folder) is on the machine, or that there is none. The Gateways
+  page offers a hash-pinned line for each ("Check a machine"). Tests:
+  `windows/test/check-test.ps1`, `linux/test/check-test.sh` (made-up machines) and
+  `linux/test/check-docker-test.sh` (a real Docker, the container running and stopped).
 
 ## Tests
 
