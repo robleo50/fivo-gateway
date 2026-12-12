@@ -21,6 +21,13 @@ export interface FakeChannel {
   lastModified: number;
   /** Destinations after the source. Three by default in the size test, four otherwise. */
   destinations?: number;
+  /** The engine's own enabled flag. Left out: true. Nothing to do with being deployed. */
+  enabled?: boolean;
+  /**
+   * How the list's channel metadata holds this channel. Left out: an entry, key first.
+   * `value-first`: the entry's metadata object is written before its key. `none`: no entry.
+   */
+  listMetadata?: 'value-first' | 'none';
 }
 
 export const channelId = (n: number): string =>
@@ -243,7 +250,10 @@ export function definition(channel: FakeChannel): unknown {
         attachmentProperties: { type: 'None', properties: null },
       },
       exportData: {
-        metadata: { enabled: true, lastModified: calendar(channel.lastModified) },
+        metadata: {
+          enabled: channel.enabled ?? true,
+          lastModified: calendar(channel.lastModified),
+        },
       },
     },
   };
@@ -313,20 +323,24 @@ export class FakeInventoryEngine {
       case 'read-channel-metadata':
         return {
           map: {
-            entry: all.map((channel) => ({
-              string: channel.id,
-              channelMetadata: {
-                enabled: true,
-                lastModified: calendar(channel.lastModified),
-                pruningSettings: {
-                  pruneMetaDataDays: 30,
-                  pruneContentDays: 7,
-                  archiveEnabled: false,
-                  pruneErroredMessages: false,
-                },
-                userId: 1,
-              },
-            })),
+            entry: all
+              .filter((channel) => channel.listMetadata !== 'none')
+              .map((channel) => {
+                const channelMetadata = {
+                  enabled: channel.enabled ?? true,
+                  lastModified: calendar(channel.lastModified),
+                  pruningSettings: {
+                    pruneMetaDataDays: 30,
+                    pruneContentDays: 7,
+                    archiveEnabled: false,
+                    pruneErroredMessages: false,
+                  },
+                  userId: 1,
+                };
+                return channel.listMetadata === 'value-first'
+                  ? { channelMetadata, string: channel.id }
+                  : { string: channel.id, channelMetadata };
+              }),
           },
         };
       case 'read-channel-groups':

@@ -93,12 +93,18 @@ export function mapEntries(body: unknown): { key: string; value: unknown }[] {
       continue;
     }
     const keys = Object.keys(entry);
-    const keyField = keys[0];
+    // The key is the first field. A JSON object has no promised order, so when the first
+    // field holds an object (the value written before its key) the key is the entry's
+    // scalar field instead: such an entry is not dropped.
+    const scalar = (name: string): boolean =>
+      typeof entry[name] === 'string' || typeof entry[name] === 'number';
+    const keyField =
+      keys[0] !== undefined && isObj(entry[keys[0]]) ? (keys.find(scalar) ?? keys[0]) : keys[0];
     if (keyField === undefined) continue;
     const keyValue = entry[keyField];
     const key = Array.isArray(keyValue) ? keyValue[0] : keyValue;
     if (typeof key !== 'string' && typeof key !== 'number') continue;
-    const valueField = keys[1];
+    const valueField = keys.find((name) => name !== keyField);
     const value =
       valueField !== undefined ? entry[valueField] : Array.isArray(keyValue) ? keyValue[1] : null;
     result.push({ key: String(key), value });

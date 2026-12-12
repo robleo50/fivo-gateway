@@ -150,6 +150,16 @@ it (M8, decision 1):
 fivo-gateway seal-credentials --engine <engine id>
 ```
 
+- Give each gateway its own Mirth user, named for the gateway (for example
+  `fivo-gateway-lab1`), not `admin`. The gateway signs in to Mirth as the account it is
+  given, and Mirth writes every call to its event log under that name: the channel list and
+  its metadata every five minutes, one "Get channel" per channel on the first pass after a
+  start, once a day and whenever a channel is saved, the status poll, and whatever people
+  and agents read through Fivo. Under `admin` those rows bury what people did on the engine;
+  under a user of its own the engine's audit trail stays readable and the gateway's access
+  can be changed or removed without touching anyone else's. A person creates the user in the
+  Mirth Administrator (Settings, Users): the gateway cannot create engine users. The same
+  applies to the account entered in "Add a Mirth engine" in the web app.
 - It asks for the engine user name and then the password at a prompt on the terminal.
   Neither is shown while it is typed. Backspace works; Ctrl-C cancels.
 - The login comes from the prompt only. There is no flag, environment variable or file for

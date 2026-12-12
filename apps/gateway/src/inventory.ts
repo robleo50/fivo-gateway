@@ -113,6 +113,11 @@ function detail(row: Row): EngineFacts['details'][number] {
 interface Memory {
   /** Channel id -> the change key of the definition this gateway last sent. */
   sent: Map<string, string>;
+  /**
+   * Channel id -> the enabled flag of the definition this gateway last read. Used only for
+   * a channel whose list metadata gave no flag, so the hub is never left to assume one.
+   */
+  enabled: Map<string, boolean>;
   pass: number;
   fullAt: number;
   timer: NodeJS.Timeout | undefined;
@@ -144,6 +149,7 @@ export class InventorySync {
     for (const { engine_id: id } of engines) {
       const memory: Memory = this.#engines.get(id) ?? {
         sent: new Map(),
+        enabled: new Map(),
         pass: 0,
         fullAt: 0,
         timer: undefined,
@@ -207,6 +213,8 @@ export class InventorySync {
       try {
         const facts = await readChannelFacts(reader, channelId);
         if (facts === undefined) throw new ReadError('bad_answer');
+        if (typeof facts.enabled === 'boolean') memory.enabled.set(channelId, facts.enabled);
+        else memory.enabled.delete(channelId);
         details.push(detail(facts));
         read.set(channelId, key);
       } catch {
@@ -223,7 +231,15 @@ export class InventorySync {
           engine: list.engine === null ? null : fit(ENGINE_FACT_SPEC, list.engine),
           sample: list.sample === null ? null : fit(ENGINE_SAMPLE_SPEC, list.sample),
           channels: list.channels.map((channel) => ({
-            ...fit(CHANNEL_LIST_SPEC, channel),
+            ...fit(CHANNEL_LIST_SPEC, {
+              ...channel,
+              // The engine's own flag: from the list's channel metadata, else from the
+              // channel's definition as last read. Null only when neither gave one.
+              enabled:
+                typeof channel.enabled === 'boolean'
+                  ? channel.enabled
+                  : (memory.enabled.get(String(channel.channel_id)) ?? null),
+            }),
             channel_id: String(channel.channel_id),
           })),
           details,
@@ -266,6 +282,9 @@ export class InventorySync {
     }
     for (const id of [...memory.sent.keys()]) {
       if (!list.changeKeys.has(id)) memory.sent.delete(id);
+    }
+    for (const id of [...memory.enabled.keys()]) {
+      if (!list.changeKeys.has(id)) memory.enabled.delete(id);
     }
     for (const [id, key] of read) memory.sent.set(id, key);
     if (full && failed === 0) memory.fullAt = startedAt;

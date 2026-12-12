@@ -359,6 +359,65 @@ describe('the facts pass', () => {
     inventory.stop();
   });
 
+  describe('the enabled flag is the engine’s own, never the deploy state', () => {
+    // Nothing in the facts pass reads a status or dashboard call, so a channel that is
+    // not deployed gives the same flag as a deployed one: the test names both to say so.
+    const flags = (facts: { channels: Record<string, unknown>[] } | undefined) =>
+      Object.fromEntries((facts?.channels ?? []).map((c) => [c.channel_id, c.enabled]));
+    const engineOf = (listMetadata?: 'value-first' | 'none') => {
+      const engine = new FakeInventoryEngine(3);
+      // 1: disabled and not deployed. 2: disabled, still deployed. 3: enabled.
+      for (const [n, enabled] of [
+        [1, false],
+        [2, false],
+        [3, true],
+      ] as const) {
+        const channel = engine.channels.get(channelId(n));
+        if (channel === undefined) throw new Error('fixture');
+        channel.enabled = enabled;
+        if (listMetadata !== undefined) channel.listMetadata = listMetadata;
+      }
+      return engine;
+    };
+    const EXPECTED = { [channelId(1)]: false, [channelId(2)]: false, [channelId(3)]: true };
+
+    it('from the list’s channel metadata', async () => {
+      const inventory = inventoryOf(engineOf(), ENGINE);
+      expect(flags((await inventory.pass()).facts)).toEqual(EXPECTED);
+      expect(flags((await inventory.pass()).facts)).toEqual(EXPECTED);
+      inventory.stop();
+    });
+
+    it('from an entry whose metadata is written before its key', async () => {
+      const inventory = inventoryOf(engineOf('value-first'), ENGINE);
+      expect(flags((await inventory.pass()).facts)).toEqual(EXPECTED);
+      inventory.stop();
+    });
+
+    it('from the definition when the list metadata has no entry, with no extra detail call', async () => {
+      const engine = engineOf('none');
+      const inventory = inventoryOf(engine, ENGINE);
+      expect(flags((await inventory.pass()).facts)).toEqual(EXPECTED);
+      expect(engine.detailCalls).toBe(3);
+      // A quiet pass reads no definition and still sends the flag it read before.
+      expect(flags((await inventory.pass()).facts)).toEqual(EXPECTED);
+      expect(engine.detailCalls).toBe(3);
+      inventory.stop();
+    });
+
+    it('null, never true, when neither the list nor the definition gives a flag', async () => {
+      const engine = engineOf('none');
+      engine.failing.add('read-channel');
+      const inventory = inventoryOf(engine, ENGINE);
+      expect(flags((await inventory.pass()).facts)).toEqual({
+        [channelId(1)]: null,
+        [channelId(2)]: null,
+        [channelId(3)]: null,
+      });
+      inventory.stop();
+    });
+  });
+
   it('sends nothing when the channel list cannot be read, and a null list for an optional read', async () => {
     const engine = new FakeInventoryEngine(1);
     const inventory = inventoryOf(engine, ENGINE);

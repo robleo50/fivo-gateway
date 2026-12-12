@@ -427,6 +427,10 @@ export function channelFacts(body: unknown): Row | undefined {
     });
   return {
     channel_id: id,
+    // Mirth's own flag as the definition carries it (`exportData.metadata.enabled`): the
+    // same flag as the list's channel metadata, never the deploy state. Not a field of the
+    // detail row: the pass uses it for a channel whose list metadata gave no flag.
+    enabled: bool(obj(obj(channel.exportData).metadata).enabled),
     revision: int(channel.revision),
     description: text(channel.description, TEXT),
     next_meta_data_id: int(channel.nextMetaDataId),

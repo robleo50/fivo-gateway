@@ -105,6 +105,14 @@ export const GATEWAY_CERT_RECOVERED_SHOWN_DAYS = 7;
 export const GATEWAY_DOWN_LONG_DAYS = 7;
 export const GATEWAY_DOWN_LONG_DAYS_MIN = 1;
 export const GATEWAY_DOWN_LONG_DAYS_MAX = 90;
+/**
+ * `no_host_facts` is not given until this long after the later of the row's creation and
+ * the issue of its current certificate (its activation, for a gateway that has not renewed).
+ * Every gateway is active, not yet linked and without host facts in its first seconds or
+ * minutes; the grace covers the install, the first link and the first proof on a slow host,
+ * and a gateway that never reports is still flagged the same morning.
+ */
+export const GATEWAY_NEW_GRACE_MINUTES = 15;
 
 /**
  * How long after a goodbye a link of the same gateway leaves `removed_from_host_at` alone
