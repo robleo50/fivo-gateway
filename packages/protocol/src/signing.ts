@@ -5,7 +5,14 @@
  * read as a command or the other way round. Verify the body exactly as it arrived, before any
  * schema fills in defaults.
  */
-import { createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from 'node:crypto';
+import {
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  sign,
+  verify,
+} from 'node:crypto';
 import type { KeyObject } from 'node:crypto';
 import { canonicalJson, fromBase64Url, toBase64Url } from './canonical';
 import { signedSchema } from './messages';
@@ -80,4 +87,26 @@ export function importSigningPrivateKey(pem: string): KeyObject {
  */
 export function proofBytes(nonce: string): Buffer {
   return Buffer.from(`fivo.gateway-proof.v1\n${nonce}`, 'utf8');
+}
+
+/** The fixed first line of what a recovery signs (M12 D). */
+export const RECOVER_CONTEXT = 'fivo-gateway-recover-v1';
+
+/**
+ * What a gateway signs with the key of its EXPIRED certificate to get a new one (M12 D):
+ * four lines in a fixed order, the context, the gateway id, the hub's nonce and the SHA-256
+ * (lower-case hex) of the certificate request exactly as it is sent (the UTF-8 bytes of the
+ * `csr` field). None of the parts can hold a line break, so the string has one reading.
+ * Bound to the nonce (single use), the gateway (no other row) and the request (no other key).
+ */
+export function recoverCanonical(input: { nonce: string; gatewayId: string; csr: string }): string {
+  for (const part of [input.nonce, input.gatewayId]) {
+    if (part === '' || /[\r\n]/.test(part)) throw new Error('not a recovery proof input');
+  }
+  const csrHash = createHash('sha256').update(input.csr, 'utf8').digest('hex');
+  return `${RECOVER_CONTEXT}\n${input.gatewayId.toLowerCase()}\n${input.nonce}\n${csrHash}`;
+}
+
+export function recoverBytes(input: { nonce: string; gatewayId: string; csr: string }): Buffer {
+  return Buffer.from(recoverCanonical(input), 'utf8');
 }

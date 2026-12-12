@@ -15,6 +15,8 @@ export const GATEWAY_FEATURE_MINIMUMS = [
   { feature: 'system_issuer', version: '0.1.6' },
   /** Says goodbye on uninstall (`fivo-gateway goodbye`, M12 C). */
   { feature: 'goodbye', version: '0.1.7' },
+  /** Recovers an expired certificate by proof of its key (M12 D): gateway-v0.1.8. */
+  { feature: 'recover', version: '0.1.8' },
 ] as const satisfies readonly { feature: string; version: string }[];
 
 export type GatewayFeature = (typeof GATEWAY_FEATURE_MINIMUMS)[number]['feature'];
@@ -92,9 +94,9 @@ export const GATEWAY_CERT_LIFETIME_DAYS = 30;
 export const GATEWAY_CERT_RENEW_AT = 2 / 3;
 /** `cert_renewal_overdue` starts this long after the renewal point. */
 export const GATEWAY_CERT_RENEWAL_GRACE_DAYS = 1;
-/** An expired certificate older than this cannot be recovered (decision 7; built in D). */
+/** An expired certificate older than this cannot be recovered (decision 7; M12 D). */
 export const GATEWAY_CERT_RECOVERY_WINDOW_DAYS = 90;
-/** `cert_recovered` shows for this long after a recovery (built in D). */
+/** `cert_recovered` shows for this long after a recovery (M12 D). */
 export const GATEWAY_CERT_RECOVERED_SHOWN_DAYS = 7;
 /**
  * `down_long`: the default cut-off, in whole days. The organization's `gateway_attention`

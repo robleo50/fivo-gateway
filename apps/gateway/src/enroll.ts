@@ -1,15 +1,22 @@
 /**
- * Enrollment and renewal. The gateway makes its own keys: a P-256 key for the client
+ * Enrollment, renewal and recovery. The gateway makes its own keys: a P-256 key for the client
  * certificate and an X25519 key that engine credentials are sealed to. Only the certificate
  * request and the two public keys are ever sent; no private key leaves this machine.
  */
-import { X509Certificate, generateKeyPairSync } from 'node:crypto';
+import { X509Certificate, createPrivateKey, generateKeyPairSync, sign } from 'node:crypto';
 import fs from 'node:fs';
 import tls from 'node:tls';
-import { enrollResponseSchema, goodbyeResponseSchema, renewResponseSchema } from '@fivo/protocol';
-import type { GoodbyeRequest } from '@fivo/protocol';
-import { importSigningPublicKey } from '@fivo/protocol/signing';
-import { postJson } from './link';
+import {
+  enrollResponseSchema,
+  goodbyeResponseSchema,
+  recoverChallengeResponseSchema,
+  recoverResponseSchema,
+  renewResponseSchema,
+  toBase64Url,
+} from '@fivo/protocol';
+import type { GoodbyeRequest, RecoverRequest } from '@fivo/protocol';
+import { importSigningPublicKey, recoverBytes } from '@fivo/protocol/signing';
+import { HubStatusError, postJson } from './link';
 import { FILES, makeCsr, makeTlsKey } from './state';
 import type { Identity, StateDir } from './state';
 
@@ -94,11 +101,99 @@ export async function renewCertificate(
       { timeoutMs: 30_000, tls: state.tls(), ...(env === undefined ? {} : { env }) },
     ),
   );
+  return storeCertificate(state, key, answer);
+}
+
+/**
+ * Stores a new key with its certificate, for a renewal and a recovery alike. Nothing on disk
+ * changes before the certificate has arrived and is known to be for the new key: until then
+ * the old key and the old certificate stay as they are.
+ */
+function storeCertificate(
+  state: StateDir,
+  key: ReturnType<typeof makeTlsKey>,
+  answer: { certificate: string; chain: string },
+): Date {
   checkCertificate(answer.certificate, key);
   state.writePrivate(FILES.tlsKey, pem(key));
   state.write(FILES.certificate, answer.certificate);
   state.write(FILES.chain, answer.chain);
   return new Date(new X509Certificate(answer.certificate).validTo);
+}
+
+/** True when this gateway's certificate has ended, by this machine's clock. */
+export function certificateExpired(state: StateDir, now = Date.now()): boolean {
+  const certificate = state.certificate();
+  return certificate !== undefined && now >= new Date(certificate.validTo).getTime();
+}
+
+/** Fivo answered a recovery with a refusal. The operator's next step is to enroll again. */
+export class RecoveryRefused extends Error {
+  override name = 'RecoveryRefused';
+}
+
+/** The one line a refused recovery gives the operator. No detail of the refusal is in it. */
+export const RECOVERY_REFUSED_LINE =
+  'Fivo did not recover the expired certificate. Enroll this gateway again: on the Gateways page choose Enroll gateway and run its install line on this machine.';
+
+/**
+ * Gets a new certificate for a new key after the old certificate has expired (M12 D), by
+ * proving this gateway still holds the old key: a nonce from Fivo, then the nonce, the
+ * gateway id and the hash of the new request, signed with the old key.
+ *
+ * Both requests go WITHOUT the client certificate, as enrollment does: the edge checks a
+ * certificate at the TLS handshake when one is given, so the expired one would be refused
+ * before any path. Only the hub's CA (when it is not a public one) goes into the TLS
+ * options: never the key, never the certificate.
+ *
+ * Only for an expired certificate: one that is still valid renews over /gateway/renew.
+ * Throws RecoveryRefused when Fivo refuses (a 4xx answer); any other error means Fivo could
+ * not be asked.
+ */
+export async function recoverCertificate(
+  state: StateDir,
+  env?: Record<string, string | undefined>,
+): Promise<Date> {
+  const identity = state.identity();
+  const oldKeyPem = state.read(FILES.tlsKey);
+  if (identity === undefined || oldKeyPem === undefined) {
+    throw new Error('this gateway is not enrolled');
+  }
+  if (!certificateExpired(state)) throw new Error('the certificate has not expired');
+  const hubCa = state.read(FILES.hubCa);
+  const options = {
+    timeoutMs: 15_000,
+    // No key and no cert here, whatever the state folder holds.
+    tls: hubCa === undefined ? {} : { ca: [...tls.rootCertificates, hubCa] },
+    ...(env === undefined ? {} : { env }),
+  };
+  try {
+    const challenge = recoverChallengeResponseSchema.parse(
+      await postJson(
+        `${identity.hub_url}/gateway/recover/challenge`,
+        { gateway_id: identity.gateway_id },
+        options,
+      ),
+    );
+    const key = makeTlsKey();
+    const csr = makeCsr(key);
+    const proof = recoverBytes({ nonce: challenge.nonce, gatewayId: identity.gateway_id, csr });
+    const body: RecoverRequest = {
+      gateway_id: identity.gateway_id,
+      nonce: challenge.nonce,
+      csr,
+      signature: toBase64Url(sign('sha256', proof, createPrivateKey(oldKeyPem))),
+    };
+    const answer = recoverResponseSchema.parse(
+      await postJson(`${identity.hub_url}/gateway/recover`, body, options),
+    );
+    return storeCertificate(state, key, answer);
+  } catch (error) {
+    if (error instanceof HubStatusError && error.status >= 400 && error.status < 500) {
+      throw new RecoveryRefused('Fivo refused the recovery');
+    }
+    throw error;
+  }
 }
 
 /** How long `goodbye` waits for Fivo, in all: the connection, the request and the answer. */

@@ -11,7 +11,13 @@ import { ReadRunner } from './reads';
 import { BackupRunner, diskCopyOf } from './backups';
 import { collectHostFacts } from './host';
 import { InventorySync } from './inventory';
-import { renewCertificate } from './enroll';
+import {
+  RECOVERY_REFUSED_LINE,
+  RecoveryRefused,
+  certificateExpired,
+  recoverCertificate,
+  renewCertificate,
+} from './enroll';
 import { Link } from './link';
 import type { Logger } from './log';
 import { NoCredentialsError, Poller } from './poller';
@@ -40,6 +46,8 @@ export interface GatewayOptions {
     heartbeatMs?: number;
     repollMs?: number;
     webSocketRetryMs?: number;
+    /** A refused certificate recovery is tried again after this long. One hour when left out. */
+    recoveryRetryMs?: number;
   };
   /** Where HTTPS_PROXY and NO_PROXY are read from. Defaults to the process environment. */
   env?: Record<string, string | undefined>;
@@ -86,6 +94,10 @@ export class Gateway {
   #status: http.Server | undefined;
   #renewal: NodeJS.Timeout | undefined;
   #chainWarned = false;
+  /** When Fivo last refused a recovery; the next try waits an hour from it. */
+  #recoveryRefusedAt: number | undefined;
+  #recoveryFailureLogged = false;
+  #recovering: Promise<boolean> | undefined;
 
   constructor(options: GatewayOptions) {
     const { state, log, timing = {} } = options;
@@ -115,6 +127,9 @@ export class Gateway {
       onMessage: (envelope) => void this.#onMessage(envelope),
       onUp: () => void this.#onUp(),
       onDown: () => undefined,
+      // At start and before every attempt after a failed one: an expired certificate is
+      // recovered first, because the edge refuses it before any path (M12 D).
+      beforeConnect: async () => void (await this.#recoverIfExpired()),
       log,
       ...timing,
       ...(options.env === undefined ? {} : { env: options.env }),
@@ -351,11 +366,54 @@ export class Gateway {
     return { version, stats: { ...numbers, at: timestamp.time } };
   }
 
+  /**
+   * M12 D. When the certificate has expired: asks Fivo for a new one by proof of the old key,
+   * without the client certificate. True when a new certificate was stored. A certificate
+   * that is still valid never comes this way. A refusal is logged as one line that tells the
+   * operator to enroll again, and is not tried again for an hour; when Fivo cannot be
+   * reached, the next connection attempt tries again.
+   */
+  #recoverIfExpired(): Promise<boolean> {
+    this.#recovering ??= this.#recover().finally(() => void (this.#recovering = undefined));
+    return this.#recovering;
+  }
+
+  async #recover(): Promise<boolean> {
+    const { state, log } = this.#options;
+    if (!certificateExpired(state)) return false;
+    const retryMs = this.#options.timing?.recoveryRetryMs ?? 60 * 60_000;
+    const refusedAt = this.#recoveryRefusedAt;
+    if (refusedAt !== undefined && Date.now() - refusedAt < retryMs) return false;
+    try {
+      await recoverCertificate(state, this.#options.env);
+      this.#recoveryRefusedAt = undefined;
+      this.#recoveryFailureLogged = false;
+      log.info('certificate.recovered');
+      return true;
+    } catch (error) {
+      if (error instanceof RecoveryRefused) {
+        this.#recoveryRefusedAt = Date.now();
+        // One fixed line: nothing of the request or of Fivo's answer.
+        log.error('certificate.recovery_refused', { next_step: RECOVERY_REFUSED_LINE });
+      } else if (!this.#recoveryFailureLogged) {
+        this.#recoveryFailureLogged = true;
+        // Said once until a recovery goes through. No reason: an error text can name a host.
+        log.warn('certificate.recovery_failed', { code: 'hub_not_reached' });
+      }
+      return false;
+    }
+  }
+
   /** Renews at two thirds of the certificate's life, over the authenticated connection. */
   async #renewIfDue(): Promise<void> {
     const { state, log } = this.#options;
     const certificate = state.certificate();
     if (certificate === undefined) return;
+    // Expired while running: renewal would be refused at the edge. Recovery, then a new link.
+    if (certificateExpired(state)) {
+      if (await this.#recoverIfExpired()) this.link.reconnect();
+      return;
+    }
     const from = new Date(certificate.validFrom).getTime();
     const to = new Date(certificate.validTo).getTime();
     if (Date.now() < from + ((to - from) * 2) / 3) return;

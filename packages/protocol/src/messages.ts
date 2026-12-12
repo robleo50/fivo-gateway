@@ -463,6 +463,34 @@ export const goodbyeRequestSchema = z.strictObject({
 export type GoodbyeRequest = z.infer<typeof goodbyeRequestSchema>;
 /** The answer says only that the mark stands: the same for the first goodbye and a repeat. */
 export const goodbyeResponseSchema = z.object({ status: z.literal('recorded') });
+
+// ---- recovery of an expired certificate (M12 D) ---------------------------------------------
+// Two requests without a client certificate, as enrollment: the edge refuses an expired
+// certificate at the TLS handshake, so the proof is in the body. The gateway signs
+// `recoverBytes` (./signing) with the key of its expired certificate.
+
+/** How long a recovery nonce lives, in seconds. */
+export const RECOVER_NONCE_TTL_SECONDS = 60;
+const gatewayIdField = z.uuid();
+/** At least 32 random bytes, base64url. */
+const recoverNonceField = z.string().regex(/^[A-Za-z0-9_-]{43,128}$/);
+export const recoverChallengeRequestSchema = z.strictObject({ gateway_id: gatewayIdField });
+export const recoverChallengeResponseSchema = z.strictObject({
+  nonce: recoverNonceField,
+  /** Seconds the nonce can still be used. */
+  expires_in: z.number().int().positive().max(3600),
+});
+export const recoverRequestSchema = z.strictObject({
+  gateway_id: gatewayIdField,
+  nonce: recoverNonceField,
+  /** A request for a NEW key: a recovery is also a key rotation. */
+  csr: z.string().min(1).max(8192),
+  /** ECDSA P-256 with SHA-256 over `recoverBytes`, DER, base64url: by the OLD key. */
+  signature: z.string().regex(/^[A-Za-z0-9_-]{16,256}$/),
+});
+export type RecoverRequest = z.infer<typeof recoverRequestSchema>;
+export const recoverResponseSchema = z.strictObject({ certificate: z.string(), chain: z.string() });
+
 export const pollRequestSchema = z.strictObject({ session: z.string().max(128).nullable() });
 export const pollResponseSchema = z.object({
   session: z.string().max(128),

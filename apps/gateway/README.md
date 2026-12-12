@@ -95,6 +95,16 @@ fivo-gateway version
 - `rotate-cert` makes a new key, asks for a new certificate over the connection
   authenticated by the current one (`POST /gateway/renew`) and stores both. The service does
   the same by itself at two thirds of the certificate's life.
+- When the certificate has already expired (the gateway was off or offline past its end),
+  renewal cannot work: the edge refuses an expired certificate. The gateway then recovers by
+  itself, at start and before each new connection attempt, and `rotate-cert` does the same:
+  it asks Fivo for a one-time nonce (`POST /gateway/recover/challenge`), makes a new key, and
+  signs the nonce, its gateway id and the hash of the new certificate request with the old
+  key (`POST /gateway/recover`). Both requests go without the client certificate; no private
+  key leaves the machine. Fivo recovers only an active gateway whose certificate ended at
+  most 90 days ago, and shows "Recovered after expiry" on the Gateways page for 7 days. When
+  Fivo refuses, the log has one line, `certificate.recovery_refused`, that says to enroll the
+  gateway again; the gateway asks again at most once an hour. Needs gateway 0.1.8 or newer.
 - `seal-credentials` seals an engine login typed at a prompt, on the gateway host; see
   "Sealing engine credentials" below.
 - `goodbye` tells Fivo that this gateway is being uninstalled, so its row shows "Removed from

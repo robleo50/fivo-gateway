@@ -25,6 +25,7 @@ import {
   exportSigningPublicKey,
   generateSigningKeyPair,
   proofBytes,
+  recoverBytes,
   signBody,
 } from '@fivo/protocol/signing';
 import { ECDSA_SHA256, commonName, sequence, tlv, toPem } from '../../src/state';
@@ -145,6 +146,18 @@ export class FakeHub {
   readonly goodbyes: unknown[] = [];
   /** What /gateway/goodbye does: answer, refuse as an unknown gateway, or never answer. */
   goodbyeAnswer: 'recorded' | 'refused' | 'silent' = 'recorded';
+  /**
+   * Every request to the two recovery routes (M12 D): the path, and whether the TLS
+   * connection it came on presented any client certificate, valid or not.
+   */
+  readonly recoverRequests: { path: string; clientCertificate: boolean }[] = [];
+  /** What the recovery routes do: work, refuse as the api refuses, or answer 503. */
+  recoverAnswer: 'ok' | 'refused' | 'unavailable' = 'ok';
+  /** Recoveries that went through. */
+  recoveries = 0;
+  readonly #recoverNonces = new Set<string>();
+  /** The public key of the certificate issued last: what a recovery proof is checked against. */
+  #currentKey: KeyObject | undefined;
   /** Messages from the gateway after its proof. */
   readonly received: AnyEnvelope[] = [];
   readonly sessionKinds: string[] = [];
@@ -371,7 +384,8 @@ export class FakeHub {
     });
     const der = Buffer.from(pem.replace(/-----[^-]+-----|\s/g, ''), 'base64');
     const fingerprint = new X509Certificate(der).fingerprint256;
-    this.#enrolled.set(fingerprint, createPublicKey({ key: spki, format: 'der', type: 'spki' }));
+    this.#currentKey = createPublicKey({ key: spki, format: 'der', type: 'spki' });
+    this.#enrolled.set(fingerprint, this.#currentKey);
     // As the api does: the intermediate first, then the rest of the chain (the root).
     return { certificate: pem, chain: this.intermediatePem + this.caPem };
   }
@@ -426,6 +440,36 @@ export class FakeHub {
         ...this.#issue(String(body.csr)),
         command_public_key: exportSigningPublicKey(this.commandKeys.publicKey),
       });
+    }
+    if (request.url === '/gateway/recover/challenge' || request.url === '/gateway/recover') {
+      const peer = (request.socket as TLSSocket).getPeerCertificate() as object | null;
+      this.recoverRequests.push({
+        path: request.url,
+        clientCertificate: peer !== null && Object.keys(peer).length > 0,
+      });
+      if (this.recoverAnswer === 'unavailable') return answer(503, {});
+      if (request.url === '/gateway/recover/challenge') {
+        // Answered alike whatever happens next, as the api does.
+        const nonce = toBase64Url(randomBytes(32));
+        this.#recoverNonces.add(nonce);
+        return answer(200, { nonce, expires_in: 60 });
+      }
+      const refused = (): void =>
+        answer(401, { error: 'recovery_refused', message: 'made-up refusal' });
+      const old = this.#currentKey;
+      const nonce = String(body.nonce);
+      if (this.recoverAnswer === 'refused' || old === undefined) return refused();
+      if (!this.#recoverNonces.delete(nonce) || body.gateway_id !== this.gatewayId) {
+        return refused();
+      }
+      const csr = String(body.csr);
+      const proof = recoverBytes({ nonce, gatewayId: this.gatewayId, csr });
+      if (!verify('sha256', proof, old, fromBase64Url(String(body.signature)))) return refused();
+      const oldSpki = old.export({ type: 'spki', format: 'der' });
+      if (publicKeyOfCsr(csr).equals(oldSpki)) return refused();
+      this.enrollBodies.push(text);
+      this.recoveries++;
+      return answer(200, this.#issue(csr));
     }
     const key = this.#client(request);
     if (key === undefined) return answer(404, {});

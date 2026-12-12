@@ -44,6 +44,12 @@ export interface LinkOptions {
   onMessage: (envelope: AnyEnvelope) => void;
   onUp: () => void;
   onDown: () => void;
+  /**
+   * Awaited before every connection attempt, the first and each one after a failure. The
+   * gateway recovers an expired certificate here (M12 D). A failure in it never stops the
+   * attempt that follows.
+   */
+  beforeConnect?: () => Promise<void>;
   log: Logger;
   backoffMinMs?: number;
   backoffMaxMs?: number;
@@ -59,6 +65,14 @@ interface Transport {
   kind: 'websocket' | 'long-poll';
   send: (text: string) => Promise<void>;
   close: () => void;
+}
+
+/** The hub answered, but not with 200. Carries the status and nothing of the answer's body. */
+export class HubStatusError extends Error {
+  override name = 'HubStatusError';
+  constructor(readonly status: number) {
+    super(`the hub answered ${status}`);
+  }
 }
 
 /** POSTs JSON and returns the parsed answer; throws on anything but 200. */
@@ -93,7 +107,7 @@ export function postJson(
         response.on('error', reject);
         response.on('end', () => {
           if (response.statusCode !== 200) {
-            reject(new Error(`the hub answered ${response.statusCode ?? 0}`));
+            reject(new HubStatusError(response.statusCode ?? 0));
             return;
           }
           try {
@@ -190,6 +204,8 @@ export class Link {
       let wasUp = false;
       const up = (): void => void (wasUp = true);
       try {
+        await this.#options.beforeConnect?.().catch(() => undefined);
+        if (this.#stopped) break;
         const opened = await this.#webSocket(up);
         if (!opened && !this.#stopped) {
           log.warn('link.websocket_unavailable');

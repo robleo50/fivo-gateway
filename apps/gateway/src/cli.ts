@@ -10,7 +10,15 @@ import tls from 'node:tls';
 import { PinMismatchError, connectPinned, parseTarget } from '@fivo/engine-connector';
 import { buildSha, configBodySchema } from '@fivo/protocol';
 import type { ConfigBody } from '@fivo/protocol';
-import { enroll, renewCertificate, sayGoodbye } from './enroll';
+import {
+  RECOVERY_REFUSED_LINE,
+  RecoveryRefused,
+  certificateExpired,
+  enroll,
+  recoverCertificate,
+  renewCertificate,
+  sayGoodbye,
+} from './enroll';
 import { CodeRefusal, readEnrollmentCode } from './enroll-code';
 import { Gateway } from './gateway';
 import { fileLogger } from './log';
@@ -34,7 +42,8 @@ const USAGE = `fivo-gateway ${VERSION}
                                            command line shows in the process list and history
   fivo-gateway status [--json]             what the running gateway reports
   fivo-gateway diagnose                    DNS, proxy, TLS to Fivo, reach and pin of each engine
-  fivo-gateway rotate-cert                 renew the client certificate now
+  fivo-gateway rotate-cert                 renew the client certificate now; when it has
+                                           expired, recover it by proof of its key
   fivo-gateway seal-credentials --engine <engine id>
                                            seal an engine login typed at the prompt
   fivo-gateway support-bundle [--out <file>]
@@ -346,6 +355,21 @@ export async function runCli(args: string[], io: CliIo): Promise<number> {
     case 'diagnose':
       return diagnose(state, io);
     case 'rotate-cert': {
+      if (certificateExpired(state)) {
+        // M12 D: an expired certificate cannot renew (the edge refuses it). It is recovered
+        // by proof of its key, in two requests that carry no client certificate.
+        try {
+          const recovered = await recoverCertificate(state, io.env);
+          io.out(
+            `the certificate had expired; Fivo issued a new one after proof of the old key. It expires ${recovered.toISOString()}. The running gateway uses it at its next connect.`,
+          );
+          return 0;
+        } catch (error) {
+          if (!(error instanceof RecoveryRefused)) throw error;
+          io.out(RECOVERY_REFUSED_LINE);
+          return 1;
+        }
+      }
       const expires = await renewCertificate(state, io.env);
       io.out(
         `new certificate stored; it expires ${expires.toISOString()}. The running gateway uses it at its next connect.`,
