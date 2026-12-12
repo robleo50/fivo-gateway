@@ -28,10 +28,13 @@ import {
   time,
   unwrap,
 } from './mirth-json';
+import { novamapStore } from './certificates';
 import { ReadError } from './errors';
 import type { ReadErrorCode } from './errors';
 import { INVENTORY_DETAIL_CALLS, INVENTORY_LIST_CALLS } from './inventory';
 import type { FactsReader } from './inventory';
+import { ACCESS_CALLS } from './access';
+import type { AccessReader } from './access';
 
 export interface ReadLimits {
   maxPage: number;
@@ -609,34 +612,48 @@ async function prunerStatus(r: Reader) {
   };
 }
 
-async function certificates(r: Reader) {
+/** Channel name -> channel id, from the engine's own list of ids and names. */
+function channelIdsByName(body: unknown): Map<string, string> {
+  const byName = new Map<string, string>();
+  for (const { key, value } of mapEntries(body)) {
+    if (UUID.test(key) && typeof value === 'string' && !byName.has(value)) byName.set(value, key);
+  }
+  return byName;
+}
+
+/**
+ * The certificates of the engine's certificate plugin (NovaMap TLS Manager), as metadata:
+ * each PEM is parsed here and dropped, a private key is never read (reads/certificates.ts).
+ * Without `byName`, the channel names are mapped with the engine's own list.
+ */
+async function certificates(r: Reader, byName?: ReadonlyMap<string, string>) {
   const local = await r.optional('tlsLocal');
   const trusted = await r.optional('tlsTrusted');
-  if (local === undefined && trusted === undefined) return { installed: false, certificates: [] };
-  const build = (store: 'local' | 'trusted', body: unknown) =>
-    items(body)
-      .map(obj)
-      .map((cert) => ({
-        // Named fields only: no PEM body, no private key, whatever the plugin sends.
-        store,
-        alias: str(cert.alias) ?? '',
-        subject: str(cert.subject ?? cert.subjectDN),
-        issuer: str(cert.issuer ?? cert.issuerDN),
-        not_after: time(cert.notAfter ?? cert.expiry ?? cert.expires),
-        key_size: int(cert.keySize),
-        signature_algorithm: str(cert.signatureAlgorithm ?? cert.sigAlgName, 64),
-        channel_ids: list(obj(cert.channelIds).string ?? cert.channelIds ?? cert.channels)
-          .map((id) => str(id, 64))
-          .filter((id): id is string => id !== null && UUID.test(id))
-          .slice(0, 500),
-      }));
+  if (local === undefined && trusted === undefined) {
+    return { installed: false, unparsed: 0, unmatched_channels: 0, certificates: [] };
+  }
+  const names = byName ?? channelIdsByName(await r.json('idsAndNames'));
+  const max = r.limits.maxItems;
+  const a = novamapStore('local', local, names, max);
+  const b = novamapStore('trusted', trusted, names, max);
   return {
     installed: true,
-    certificates: [...build('local', local), ...build('trusted', trusted)].slice(
-      0,
-      r.limits.maxItems,
-    ),
+    unparsed: a.unparsed + b.unparsed,
+    unmatched_channels: a.unmatched_channels + b.unmatched_channels,
+    certificates: [...a.certificates, ...b.certificates].slice(0, max),
   };
+}
+
+/**
+ * The same read for the certificate pass of the inventory sync (M13 CC3): the two plugin
+ * calls only; the channel names come from the pass's own inventory list.
+ */
+export function readPluginCertificates(
+  transport: ReadTransport,
+  limits: ReadLimits,
+  channelIdByName: ReadonlyMap<string, string>,
+) {
+  return certificates(new Reader(transport, limits, ['tlsLocal', 'tlsTrusted']), channelIdByName);
 }
 
 const iso = (ms: number): string => new Date(ms).toISOString();
@@ -904,6 +921,11 @@ export function inventoryReader(
   detail = false,
 ): FactsReader {
   return new Reader(transport, limits, detail ? INVENTORY_DETAIL_CALLS : INVENTORY_LIST_CALLS);
+}
+
+/** M13 CC4: the reader of the access pass: users, events and the pruner's settings only. */
+export function accessReader(transport: ReadTransport, limits: ReadLimits): AccessReader {
+  return new Reader(transport, limits, ACCESS_CALLS);
 }
 
 /**

@@ -60,7 +60,21 @@ export const ENGINE_FACT_SPEC = {
   encryption_base_algorithm: 64,
   digest_algorithm: 64,
   digest_fallback_algorithm: 64,
+  // M13 CC1 (0061): the settings the encryption checks read. Never the key itself.
+  encryption_key_length: 'int',
+  encrypt_export: 'bool',
+  encrypt_properties: 'bool',
 } as const satisfies FactSpec;
+
+/**
+ * Engine facts a gateway from before M13 CC1 does not send: the frame is valid without
+ * them, and the hub then stores NULL ("not reported").
+ */
+export const ENGINE_FACT_OPTIONAL: readonly string[] = [
+  'encryption_key_length',
+  'encrypt_export',
+  'encrypt_properties',
+];
 
 /** GET /system/stats: every numeric field. */
 export const ENGINE_SAMPLE_SPEC = {
@@ -204,9 +218,15 @@ function kindSchema(kind: FactKind): z.ZodType {
 }
 
 /** A strict object of the spec's fields (every one present, null when unknown) and `extra`. */
-function rowSchema<E extends z.ZodRawShape>(spec: FactSpec, extra: E) {
+function rowSchema<E extends z.ZodRawShape>(
+  spec: FactSpec,
+  extra: E,
+  optional: readonly string[] = [],
+) {
   const fields: Record<string, z.ZodType> = {};
-  for (const [name, kind] of Object.entries(spec)) fields[name] = kindSchema(kind);
+  for (const [name, kind] of Object.entries(spec)) {
+    fields[name] = optional.includes(name) ? kindSchema(kind).optional() : kindSchema(kind);
+  }
   return z.strictObject({ ...fields, ...extra }) as unknown as z.ZodType<
     Record<string, unknown> & { [K in keyof E]: z.infer<E[K]> }
   >;
@@ -252,7 +272,7 @@ export type ChannelListFacts = z.infer<typeof channelListSchema>;
 export const engineFactsSchema = z.strictObject({
   engine_id: z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/),
   taken_at: z.number().int().nonnegative(),
-  engine: rowSchema(ENGINE_FACT_SPEC, {}).nullable(),
+  engine: rowSchema(ENGINE_FACT_SPEC, {}, ENGINE_FACT_OPTIONAL).nullable(),
   sample: rowSchema(ENGINE_SAMPLE_SPEC, {}).nullable(),
   channels: z.array(channelListSchema).max(10_000),
   details: z.array(channelDetailSchema).max(10_000),

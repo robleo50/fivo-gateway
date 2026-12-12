@@ -525,17 +525,35 @@ const prunerStatus = z.strictObject({
   next_run: word.nullable(),
 });
 
+/** M13 CC3: what is kept of one certificate. Never a PEM body, never a key. */
+export const certificateFieldsShape = {
+  /** SHA-256 of the certificate, 64 lower-case hex characters. */
+  fingerprint_sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  subject: text(1024).nullable(),
+  issuer: text(1024).nullable(),
+  san_dns: list(text(255), 50),
+  not_before: time,
+  not_after: time,
+  key_algorithm: word.nullable(),
+  key_size: z.number().int().nonnegative().max(65_536).nullable(),
+  signature_algorithm: word.nullable(),
+  self_signed: z.boolean(),
+  is_ca: z.boolean(),
+} as const;
+
 const certificates = z.strictObject({
   installed: z.boolean(),
+  /** Items of the plugin whose certificate could not be parsed (not listed). */
+  unparsed: z.number().int().nonnegative(),
+  /** Channel names the plugin gave that match no channel of the engine (dropped). */
+  unmatched_channels: z.number().int().nonnegative(),
   certificates: list(
     z.strictObject({
       store: z.enum(['local', 'trusted']),
       alias: name,
-      subject: text(255).nullable(),
-      issuer: text(255).nullable(),
-      not_after: time,
-      key_size: z.number().int().nullable(),
-      signature_algorithm: word.nullable(),
+      ...certificateFieldsShape,
+      /** Only that the plugin holds a key for it. The key is never read. */
+      has_private_key: z.boolean(),
       channel_ids: list(channelId, 500),
     }),
   ),

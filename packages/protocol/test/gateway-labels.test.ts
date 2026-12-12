@@ -28,6 +28,15 @@ describe('gateway feature minimums', () => {
     // M12 D: recovery ships in the same release as goodbye.
     expect(GATEWAY_FEATURE_MINIMUMS[2]).toEqual({ feature: 'recover', version: '0.1.8' });
     expect(gatewayFeatureMinimum('recover')).toBe('0.1.8');
+    // M13 CC3: the next tag after gateway-v0.1.9 (tagged by M12 gate 3, without CC3).
+    expect(GATEWAY_FEATURE_MINIMUMS[3]).toEqual({ feature: 'certificates', version: '0.1.10' });
+    expect(gatewayFeatureMinimum('certificates')).toBe('0.1.10');
+    // M13 CC2: the probe ships in the release the M13 gate publishes, with CC3.
+    expect(GATEWAY_FEATURE_MINIMUMS[4]).toEqual({ feature: 'tls_probe', version: '0.1.10' });
+    expect(gatewayFeatureMinimum('tls_probe')).toBe('0.1.10');
+    // M13 CC4: the access pass ships in the same release.
+    expect(GATEWAY_FEATURE_MINIMUMS[5]).toEqual({ feature: 'access', version: '0.1.10' });
+    expect(gatewayFeatureMinimum('access')).toBe('0.1.10');
     for (const { version } of GATEWAY_FEATURE_MINIMUMS) {
       expect(version).toMatch(/^\d+\.\d+\.\d+$/);
       expect(gatewayVersionAtLeast(highestGatewayMinimum(), version)).toBe(true);
@@ -40,7 +49,7 @@ describe('gateway feature minimums', () => {
   });
 
   it('the highest minimum is by version, not by position', () => {
-    expect(highestGatewayMinimum()).toBe('0.1.8');
+    expect(highestGatewayMinimum()).toBe('0.1.10');
     const of = (...versions: string[]) =>
       highestGatewayMinimum(versions.map((version, n) => ({ feature: `made_up_${n}`, version })));
     expect(of('0.1.6', '0.2.0', '0.1.10')).toBe('0.2.0');

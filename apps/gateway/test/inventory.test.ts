@@ -605,6 +605,10 @@ describe('the facts pass on recorded shapes', () => {
       db_version: null,
       db_name: 'PostgreSQL',
     });
+    // M13 CC1: the key length and the two encrypt switches of /server/encryption are facts.
+    expect(typeof facts?.engine?.encryption_key_length).toBe('number');
+    expect(typeof facts?.engine?.encrypt_export).toBe('boolean');
+    expect(typeof facts?.engine?.encrypt_properties).toBe('boolean');
   });
 });
 

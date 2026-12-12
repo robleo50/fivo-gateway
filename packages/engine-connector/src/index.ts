@@ -27,7 +27,16 @@ export type { ConnectorAction, ControlAction, InitialStateValue } from './runtim
 // M10 AC2a: the live read tools (calls, allow-list part, field lists, masking).
 export { READ_CALLS, READ_CATALOGUE, READ_NAMES, matchReadCall, readCalls } from './read-calls';
 export type { QueryRule, ReadCall, ReadCallKey, ReadName, SensitiveReadName } from './read-calls';
-export { ReadError, inventoryReader, maskMapKey, runRead } from './reads/run';
+export {
+  ReadError,
+  inventoryReader,
+  maskMapKey,
+  readPluginCertificates,
+  runRead,
+} from './reads/run';
+// M13 CC3: certificate metadata (the PEM is parsed on the gateway and dropped).
+export { certificateFields, novamapStore } from './reads/certificates';
+export type { CertificateFields, NovamapCertificate } from './reads/certificates';
 // M11 IS1: the inventory read and its secret and code filter.
 export {
   INVENTORY_DETAIL_CALLS,
@@ -37,6 +46,22 @@ export {
   readInventoryList,
 } from './reads/inventory';
 export type { FactsReader, InventoryList } from './reads/inventory';
+// M13 CC4: the reads of the access pass (users, events by id window, pruner settings).
+export { accessReader } from './reads/run';
+export {
+  ACCESS_CALLS,
+  readEngineUsers,
+  readEventHead,
+  readEventWindow,
+  readPrunerSettings,
+} from './reads/access';
+export type {
+  AccessReader,
+  EngineEventRead,
+  EngineUserRead,
+  PrunerSettingsRead,
+} from './reads/access';
+export { ACCESS_CATALOGUE } from './read-calls';
 export {
   AUTH_TYPE_NAMES,
   CODE_NAME_PARTS,

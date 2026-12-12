@@ -282,8 +282,10 @@ export const ENGINE_READ_TOOL_TEXT: Record<string, { title: string; description:
   fivo_list_certificates: {
     title: 'Certificates',
     description:
-      'TLS certificates of the engine’s certificate plugin, where it is installed: store, ' +
-      'alias, subject, issuer, expiry, key size, signature algorithm, channels using it. ' +
+      'TLS certificates of the engine’s certificate plugin, where it is installed, read live: ' +
+      'store, alias, SHA-256 fingerprint, subject, issuer, DNS names, validity, key and ' +
+      'signature algorithm, self-signed, CA, whether a key exists, channels using it. For ' +
+      'the stored inventory with expiry filters use fivo_certificate_inventory. ' +
       `Never private keys or PEM bodies. ${COMMON}`,
   },
   fivo_count_messages: {

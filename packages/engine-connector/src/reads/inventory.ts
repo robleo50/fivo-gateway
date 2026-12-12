@@ -131,12 +131,16 @@ async function engineFacts(r: FactsReader): Promise<Row> {
     version: text(version.trim(), 64),
     server_time: time(isObj(serverTime) ? unwrap(serverTime) : serverTime),
     time_zone: text(zone.trim(), 64),
-    // Algorithm names only: no key, key length, salt size or iteration count.
+    // Algorithm names and, for the compliance checks (M13 CC1), the key length and the two
+    // encrypt switches: never a key, a salt size or an iteration count.
     encryption_algorithm: text(encryption.encryptionAlgorithm, 64),
     encryption_fallback_algorithm: text(encryption.encryptionFallbackAlgorithm, 64),
     encryption_base_algorithm: text(encryption.encryptionBaseAlgorithm, 64),
     digest_algorithm: text(encryption.digestAlgorithm, 64),
     digest_fallback_algorithm: text(encryption.digestFallbackAlgorithm, 64),
+    encryption_key_length: int(encryption.encryptionKeyLength),
+    encrypt_export: bool(encryption.encryptExport),
+    encrypt_properties: bool(encryption.encryptProperties),
   };
 }
 

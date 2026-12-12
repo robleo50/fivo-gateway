@@ -40,6 +40,7 @@ import {
 import type { EngineConfig, EngineFacts, FactSpec, FactValue, Payload } from '@fivo/protocol';
 import type { Logger } from './log';
 import { failureCode } from './poller';
+import type { ProbeChannel } from './tls-probe';
 
 /** engines.sync_poll_seconds' default. The signed config does not carry the value yet. */
 export const FACTS_INTERVAL_MS = 300_000;
@@ -130,6 +131,25 @@ export interface InventoryDeps {
   now: () => number;
   log: Logger;
   intervalMs?: number;
+  /**
+   * M13 CC3: the certificate pass, after a facts pass that was sent, with the channel list
+   * of that pass. It paces itself (at most every six hours per engine).
+   */
+  certificates?: (
+    engineId: string,
+    session: EngineSession,
+    channels: readonly { channel_id: string; name: string }[],
+  ) => Promise<void>;
+  /**
+   * M13 CC2: the TLS handshake probe, after a facts pass that was sent, with the change key
+   * of every channel and the definitions read on that pass. It paces itself (once a day,
+   * and a channel whose revision changed) and is not waited for.
+   */
+  tlsProbe?: (
+    engineId: string,
+    changeKeys: ReadonlyMap<string, string>,
+    details: readonly ProbeChannel[],
+  ) => Promise<void>;
 }
 
 export class InventorySync {
@@ -207,6 +227,7 @@ export class InventorySync {
     const reader = inventoryReader(session, READ_LIMITS, true);
     const details: EngineFacts['details'] = [];
     const read = new Map<string, string>();
+    const probeChannels: ProbeChannel[] = [];
     let failed = 0;
     for (const [channelId, key] of list.changeKeys) {
       if (!full && memory.sent.get(channelId) === key) continue;
@@ -215,7 +236,13 @@ export class InventorySync {
         if (facts === undefined) throw new ReadError('bad_answer');
         if (typeof facts.enabled === 'boolean') memory.enabled.set(channelId, facts.enabled);
         else memory.enabled.delete(channelId);
-        details.push(detail(facts));
+        const row = detail(facts);
+        details.push(row);
+        probeChannels.push({
+          channel_id: row.channel_id,
+          enabled: typeof facts.enabled === 'boolean' ? facts.enabled : null,
+          connectors: row.connectors,
+        });
         read.set(channelId, key);
       } catch {
         // This channel is read again on the next pass; the rest of the pass still goes out.
@@ -295,5 +322,16 @@ export class InventorySync {
       failed,
       parts: frames.length,
     });
+    // Not waited for: a pass of many handshakes must not hold the next facts pass back.
+    void this.#deps.tlsProbe?.(engineId, list.changeKeys, probeChannels).catch(() => undefined);
+    if (this.#deps.certificates !== undefined) {
+      const named = list.channels.flatMap((channel) =>
+        typeof channel.channel_id === 'string' && typeof channel.name === 'string'
+          ? [{ channel_id: channel.channel_id, name: channel.name }]
+          : [],
+      );
+      // Its own failures are its own: the facts pass above is already sent.
+      await this.#deps.certificates(engineId, session, named).catch(() => undefined);
+    }
   }
 }

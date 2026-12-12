@@ -34,6 +34,8 @@ export type SensitiveReadName = 'server_log' | 'message_content';
 const INT = /^[0-9]{1,9}$/;
 const LONG = /^[0-9]{1,18}$/;
 const PAGE = /^(?:[1-9][0-9]?|100)$/;
+/** M13 CC4: an event page is a window of at most 500 event ids. */
+const EVENT_PAGE = /^(?:[1-9][0-9]?|[1-4][0-9]{2}|500)$/;
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const STATUS = /^(?:RECEIVED|FILTERED|TRANSFORMED|SENT|QUEUED|ERROR|PENDING)$/;
 
@@ -87,8 +89,17 @@ const CALLS = {
   configurationMap: get('read-configuration-map', '/server/configurationMap'),
   events: get('read-events', '/events', {
     maxEventId: opt(INT),
+    // M13 CC4: the access pass reads upwards from its cursor, a window of ids at a time.
+    minEventId: opt(INT),
     offset: fixed('0'),
-    limit: req(PAGE),
+    limit: req(EVENT_PAGE),
+  }),
+  // M13 CC4: the engine's users; the gateway keeps six named fields of each.
+  users: get('read-users', '/users'),
+  // M13 CC4: one setting of the data pruner per call, by its key (Mirth 4.5.2:
+  // ExtensionServletInterface.java:124, extension name "Data Pruner").
+  prunerSettings: get('read-pruner-settings', '/extensions/Data%20Pruner/properties', {
+    propertyKeys: req(/^(?:enabled|pruneEvents|maxEventAge|archiveEnabled)$/),
   }),
   eventCount: get('read-event-count', '/events/count', {}),
   connectionLogs: get('read-connection-logs', '/extensions/dashboardstatus/connectionLogs', {
@@ -185,7 +196,7 @@ export const READ_CATALOGUE = {
   'read.engine_alerts': ['alerts', 'alertStatuses'],
   'read.extensions': ['plugins', 'connectors'],
   'read.pruner_status': ['prunerStatus'],
-  'read.certificates': ['tlsLocal', 'tlsTrusted'],
+  'read.certificates': ['tlsLocal', 'tlsTrusted', 'idsAndNames'],
   'read.message_counts': ['messageCount'],
   'read.error_messages': ['errorMessages'],
   'read.global_map': ['globalMap'],
@@ -209,11 +220,20 @@ export const BACKUP_CATALOGUE = {
 
 export type BackupName = keyof typeof BACKUP_CATALOGUE;
 
+/**
+ * M13 CC4: the calls of the gateway's `access` pass. Not a read command: no tool sends
+ * these, the gateway's own pass does, every five minutes.
+ */
+export const ACCESS_CATALOGUE = {
+  'access.pass': ['users', 'events', 'prunerSettings'],
+} as const satisfies Record<string, readonly ReadCallKey[]>;
+
 /** The calls named by the catalogues, each once. This is what the allow-list adds. */
 export function readCalls(): readonly ReadCall[] {
   const keys = new Set<ReadCallKey>([
     ...Object.values(READ_CATALOGUE).flat(),
     ...Object.values(BACKUP_CATALOGUE).flat(),
+    ...Object.values(ACCESS_CATALOGUE).flat(),
   ]);
   return [...keys].map((key) => CALLS[key]);
 }

@@ -5,6 +5,7 @@
  * Every call passes the real runtime allow-list. Planted fake secrets (all spelled with
  * `FAKE`) must never appear in a result, a log line or the result envelope the hub audits.
  */
+import { makeCert } from './helpers/make-cert';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -386,13 +387,13 @@ describe('each read, from fixtures', () => {
       last_run: '2026-12-09 02:00',
       next_run: '2026-12-11 02:00',
     });
+    // The synthetic plugin answer holds fake PEM bodies: nothing parses, nothing is listed.
     const certs = (await read('read.certificates', {})).data;
-    expect(certs.installed).toBe(true);
-    expect(certs.certificates[0]).toMatchObject({
-      store: 'local',
-      alias: 'partner-a',
-      key_size: 2048,
-      channel_ids: [CH],
+    expect(certs).toEqual({
+      installed: true,
+      unparsed: 2,
+      unmatched_channels: 0,
+      certificates: [],
     });
     const none = await read(
       'read.certificates',
@@ -404,7 +405,92 @@ describe('each read, from fixtures', () => {
         },
       },
     );
-    expect(none.data).toEqual({ installed: false, certificates: [] });
+    expect(none.data).toEqual({
+      installed: false,
+      unparsed: 0,
+      unmatched_channels: 0,
+      certificates: [],
+    });
+  });
+
+  it('certificates: the plugin PEM is parsed on the gateway; the PEM and the key stay there', async () => {
+    const root = makeCert({ cn: 'Fivo Test Root', ca: true });
+    const leaf = makeCert({
+      cn: 'engine.example.test',
+      issuer: root,
+      dns: ['engine.example.test'],
+    });
+    const names = {
+      status: 200,
+      body: JSON.stringify({ map: { entry: [{ string: [CH, 'Lab feed in'] }] } }),
+    };
+    const { data, calls, lines, outcome } = await read(
+      'read.certificates',
+      {},
+      {
+        override: {
+          'read-channel-ids-and-names': names,
+          'read-tls-local-certificates': {
+            status: 200,
+            body: JSON.stringify({
+              list: {
+                localCertificate: {
+                  alias: 'engine',
+                  certificate: leaf.pem,
+                  key: leaf.keyPem,
+                  channelsInUse: { string: ['Lab feed in', 'Gone channel'] },
+                },
+              },
+            }),
+          },
+          'read-tls-trusted-certificates': {
+            status: 200,
+            body: JSON.stringify({
+              list: { trustedCertificate: { alias: 'root', certificate: root.pem } },
+            }),
+          },
+        },
+      },
+    );
+    expect(outcome.status).toBe('ok');
+    expect(calls.map((call) => call.id).sort()).toEqual([
+      'read-channel-ids-and-names',
+      'read-tls-local-certificates',
+      'read-tls-trusted-certificates',
+    ]);
+    expect(data).toMatchObject({ installed: true, unparsed: 0, unmatched_channels: 1 });
+    expect(data.certificates).toHaveLength(2);
+    expect(data.certificates[0]).toMatchObject({
+      store: 'local',
+      alias: 'engine',
+      subject: 'CN=engine.example.test,O=Fivo Test',
+      issuer: 'CN=Fivo Test Root,O=Fivo Test',
+      san_dns: ['engine.example.test'],
+      key_algorithm: 'rsa',
+      key_size: 2048,
+      signature_algorithm: 'SHA256withRSA',
+      self_signed: false,
+      is_ca: false,
+      has_private_key: true,
+      channel_ids: [CH],
+    });
+    expect(data.certificates[0].fingerprint_sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(data.certificates[1]).toMatchObject({
+      store: 'trusted',
+      alias: 'root',
+      self_signed: true,
+      is_ca: true,
+      has_private_key: false,
+    });
+    const text = JSON.stringify([outcome, lines]);
+    for (const planted of [
+      'BEGIN',
+      'PRIVATE KEY',
+      leaf.pem.split('\n')[1],
+      leaf.keyPem.split('\n')[1],
+    ]) {
+      expect(text).not.toContain(planted);
+    }
   });
 
   it('message counts, the error list, maps, analysis, content', async () => {

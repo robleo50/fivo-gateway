@@ -790,16 +790,11 @@
       "status": 200,
       "body": {
         "list": {
-          "certificate": {
+          "localCertificate": {
             "alias": "partner-a",
-            "subject": "CN=partner.example.test",
-            "issuer": "CN=Fake Test CA",
-            "notAfter": 1800000000000,
-            "keySize": 2048,
-            "signatureAlgorithm": "SHA256withRSA",
-            "privateKey": "FAKE-PEM-PRIVATE-BODY",
-            "pem": "FAKE-PEM-CERT-BODY",
-            "channelIds": { "string": "11111111-2222-4333-8444-555555555555" }
+            "certificate": "-----BEGIN CERTIFICATE-----\nFAKE-PEM-CERT-BODY\n-----END CERTIFICATE-----",
+            "key": "FAKE-PEM-PRIVATE-BODY",
+            "channelsInUse": { "string": "Lab feed" }
           }
         }
       }
@@ -808,14 +803,10 @@
       "status": 200,
       "body": {
         "list": {
-          "certificate": {
+          "trustedCertificate": {
             "alias": "fake-ca",
-            "subject": "CN=Fake Test CA",
-            "issuer": "CN=Fake Test CA",
-            "notAfter": 1900000000000,
-            "keySize": 4096,
-            "signatureAlgorithm": "SHA256withRSA",
-            "pem": "FAKE-PEM-CA-BODY"
+            "certificate": "-----BEGIN CERTIFICATE-----\nFAKE-PEM-CA-BODY\n-----END CERTIFICATE-----",
+            "channelsInUse": ""
           }
         }
       }

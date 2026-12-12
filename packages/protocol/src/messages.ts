@@ -4,7 +4,10 @@
  */
 import { z } from 'zod';
 import { AgentControlLevelSchema, CommandIssuerSchema } from './agent-control';
+import { certificatesPayloadSchema } from './certificates';
 import { factsPayloadSchema } from './inventory';
+import { tlsProbesPayloadSchema } from './tls-probes';
+import { accessPayloadSchema } from './access';
 
 export const PROTOCOL_VERSION = 1;
 
@@ -23,6 +26,15 @@ export const MESSAGE_TYPES = [
   // M11 IS1: the inventory facts of one engine, gateway to hub. A gateway built before M11
   // never sends it; the hub stores nothing for such a gateway and refuses nothing.
   'facts',
+  // M13 CC3: the certificate metadata of one engine, gateway to hub. A gateway below the
+  // `certificates` feature minimum never sends it.
+  'certificates',
+  // M13 CC2: the TLS handshake facts of one engine's endpoints, gateway to hub. A gateway
+  // below the `tls_probe` feature minimum never sends it.
+  'tls_probes',
+  // M13 CC4: the users and access events of one engine, gateway to hub. A gateway below
+  // the `access` feature minimum never sends it.
+  'access',
 ] as const;
 export type MessageType = (typeof MESSAGE_TYPES)[number];
 
@@ -79,6 +91,13 @@ export const configBodySchema = z.strictObject({
   issued_at: time,
   heartbeat_interval_s: z.number().int().min(5).max(60).default(15),
   engines: z.array(engineConfigSchema).max(64),
+  /**
+   * M13 CC2: the organization's switch for TLS handshakes to the endpoints of outbound
+   * senders (decision 4). Absent means off: the hub leaves it out while it is off, so a
+   * config for a gateway built before M13 is unchanged, and sends it only to a gateway at
+   * the `tls_probe` feature minimum.
+   */
+  probe_partner_endpoints: z.boolean().optional(),
 });
 export type ConfigBody = z.infer<typeof configBodySchema>;
 
@@ -369,6 +388,12 @@ export const payloadSchemas = {
   }),
   /** Gateway -> hub: one part of the inventory facts of one engine (inventory.ts). */
   facts: factsPayloadSchema,
+  /** Gateway -> hub: one part of the certificate pass of one engine (certificates.ts). */
+  certificates: certificatesPayloadSchema,
+  /** Gateway -> hub: one part of the TLS probe pass of one engine (tls-probes.ts). */
+  tls_probes: tlsProbesPayloadSchema,
+  /** Gateway -> hub: one part of the access pass of one engine (access.ts). */
+  access: accessPayloadSchema,
 } as const satisfies Record<MessageType, z.ZodType>;
 
 export type Payload<T extends MessageType> = z.infer<(typeof payloadSchemas)[T]>;

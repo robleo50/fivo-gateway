@@ -17,6 +17,12 @@ export const GATEWAY_FEATURE_MINIMUMS = [
   { feature: 'goodbye', version: '0.1.7' },
   /** Recovers an expired certificate by proof of its key (M12 D): gateway-v0.1.8. */
   { feature: 'recover', version: '0.1.8' },
+  /** Sends the certificate pass (`certificates` frame, M13 CC3): gateway-v0.1.10. */
+  { feature: 'certificates', version: '0.1.10' },
+  /** Runs the TLS handshake probe (`tls_probes` frame, M13 CC2): the same release. */
+  { feature: 'tls_probe', version: '0.1.10' },
+  /** Runs the engine access pass (`access` frame, M13 CC4): the same release. */
+  { feature: 'access', version: '0.1.10' },
 ] as const satisfies readonly { feature: string; version: string }[];
 
 export type GatewayFeature = (typeof GATEWAY_FEATURE_MINIMUMS)[number]['feature'];

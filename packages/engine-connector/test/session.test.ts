@@ -102,7 +102,9 @@ describe('runtime allow-list', () => {
     ['an extra query', { ...control('stop'), query: { returnErrors: 'true', x: '1' } }],
     ['an unknown control', control('remove')],
     ['statuses without the bulk query', { method: 'GET' as const, path: '/api/channels/statuses' }],
-    ['users', { method: 'GET' as const, path: '/api/users' }],
+    // M13 CC4 put GET /users on the list (the access pass); a single user and a write are not.
+    ['one user', { method: 'GET' as const, path: '/api/users/1' }],
+    ['a user write', { method: 'POST' as const, path: '/api/users' }],
   ])('refuses %s before the network', (_name, request) => {
     expect(() => list.check(request)).toThrow(RuntimeAllowListError);
   });

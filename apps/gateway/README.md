@@ -232,6 +232,47 @@ shows the link state and transport, the last heartbeat, the certificate expiry, 
 answer (by engine id, with a fixed code such as `pin_mismatch` or `login_refused`), the
 number of queued messages and the version.
 
+## Keystore scan
+
+With the certificate pass (at most every six hours per engine) the gateway reads two files
+on the engine's host, when it runs there: the engine keystore named in
+`conf/mirth.properties` (`keystore.path`, `keystore.type`, default JCEKS; JKS, JCEKS and
+PKCS12 are read) and the trust store of the engine's JRE (`jre/lib/security/cacerts` in the
+engine's folder, else `JAVA_HOME`). Only certificate metadata is sent: fingerprint, names,
+dates, key size. Private-key entries are counted and never opened. `keystore.storepass` is
+used in memory for the store's integrity check during one scan; it is never logged, stored
+or sent, and `keystore.keypass` is never read.
+
+The engine's folder is looked for in `C:\Program Files\Mirth Connect` (Windows) or
+`/opt/mirthconnect`, `/usr/local/mirthconnect`, `/opt/connect` (Linux), and only for an
+engine whose address is this machine. Another folder, or the switch, goes in the optional
+`settings.json` in the state folder (read at every scan, never sent to Fivo):
+
+```json
+{
+  "keystoreScan": true,
+  "engines": { "<engine id>": { "mirthHome": "D:\\Mirth Connect" } }
+}
+```
+
+`"keystoreScan": false` or `FIVO_GATEWAY_KEYSTORE_SCAN=0` turns the scan off (both stores
+then report `off`). A `settings.json` that is not valid turns it off too, with the log code
+`settings.invalid`. Where no `mirth.properties` is readable the stores report `unavailable`.
+
+### TLS handshake probe (M13 CC2)Once a day per engine, and for a channel when its revision changes, the gateway opens one TLShandshake to each of the engine's own listeners (HTTP, TCP/MLLP and Web Service listeners) andto the engine's admin server, and closes it right after the handshake. It never writes anapplication byte, so it creates no message anywhere. It records the protocol version, thecipher, the leaf certificate's fingerprint and dates, whether the chain validates and whetherthe name matches, or a fixed word (`no_tls`, `refused`, `timeout`, `dns`). The endpoints ofoutbound senders are probed only while the organization has turned partner probing on inFivo (off by default). Database, file, SFTP/FTP, JavaScript and channel connectors are neverprobed. At most 4 handshakes at once and 200 per pass, 5 seconds each.`"tlsProbe": false` in `settings.json` or `FIVO_GATEWAY_TLS_PROBE=0` turns the probe off.
+
+### Engine access pass (M13 CC4)
+
+Every five minutes per engine the gateway reads the engine's users, its new events and, once
+an hour, four settings of the data pruner. All three are read-only calls on the allow-list.
+Of a user it keeps the engine's id, the user name, first and last name, the role text and the
+last login; the e-mail address, phone number and password data are dropped on the gateway.
+Of an event it keeps the id, time, level, a fixed action code, the outcome, the user id, the
+IP address and the channel id; the event's attributes and its name never leave the gateway.
+The events of the gateway's own engine account are counted per day and action instead of
+being sent one by one. The event cursor per engine is kept in `access.json` in the state
+folder (ids only) and moves once Fivo took the pass.
+
 ## State folder and keys
 
 Linux and the container: `/var/lib/fivo-gateway`. Windows: `%ProgramData%\Fivo\Gateway`.
@@ -245,6 +286,7 @@ Linux and the container: `/var/lib/fivo-gateway`. Windows: `%ProgramData%\Fivo\G
 | `config.json`                        | The signed config as it arrived (credentials stay sealed) | 0600 |
 | `queue.json`, `seen-commands.json`   | The queue; command ids seen, to their deadline            | 0600 |
 | `gateway.log`                        | JSON lines, rotated at 5 MB                               | 0600 |
+| `settings.json`                      | Optional local settings: the keystore scan (see above)    | 0644 |
 
 On the link (the WebSocket, the long-poll fallback and renewal) the gateway presents
 `tls.crt` followed by the intermediate from `chain.pem`, never the root, so an edge that

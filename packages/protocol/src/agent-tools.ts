@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ACCESS_ACTIONS } from './access';
 import { GATEWAY_LINK_STATES, GatewayLabelSchema } from './gateway-labels';
 
 // M7: the read tools of /mcp (docs/design/m7-mcp-read-tools.md). The tool names, the limits,
@@ -70,6 +71,13 @@ export const AGENT_TOOL_NAMES = [
   'fivo_engine_history',
   // M12 A1: gateways and their labels (docs/design/m12-gateway-reconciliation.md, section A).
   'fivo_list_gateways',
+  // M13 CC3: the stored certificate inventory (docs/design/m13-compliance-evidence.md).
+  'fivo_certificate_inventory',
+  // M13 CC1: compliance findings (docs/design/m13-compliance-evidence.md).
+  'fivo_list_findings',
+  'fivo_compliance_check',
+  // M13 CC4: the engine access audit (docs/design/m13-compliance-evidence.md).
+  'fivo_engine_access_audit',
 ] as const;
 export type AgentToolName = (typeof AGENT_TOOL_NAMES)[number];
 
@@ -111,7 +119,11 @@ tools for the organization your token belongs to. Call fivo_whoami first.
 What you can do: list organizations, engines and channels, read their last known state and
 message counters, and read the audit trail. Use fivo_fleet_status for an overview,
 fivo_channel_statistics to find channels with errors or a queue, fivo_list_gateways for
-which gateways need attention and what to do next, and the list and get tools for detail.
+which gateways need attention and what to do next, fivo_certificate_inventory for the
+certificates of the engines and which expire soon, fivo_compliance_check for the open
+compliance findings per area with their evidence (fivo_list_findings lists them all),
+fivo_engine_access_audit for who signed in to an engine and who looked at messages, and
+the list and get tools for detail.
 
 What you cannot do: nothing here starts, stops, deploys or changes anything, and no tool
 returns message content or patient data. If the user asks for a change, say that it must be
@@ -252,6 +264,7 @@ const AlertKind = z.enum([
   'gateway_link_down',
   'cert_pin_change',
   'gateway_attention',
+  'cert_expiry',
 ]);
 const AlertSeverity = z.enum(['warning', 'critical']);
 const AlertStatus = z.enum(['pending', 'firing', 'acknowledged', 'resolved']);
@@ -288,6 +301,50 @@ const AgentAlert = z.strictObject({
 // ---------------------------------------------------------------------------------------
 // Inputs
 // ---------------------------------------------------------------------------------------
+
+// M13 CC1: compliance findings.
+const FindingSeverity = z.enum(['info', 'low', 'medium', 'high', 'critical']);
+const FindingState = z.enum(['open', 'excepted', 'resolved']);
+const FindingCheckId = z
+  .string()
+  .regex(/^[a-z]+(\.[a-z0-9_]+)+$/)
+  .max(64);
+const ComplianceArea = z.enum(['certificates', 'encryption', 'access', 'engine_settings']);
+const EvidenceValue = z.union([
+  z.string().max(1024),
+  z.number(),
+  z.boolean(),
+  z.null(),
+  z.array(z.string().max(64)).max(16),
+]);
+/** A finding as the tools answer it: ids, fixed codes, counts and dates; no free text. */
+/** M13 CC4: the period of fivo_engine_access_audit. */
+export const ACCESS_AUDIT_DEFAULT_DAYS = 30;
+export const ACCESS_AUDIT_MAX_DAYS = 365;
+const AccessAction = z.enum(ACCESS_ACTIONS);
+
+const AgentFinding = z.strictObject({
+  id: Id,
+  engineId: Id,
+  checkId: FindingCheckId,
+  area: ComplianceArea.nullable(),
+  /** The HIPAA section the check gives evidence for. */
+  hipaa: Text.nullable(),
+  targetKind: z.enum(['engine', 'channel', 'connector', 'certificate', 'engine_user']),
+  targetId: Id,
+  severity: FindingSeverity,
+  state: FindingState,
+  evidence: z.record(z.string().max(64), EvidenceValue),
+  firstSeenAt: Time,
+  lastSeenAt: Time,
+  resolvedAt: Time.nullable(),
+  /** The member (user id) who owns the remediation; never a name. */
+  remediationOwnerId: Id.nullable(),
+  targetDate: Time.nullable(),
+  hasCompensatingControl: z.boolean(),
+  /** When the standing exception ends; null when there is none. */
+  exceptionExpiresAt: Time.nullable(),
+});
 
 export const AgentToolInputSchemas = {
   fivo_whoami: z.strictObject({}),
@@ -384,6 +441,40 @@ export const AgentToolInputSchemas = {
     limit,
     cursor,
   }),
+  fivo_certificate_inventory: z.strictObject({
+    organizationId,
+    /** One engine; without it, every engine of the organization. */
+    engineId: Id.optional(),
+    /** Only certificates that end within this many days (expired ones included). */
+    expiringWithinDays: z.number().int().min(0).max(3650).optional(),
+    ownership: z.enum(['own', 'partner']).optional(),
+    selfSigned: z.boolean().optional(),
+    /** True: also certificates a complete pass no longer lists. */
+    includeGone: z.boolean().default(false),
+    limit,
+    cursor,
+  }),
+  fivo_list_findings: z.strictObject({
+    organizationId,
+    /** One engine; without it, every engine of the organization. */
+    engineId: Id.optional(),
+    severity: FindingSeverity.optional(),
+    state: FindingState.optional(),
+    checkId: FindingCheckId.optional(),
+    limit,
+    cursor,
+  }),
+  fivo_compliance_check: z.strictObject({
+    organizationId,
+    /** One engine; without it, every engine of the organization. */
+    engineId: Id.optional(),
+  }),
+  fivo_engine_access_audit: z.strictObject({
+    organizationId,
+    engineId: Id,
+    /** The period, in days back from now: 30 unless given, at most a year. */
+    days: z.number().int().min(1).max(ACCESS_AUDIT_MAX_DAYS).default(ACCESS_AUDIT_DEFAULT_DAYS),
+  }),
 } as const satisfies Record<AgentToolName, z.ZodType>;
 
 // ---------------------------------------------------------------------------------------
@@ -431,6 +522,21 @@ export const AgentToolOutputSchemas = {
         retired: z.boolean(),
       }),
       inventory: StoredInventory,
+      /**
+       * M13 CC2: the last TLS handshake of each connector that was probed (stored rows of
+       * connector_tls_probes). A connector that is not listed was never probed: a transport
+       * that is not probed, partner probing off, or no pass yet.
+       */
+      tls: z.array(
+        z.strictObject({
+          metaDataId: z.number().int().nonnegative(),
+          direction: z.enum(['listener', 'sender']),
+          outcome: Text,
+          version: Text.nullable(),
+          cipher: Text.nullable(),
+          probedAt: Time,
+        }),
+      ),
     }),
   }),
   fivo_fleet_status: z.strictObject({
@@ -575,6 +681,183 @@ export const AgentToolOutputSchemas = {
     asOf: Time,
     gateways: z.array(AgentGateway),
     nextCursor: NextCursor,
+  }),
+  /** By row id. Stored metadata only: never a PEM body, a private key or a password. */
+  fivo_certificate_inventory: z.strictObject({
+    /** The database's time of this read: daysLeft is worked out as of it. */
+    asOf: Time,
+    certificates: z.array(
+      z.strictObject({
+        id: Id,
+        engineId: Id,
+        source: z.enum([
+          'novamap_local',
+          'novamap_trusted',
+          'engine_keystore',
+          'java_truststore',
+          'handshake',
+        ]),
+        ownership: z.enum(['own', 'partner']),
+        alias: Text,
+        fingerprintSha256: z.string().regex(/^[0-9a-f]{64}$/),
+        subject: Text.nullable(),
+        issuer: Text.nullable(),
+        sanDns: z.array(Text).max(50),
+        notBefore: Time.nullable(),
+        notAfter: Time.nullable(),
+        /** Whole days until notAfter as of asOf; negative once expired. */
+        daysLeft: z.number().int().nullable(),
+        keyAlgorithm: Text.nullable(),
+        keySize: Count.nullable(),
+        signatureAlgorithm: Text.nullable(),
+        selfSigned: z.boolean(),
+        isCa: z.boolean(),
+        /** Only that the store holds a key for it. */
+        hasPrivateKey: z.boolean(),
+        /** The engine's own channel ids of the channels that use it. */
+        channelIds: z.array(Id).max(500),
+        firstSeenAt: Time,
+        lastSeenAt: Time,
+        goneAt: Time.nullable(),
+      }),
+    ),
+    nextCursor: NextCursor,
+  }),
+  /** By row id. Evidence is facts only: ids, counts, fixed codes and dates. */
+  fivo_list_findings: z.strictObject({
+    asOf: Time,
+    findings: z.array(AgentFinding),
+    nextCursor: NextCursor,
+  }),
+  /**
+   * Evidence for the organization's own program, from stored findings: never a statement
+   * that an engine is compliant or certified.
+   */
+  fivo_compliance_check: z.strictObject({
+    asOf: Time,
+    /** The engine asked for, or null for the whole organization. */
+    engineId: Id.nullable(),
+    /** Engines in scope, and how many of them the compliance pass has checked. */
+    engines: Count,
+    enginesChecked: Count,
+    /** The oldest last check among the checked engines. */
+    lastCheckedAt: Time.nullable(),
+    areas: z.array(
+      z.strictObject({
+        area: ComplianceArea,
+        verdict: z.enum(['open_findings', 'excepted_only', 'no_open_findings', 'not_reported']),
+        open: Count,
+        excepted: Count,
+        highestOpenSeverity: FindingSeverity.nullable(),
+        /** Checks of this area whose source fact is not stored for at least one engine. */
+        notReported: z.array(FindingCheckId),
+      }),
+    ),
+    counts: z.strictObject({
+      /** Findings that are not resolved (open and excepted), by severity. */
+      bySeverity: z.strictObject({
+        critical: Count,
+        high: Count,
+        medium: Count,
+        low: Count,
+        info: Count,
+      }),
+      byState: z.strictObject({ open: Count, excepted: Count, resolved: Count }),
+    }),
+    /** The five open findings of the highest severity, oldest first within one severity. */
+    topFindings: z.array(AgentFinding).max(5),
+  }),
+  /**
+   * Who, what, when and outcome from stored rows: ids, user names, channel names, fixed
+   * action codes, counts and dates. Never an event's attributes and never message content
+   * (neither is stored).
+   */
+  fivo_engine_access_audit: z.strictObject({
+    asOf: Time,
+    engineId: Id,
+    days: Count,
+    from: Time,
+    /** The last access pass the hub stored; null when there was none yet. */
+    lastPass: z
+      .strictObject({
+        receivedAt: Time,
+        complete: z.boolean(),
+        /** The engine's event id the stored events reach. */
+        cursorReached: Count,
+        /** Times a pass started above the stored cursor: events in between were not read. */
+        gaps: Count,
+        lastGapAt: Time.nullable(),
+        /** The data pruner's event retention; null where the engine does not report it. */
+        eventPruning: z.boolean().nullable(),
+        eventRetentionDays: Count.nullable(),
+      })
+      .nullable(),
+    users: z
+      .array(
+        z.strictObject({
+          id: Id,
+          mirthUserId: Count,
+          username: Text,
+          firstName: Text.nullable(),
+          lastName: Text.nullable(),
+          roleText: Text.nullable(),
+          lastLoginAt: Time.nullable(),
+          isGatewayAccount: z.boolean(),
+          serviceAccount: z.boolean(),
+          removedAt: Time.nullable(),
+        }),
+      )
+      .max(200),
+    counts: z.strictObject({
+      events: Count,
+      byAction: z.array(z.strictObject({ action: AccessAction, events: Count, failures: Count })),
+      byUser: z
+        .array(
+          z.strictObject({
+            mirthUserId: Count.nullable(),
+            username: Text.nullable(),
+            events: Count,
+            failures: Count,
+          }),
+        )
+        .max(50),
+    }),
+    /** The gateway's own engine account: counted per day on the gateway, never listed. */
+    gatewayAccount: z.strictObject({
+      events: Count,
+      byAction: z.array(z.strictObject({ action: AccessAction, events: Count, failures: Count })),
+    }),
+    /** Failed logins per UTC day, user and address, the largest first. */
+    failedLoginRuns: z
+      .array(
+        z.strictObject({
+          day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+          mirthUserId: Count.nullable(),
+          username: Text.nullable(),
+          ipAddress: Text.nullable(),
+          failures: Count,
+          first: Time,
+          last: Time,
+        }),
+      )
+      .max(50),
+    /** Message access by user, channel and action. Ids and names; never content. */
+    messageAccess: z
+      .array(
+        z.strictObject({
+          mirthUserId: Count.nullable(),
+          username: Text.nullable(),
+          /** The engine's own channel id, and its name where the channel is known. */
+          channelId: Id.nullable(),
+          channelName: Text.nullable(),
+          action: AccessAction,
+          events: Count,
+          last: Time,
+        }),
+      )
+      .max(100),
+    /** The findings of the access area that are not resolved. */
+    findings: z.array(AgentFinding).max(50),
   }),
 } as const satisfies Record<AgentToolName, z.ZodType>;
 

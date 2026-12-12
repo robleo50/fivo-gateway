@@ -52,7 +52,8 @@ const USAGE = `fivo-gateway ${VERSION}
   fivo-gateway version
 
 Environment: FIVO_GATEWAY_STATE (state folder), FIVO_GATEWAY_STATUS_PORT (default 8377),
-FIVO_GATEWAY_STATUS_LAN=1 (status page on the LAN instead of 127.0.0.1 only).`;
+FIVO_GATEWAY_STATUS_LAN=1 (status page on the LAN instead of 127.0.0.1 only),
+FIVO_GATEWAY_KEYSTORE_SCAN=0 (no keystore scan of the engine's host).`;
 
 /** What `goodbye` prints: one line either way (the uninstallers show it as it is). */
 export const GOODBYE_TOLD =

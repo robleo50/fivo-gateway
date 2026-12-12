@@ -22,6 +22,8 @@ export const FILES = {
   queue: 'queue.json',
   seen: 'seen-commands.json',
   log: 'gateway.log',
+  /** M13 CC4: the event cursor of the access pass, per engine. Ids only. */
+  access: 'access.json',
 } as const;
 
 export interface Identity {

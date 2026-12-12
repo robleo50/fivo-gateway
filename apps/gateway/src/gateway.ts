@@ -3,13 +3,25 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { SessionPool } from '@fivo/engine-connector';
 import type { EngineSessionOptions } from '@fivo/engine-connector';
-import { FACTS_REJECTED, configBodySchema, makeEnvelope, openCredentials } from '@fivo/protocol';
+import {
+  ACCESS_REJECTED,
+  CERTIFICATES_REJECTED,
+  FACTS_REJECTED,
+  configBodySchema,
+  makeEnvelope,
+  openCredentials,
+} from '@fivo/protocol';
 import type { AnyEnvelope, ConfigBody, Envelope } from '@fivo/protocol';
 import { importSigningPublicKey, openSigned } from '@fivo/protocol/signing';
 import { CommandRunner } from './commands';
 import { ReadRunner } from './reads';
 import { BackupRunner, diskCopyOf } from './backups';
 import { collectHostFacts } from './host';
+import { CertificateSync } from './certificates';
+import type { HostScan } from './certificates';
+import { TlsProbeSync } from './tls-probe';
+import { AccessSync } from './access';
+import { defaultMirthHomes, isThisHost, readScanSettings, scanKeystores } from './keystore-scan';
 import { InventorySync } from './inventory';
 import {
   RECOVERY_REFUSED_LINE,
@@ -85,12 +97,19 @@ export class Gateway {
   readonly poller: Poller;
   /** M11 IS1: the facts pass of each engine. */
   readonly inventory: InventorySync;
+  /** M13 CC3: the certificate pass, run with the inventory sync. */
+  readonly certificates: CertificateSync;
+  /** M13 CC2: the TLS handshake probe, run after the inventory sync. */
+  readonly tlsProbe: TlsProbeSync;
+  /** M13 CC4: the engine access pass (users, events from a cursor, pruner settings). */
+  readonly access: AccessSync;
   readonly queue: DiskQueue;
   readonly pool = new SessionPool();
   readonly #options: GatewayOptions;
   readonly #identity: Identity;
   readonly #runner: CommandRunner;
   #config: ConfigBody | undefined;
+  #settingsWarned = false;
   #status: http.Server | undefined;
   #renewal: NodeJS.Timeout | undefined;
   #chainWarned = false;
@@ -141,11 +160,43 @@ export class Gateway {
       now: () => this.link.hubNow(),
       log,
     });
+    this.tlsProbe = new TlsProbeSync({
+      send: (payload) => this.link.send('tls_probes', payload),
+      now: () => this.link.hubNow(),
+      log,
+      baseUrl: (id) => this.#config?.engines.find((e) => e.engine_id === id)?.base_url,
+      // Off unless the organization turned it on: the signed config says so.
+      partner: () => this.#config?.probe_partner_endpoints === true,
+      enabled: () => readScanSettings(state, options.env ?? process.env).tlsProbe,
+      // The certificate pass of the next inventory sync sends the leaf certificates.
+      onPass: (id) => this.certificates.forget(id),
+    });
+    this.access = new AccessSync({
+      session: (id) => this.pool.get(id),
+      send: (payload) => this.link.send('access', payload),
+      now: () => this.link.hubNow(),
+      log,
+      ownUsername: (id) => this.#ownUsername(id),
+      cursors: {
+        read: () => state.readJson<Record<string, number>>(FILES.access) ?? {},
+        write: (cursors) => state.write(FILES.access, JSON.stringify(cursors), 0o600),
+      },
+    });
+    this.certificates = new CertificateSync({
+      send: (payload) => this.link.send('certificates', payload),
+      now: () => this.link.hubNow(),
+      log,
+      // M13 CC3b: the keystore scan of the engine's host. Local file reads only.
+      scan: (engineId) => Promise.resolve(this.#scan(engineId)),
+      handshake: (engineId) => this.tlsProbe.handshakeCertificates(engineId),
+    });
     this.inventory = new InventorySync({
       session: (id) => this.pool.get(id),
       send: (payload) => this.link.send('facts', payload),
       now: () => this.link.hubNow(),
       log,
+      certificates: (id, session, channels) => this.certificates.run(id, session, channels),
+      tlsProbe: (id, changeKeys, details) => this.tlsProbe.run(id, changeKeys, details),
     });
     this.#runner = new CommandRunner({
       orgId: identity.org_id,
@@ -203,6 +254,7 @@ export class Gateway {
     clearInterval(this.#renewal);
     this.poller.stop();
     this.inventory.stop();
+    this.access.stop();
     await this.link.stop();
     await this.pool.close();
     await new Promise<void>((resolve) =>
@@ -259,6 +311,29 @@ export class Gateway {
     if (await this.link.sendEnvelope(envelope)) this.queue.removeResult(envelope.id);
   }
 
+  /**
+   * The keystore scan of one engine (M13 CC3b). The home folder comes from the gateway's
+   * settings file; the default install folders are tried only for an engine whose address
+   * is this machine, so another host's engine never gets this host's keystore.
+   */
+  #scan(engineId: string): HostScan {
+    const env = this.#options.env ?? process.env;
+    const settings = readScanSettings(this.#options.state, env);
+    if (settings.invalid && !this.#settingsWarned) {
+      this.#settingsWarned = true;
+      this.#options.log.warn('settings.invalid', { code: 'keystore_scan_off' });
+    }
+    const engine = this.#config?.engines.find((e) => e.engine_id === engineId);
+    const home = settings.mirthHomes.get(engineId);
+    const homes =
+      home !== undefined
+        ? [home]
+        : engine !== undefined && isThisHost(engine.base_url)
+          ? defaultMirthHomes(process.platform, env)
+          : [];
+    return scanKeystores({ enabled: settings.keystoreScan, homes, javaHome: env.JAVA_HOME });
+  }
+
   async #onUp(): Promise<void> {
     for (const envelope of this.queue.results()) {
       if (!(await this.link.sendEnvelope(envelope))) return;
@@ -270,6 +345,7 @@ export class Gateway {
     // After the snapshots, so the hub knows every channel row the facts refer to.
     this.inventory.forget();
     void this.inventory.runAll();
+    void this.access.runAll();
   }
 
   async #onMessage(envelope: AnyEnvelope): Promise<void> {
@@ -283,6 +359,14 @@ export class Gateway {
         return this.#runner.cancel(envelope.payload.command_id);
       case 'error':
         log.warn('hub.error', { code: envelope.payload.code });
+        if (envelope.payload.code === CERTIFICATES_REJECTED) {
+          // The hub did not store a certificate pass: the next sync sends it again.
+          return this.certificates.forget(envelope.payload.engine_id);
+        }
+        if (envelope.payload.code === ACCESS_REJECTED) {
+          // The hub did not store an access pass: its events are read again.
+          return this.access.rejected(envelope.payload.engine_id);
+        }
         if (envelope.payload.code === FACTS_REJECTED) {
           // The hub did not store a pass: the next one sends every channel again.
           return this.inventory.forget(envelope.payload.engine_id);
@@ -351,9 +435,23 @@ export class Gateway {
     await this.pool.configure(sessions);
     this.poller.configure(config.engines);
     this.inventory.configure(config.engines);
+    this.access.configure(config.engines);
     log.info('config.applied', { seq: config.seq, engines: config.engines.length });
     if (fromHub) await this.poller.snapshotAll();
     else for (const engine of config.engines) void this.poller.poll(engine.engine_id);
+  }
+
+  /**
+   * M13 CC4: the user name this gateway signs in to an engine with, opened from the sealed
+   * credentials in memory for one comparison. Never logged, never sent.
+   */
+  async #ownUsername(engineId: string): Promise<string | undefined> {
+    const config = this.#config;
+    const sealed = config?.engines.find((e) => e.engine_id === engineId)?.credentials;
+    if (config === undefined || !sealed) return undefined;
+    const binding = { orgId: config.org_id, gatewayId: config.gateway_id, engineId };
+    return (await openCredentials(this.#options.state.sealingPrivateKey(), binding, sealed))
+      .username;
   }
 
   async #readStatus(engineId: string): Promise<Record<string, unknown>> {

@@ -29,6 +29,12 @@ export * from './canonical';
 export * from './messages';
 // M11 IS1: the inventory facts of an engine and the `facts` frame.
 export * from './inventory';
+// M13 CC3: certificate metadata and the `certificates` frame.
+export * from './certificates';
+// M13 CC2: the TLS handshake probe and the `tls_probes` frame.
+export * from './tls-probes';
+// M13 CC4: the engine access audit and the `access` frame.
+export * from './access';
 export * from './sealing';
 // M7: the read tools of /mcp (names, limits, instructions, strict schemas).
 export * from './agent-tools';
@@ -36,6 +42,8 @@ export * from './agent-control';
 // M12 A1: gateway labels, the feature minimums and their limits.
 export * from './gateway-labels';
 export * from './approvals';
+// M13 CC1e: compliance findings for people (the routes and the Compliance page).
+export * from './compliance';
 export * from './alert-rules';
 // M10 AC2a: the live engine reads (read commands, args and result field lists).
 export * from './engine-reads';
@@ -922,6 +930,7 @@ export const ALERT_KINDS = [
   'gateway_link_down',
   'cert_pin_change',
   'gateway_attention',
+  'cert_expiry',
 ] as const;
 export const AlertKindSchema = z.enum(ALERT_KINDS);
 export type AlertKindName = z.infer<typeof AlertKindSchema>;
@@ -967,6 +976,18 @@ export const AlertRuleParamsSchemas = {
       .max(GATEWAY_DOWN_LONG_DAYS_MAX)
       .default(GATEWAY_DOWN_LONG_DAYS),
   }),
+  /**
+   * M13 CC3: a certificate of an engine close to its expiry. A warning under `warnDays`, a
+   * critical under `criticalDays`. The Java trust store's public CAs are left out unless
+   * `includeJavaTruststore` is on.
+   */
+  cert_expiry: z
+    .strictObject({
+      warnDays: z.number().int().min(1).max(365).default(30),
+      criticalDays: z.number().int().min(0).max(365).default(7),
+      includeJavaTruststore: z.boolean().default(false),
+    })
+    .refine((params) => params.criticalDays < params.warnDays, { path: ['criticalDays'] }),
 } as const;
 export type AlertRuleParams = {
   [K in AlertKindName]: z.infer<(typeof AlertRuleParamsSchemas)[K]>;

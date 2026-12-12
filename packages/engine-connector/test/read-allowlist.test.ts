@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import {
   MASK,
   READ_CALLS,
+  ACCESS_CATALOGUE,
   READ_CATALOGUE,
   RuntimeAllowList,
   RuntimeAllowListError,
@@ -33,7 +34,9 @@ function sample(call: (typeof READ_CALLS)[keyof typeof READ_CALLS]): RequestSpec
   const query: Record<string, string> = {};
   for (const [key, rule] of Object.entries(call.query)) {
     if ('fixed' in rule) query[key] = rule.fixed;
-    else if (rule.required) query[key] = key === 'offset' ? '0' : key === 'metaDataId' ? '0' : '20';
+    else if (rule.required)
+      query[key] =
+        key === 'offset' || key === 'metaDataId' ? '0' : key === 'propertyKeys' ? 'enabled' : '20';
   }
   return { method: 'GET', path, ...(Object.keys(query).length > 0 ? { query } : {}) };
 }
@@ -44,7 +47,8 @@ const closed = new RuntimeAllowList();
 describe('read allow-list, generated from the catalogue', () => {
   it('adds GETs only, with no body, each named by a read command', () => {
     const named = new Set(
-      Object.values(READ_CATALOGUE)
+      // M13 CC4: the access pass names its calls in its own catalogue.
+      [...Object.values(READ_CATALOGUE), ...Object.values(ACCESS_CATALOGUE)]
         .flat()
         .map((key) => READ_CALLS[key].id),
     );
@@ -263,7 +267,6 @@ describe('read allow-list, generated from the catalogue', () => {
 
   it('refuses paths the catalogue does not generate, and odd ids', () => {
     const paths = [
-      '/api/users',
       '/api/users/current',
       '/api/users/1',
       '/api/server/configuration',

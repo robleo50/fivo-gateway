@@ -33,6 +33,10 @@ describe('agent tools', () => {
       'fivo_channel_history',
       'fivo_engine_history',
       'fivo_list_gateways',
+      'fivo_certificate_inventory',
+      'fivo_list_findings',
+      'fivo_compliance_check',
+      'fivo_engine_access_audit',
     ]);
     for (const name of AGENT_TOOL_NAMES) expect(name).toMatch(/^fivo_[a-z]+(_[a-z]+)*$/);
     expect(Object.keys(AgentToolInputSchemas)).toEqual([...AGENT_TOOL_NAMES]);
@@ -97,6 +101,7 @@ describe('agent tools', () => {
       fivo_alert_history: { from: '2026-01-01T00:00:00.000Z', to: '2026-01-02T00:00:00.000Z' },
       fivo_channel_history: { channelRowId: ID },
       fivo_engine_history: { engineId: ID },
+      fivo_engine_access_audit: { engineId: ID },
     };
     for (const name of AGENT_TOOL_NAMES) {
       const schema = AgentToolInputSchemas[name];
@@ -120,6 +125,8 @@ describe('agent tools', () => {
           'fivo_channel_history',
           'fivo_engine_history',
           'fivo_list_gateways',
+          'fivo_certificate_inventory',
+          'fivo_list_findings',
         ].includes(name),
       );
       if (isList) {
