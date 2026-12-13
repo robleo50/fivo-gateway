@@ -237,6 +237,9 @@ export function supportBundle(state: StateDir, liveStatus: unknown): Record<stri
 }
 
 /** Runs one CLI command and returns the exit code. `run` returns only on a signal. */
+/** Every flag `enroll` reads: args[1] is the code unless it is one of these. */
+const ENROLL_FLAGS = new Set(['--url', '--ca', '--json']);
+
 export async function runCli(args: string[], io: CliIo): Promise<number> {
   const command = args[0] ?? 'run';
   if (command === 'version' || command === '--version') {
@@ -292,7 +295,9 @@ export async function runCli(args: string[], io: CliIo): Promise<number> {
     case 'enroll': {
       const usage = 'usage: fivo-gateway enroll [<code>] --url <fivo> [--ca <pem file>]';
       const url = flag(args, '--url');
-      const positional = args[1] !== undefined && !args[1].startsWith('--');
+      // The code is args[1] unless that is one of the flags this command reads: a code may start
+      // with '-' or '--' (base64url has '-'), so it is not told from a flag by its first character.
+      const positional = args[1] !== undefined && !ENROLL_FLAGS.has(args[1]);
       if (url === undefined || url.startsWith('--') || (!positional && io.stdin === undefined)) {
         io.out(usage);
         return 2;

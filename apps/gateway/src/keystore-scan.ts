@@ -10,8 +10,12 @@
  *
  * The store password lives in local variables of one scan. Nothing here logs, and every
  * outcome is a state and a fixed code: never a path, a property value or an error text.
+ * (The gateway writes one line to its own local log when no `mirth.properties` was found,
+ * naming the folders tried: folder names only, never a file's content.)
  */
+import dns from 'node:dns';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { certificateFields } from '@fivo/engine-connector';
@@ -20,6 +24,7 @@ import { z } from 'zod';
 import { noScan } from './certificates';
 import type { HostScan, StoreScan } from './certificates';
 import { readStore } from './keystore';
+import type { LogFields } from './log';
 import type { StateDir } from './state';
 
 /** The largest keystore or trust store read; a larger one is `keystore_too_large`. */
@@ -91,33 +96,143 @@ export function readScanSettings(
   };
 }
 
-/** Where the installers and the container image put the engine. */
+/** The most install folders tried on one host: a folder list is short, whatever a disk holds. */
+export const MIRTH_HOMES_MAX = 16;
+const WINDOWS_HOME = 'Mirth Connect';
+
+const folderNames = (folder: string): string[] => {
+  try {
+    return fs
+      .readdirSync(folder, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name);
+  } catch {
+    return [];
+  }
+};
+
+/**
+ * Where the installers and the container image put the engine. On Windows: `Mirth Connect`
+ * under each program folder the machine has (`%ProgramFiles%`, `%ProgramW6432%` and
+ * `%ProgramFiles(x86)%`: a 32-bit engine, or a gateway that runs as a 32-bit process, has
+ * another one than the 64-bit default) and at the root of the system drive, then every
+ * folder beside those whose name starts with `Mirth Connect` (a second engine installed
+ * side by side, such as `Mirth Connect 4.5.2`). Folder names are read; no file is opened.
+ */
 export function defaultMirthHomes(
   platform: NodeJS.Platform = process.platform,
   env: Record<string, string | undefined> = process.env,
+  list: (folder: string) => string[] = folderNames,
 ): string[] {
-  if (platform === 'win32') {
-    return [path.win32.join(env.ProgramFiles ?? 'C:\\Program Files', 'Mirth Connect')];
+  if (platform !== 'win32') return ['/opt/mirthconnect', '/usr/local/mirthconnect', '/opt/connect'];
+  const set = (value: string | undefined): string | undefined =>
+    value !== undefined && value.trim() !== '' ? value.trim() : undefined;
+  const drive = /^[A-Za-z]:$/.test(set(env.SystemDrive) ?? '')
+    ? (env.SystemDrive as string).trim()
+    : 'C:';
+  const roots = [
+    set(env.ProgramFiles) ?? `${drive}\\Program Files`,
+    set(env.ProgramW6432),
+    set(env['ProgramFiles(x86)']),
+    `${drive}\\`,
+  ];
+  const homes: string[] = [];
+  const seen = new Set<string>();
+  const add = (root: string, name: string): void => {
+    const home = path.win32.join(root, name);
+    if (seen.has(home.toLowerCase()) || homes.length >= MIRTH_HOMES_MAX) return;
+    seen.add(home.toLowerCase());
+    homes.push(home);
+  };
+  const used = roots.filter(
+    (root, at): root is string =>
+      root !== undefined &&
+      roots.findIndex((other) => other?.toLowerCase() === root.toLowerCase()) === at,
+  );
+  for (const root of used) add(root, WINDOWS_HOME);
+  for (const root of used) {
+    const beside = list(root)
+      .filter((name) => name.toLowerCase().startsWith(WINDOWS_HOME.toLowerCase()))
+      .sort();
+    for (const name of beside) add(root, name);
   }
-  return ['/opt/mirthconnect', '/usr/local/mirthconnect', '/opt/connect'];
+  return homes;
 }
+
+const hostOf = (baseUrl: string): string | undefined => {
+  try {
+    return new URL(baseUrl).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  } catch {
+    return undefined;
+  }
+};
+const isLoopback = (address: string): boolean =>
+  address === '::1' || /^127(\.\d{1,3}){3}$/.test(address);
+const ownAddresses = (): Set<string> => {
+  const own = new Set<string>();
+  for (const addresses of Object.values(os.networkInterfaces())) {
+    for (const entry of addresses ?? []) own.add(entry.address.toLowerCase());
+  }
+  return own;
+};
 
 /** Whether an engine's address is this machine: only then are the default folders its own. */
 export function isThisHost(baseUrl: string): boolean {
-  let host: string;
+  const host = hostOf(baseUrl);
+  if (host === undefined) return false;
+  if (host === 'localhost' || isLoopback(host)) return true;
+  if (host === os.hostname().toLowerCase()) return true;
+  return ownAddresses().has(host);
+}
+
+export type HostLookup = (host: string) => Promise<readonly { address: string }[]>;
+const systemLookup: HostLookup = (host) => dns.promises.lookup(host, { all: true });
+const LOOKUP_TIMEOUT_MS = 3000;
+
+/**
+ * `isThisHost`, and for a name it does not know: whether the name resolves, as this machine
+ * resolves it (DNS and the hosts file), to a loopback address or to an address of one of
+ * this machine's interfaces. That covers the full name of a machine whose own name is the
+ * short one, an alias and a hosts-file entry. A name that does not resolve in time is not
+ * this host. Only an address is compared; nothing is connected to.
+ */
+export async function resolvesToThisHost(
+  baseUrl: string,
+  lookup: HostLookup = systemLookup,
+  timeoutMs = LOOKUP_TIMEOUT_MS,
+): Promise<boolean> {
+  if (isThisHost(baseUrl)) return true;
+  const host = hostOf(baseUrl);
+  // An address that is not one of ours is another machine: there is no name to look up.
+  if (host === undefined || host === '' || net.isIP(host) !== 0) return false;
+  let timer: NodeJS.Timeout | undefined;
   try {
-    host = new URL(baseUrl).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    const found = await Promise.race([
+      lookup(host),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('timeout')), timeoutMs);
+      }),
+    ]);
+    const own = ownAddresses();
+    return (
+      found.length > 0 &&
+      found.every(({ address }) => isLoopback(address) || own.has(address.toLowerCase()))
+    );
   } catch {
     return false;
+  } finally {
+    clearTimeout(timer);
   }
-  if (host === 'localhost' || host === '::1' || /^127(\.\d{1,3}){3}$/.test(host)) return true;
-  if (host === os.hostname().toLowerCase()) return true;
-  for (const addresses of Object.values(os.networkInterfaces())) {
-    for (const entry of addresses ?? []) {
-      if (entry.address.toLowerCase() === host) return true;
-    }
+}
+
+/** The port of an engine's address as text (`443` when the address names none). */
+export function portOf(baseUrl: string): string | undefined {
+  try {
+    const url = new URL(baseUrl);
+    return url.port !== '' ? url.port : url.protocol === 'https:' ? '443' : undefined;
+  } catch {
+    return undefined;
   }
-  return false;
 }
 
 /**
@@ -221,24 +336,79 @@ export interface KeystoreScanOptions {
   /** `JAVA_HOME`, for an engine with no JRE folder of its own. */
   javaHome?: string | undefined;
   maxBytes?: number;
+  /**
+   * The port of the engine's address, given when `homes` are the default folders. The home
+   * whose `mirth.properties` has this `https.port` is the engine's; when none has, no home
+   * is taken: a host can hold two engines, and a guess could give one engine the other
+   * engine's keystore. Left out (a home from the settings file): the first home found.
+   */
+  httpsPort?: string | undefined;
+  /** Called when the answer is `no_properties`, with how many of `homes` held the file. */
+  onNoProperties?: (found: number) => void;
 }
+
+/**
+ * The fields of the gateway's local log line for a `no_properties` answer: why, and which
+ * folders were tried. Folder names and counts only: no file content, no address, no value.
+ */
+export function noPropertiesLog(input: {
+  /** The settings file names a home for this engine. */
+  homeSetting: boolean;
+  engineKnown: boolean;
+  thisHost: boolean;
+  homes: readonly string[];
+  /** How many of the homes held a `mirth.properties`. */
+  found: number;
+}): LogFields {
+  const reason = input.homeSetting
+    ? 'home_setting_has_no_properties'
+    : !input.engineKnown
+      ? 'engine_unknown'
+      : !input.thisHost
+        ? 'engine_not_on_this_host'
+        : input.found > 0
+          ? 'no_home_on_the_engine_port'
+          : 'no_default_home_has_properties';
+  return {
+    reason,
+    home_from: input.homeSetting ? 'settings' : 'defaults',
+    tried_count: input.homes.length,
+    tried: input.homes.join(' | ').slice(0, 2000),
+    with_properties: input.found,
+  };
+}
+
+/** The port Mirth listens on for its API when `https.port` is not set (4.5.2 default). */
+const HTTPS_PORT_DEFAULT = '8443';
 
 /** The scan of one engine's host. Never throws; reads files only. */
 export function scanKeystores(options: KeystoreScanOptions): HostScan {
   if (!options.enabled) return { keystore: noScan('off'), truststore: noScan('off') };
   const maxBytes = options.maxBytes ?? KEYSTORE_MAX_BYTES;
-  let home: string | undefined;
-  let properties: Map<string, string> | undefined;
+  const found: { home: string; properties: Map<string, string> }[] = [];
   for (const candidate of options.homes) {
     const read = readCapped(path.join(candidate, 'conf', 'mirth.properties'), PROPERTIES_MAX_BYTES);
     if ('code' in read) continue;
-    home = candidate;
-    properties = parseProperties(read.bytes.toString('utf8'));
+    found.push({ home: candidate, properties: parseProperties(read.bytes.toString('utf8')) });
     // The file holds the store password: its bytes are not kept past the parse.
     read.bytes.fill(0);
-    break;
+    // With no port to tell two engines apart, the first home found is the one, as before.
+    if (options.httpsPort === undefined) break;
   }
+  const portOfHome = (properties: ReadonlyMap<string, string>): string =>
+    (interpolate(properties.get('https.port') ?? '', properties) ?? '').trim() ||
+    HTTPS_PORT_DEFAULT;
+  const taken =
+    options.httpsPort === undefined
+      ? found[0]
+      : found.find((entry) => portOfHome(entry.properties) === options.httpsPort);
+  const home = taken?.home;
+  const properties = taken?.properties;
+  // The other homes' properties (each holds a store password) are dropped here.
+  const count = found.length;
+  found.length = 0;
   if (home === undefined || properties === undefined) {
+    options.onNoProperties?.(count);
     return {
       keystore: noScan('unavailable', 'no_properties'),
       truststore: noScan('unavailable', 'no_properties'),

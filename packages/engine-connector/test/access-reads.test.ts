@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   accessReader,
@@ -168,6 +169,64 @@ describe('access reads (M13 CC4)', () => {
         ),
       ),
     ).toBeNull();
+  });
+});
+
+describe('the pruner settings in the shapes a 4.5.2 engine answers (M13 fix slice)', () => {
+  const fixture = JSON.parse(
+    readFileSync(new URL('./fixtures/reads-4.5.2/pruner-settings.json', import.meta.url), 'utf8'),
+  ) as Record<string, Record<string, unknown>>;
+  const read = (name: string) => {
+    const t = transport((_path, query) => fixture[name]?.[query.propertyKeys as string]);
+    return readPrunerSettings(accessReader(t, LIMITS));
+  };
+
+  it('reads a bare property whose value is a JSON boolean, and an empty setting as null', async () => {
+    expect(await read('live')).toEqual({
+      enabled: true,
+      prune_events: false,
+      max_event_age_days: null,
+      archive_enabled: false,
+    });
+  });
+
+  it('reads a number and booleans', async () => {
+    expect(await read('pruning')).toEqual({
+      enabled: true,
+      prune_events: true,
+      max_event_age_days: 30,
+      archive_enabled: true,
+    });
+  });
+
+  it('is null when the engine names no such setting', async () => {
+    expect(await read('absent')).toBeNull();
+  });
+
+  it('keeps the settings when "enabled" is there with no value', async () => {
+    const t = transport((_path, query) => ({
+      properties: { property: { '@name': query.propertyKeys } },
+    }));
+    expect(await readPrunerSettings(accessReader(t, LIMITS))).toEqual({
+      enabled: null,
+      prune_events: null,
+      max_event_age_days: null,
+      archive_enabled: null,
+    });
+  });
+
+  it('never returns a property it was not asked for', async () => {
+    const t = transport(() => ({
+      properties: {
+        property: [
+          { '@name': 'archiverOptions', $: 'PLANTED-ATTRIBUTE' },
+          { '@name': 'enabled', $: 'true' },
+        ],
+      },
+    }));
+    const settings = await readPrunerSettings(accessReader(t, LIMITS));
+    expect(settings?.enabled).toBe(true);
+    expect(JSON.stringify(settings)).not.toContain('PLANTED');
   });
 });
 

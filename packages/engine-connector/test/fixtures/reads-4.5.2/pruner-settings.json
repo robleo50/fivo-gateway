@@ -1,0 +1,21 @@
+{
+  "note": "Made-up values in the shapes Mirth Connect 4.5.2 answers GET /api/extensions/Data%20Pruner/properties?propertyKeys=<key> with (Accept: application/json). One property is a bare object; the texts true, false and digits come as JSON booleans and numbers; a setting left empty has no \"$\"; a key the extension does not have gives properties null.",
+  "live": {
+    "enabled": { "properties": { "property": { "@name": "enabled", "$": true } } },
+    "pruneEvents": { "properties": { "property": { "@name": "pruneEvents", "$": false } } },
+    "archiveEnabled": { "properties": { "property": { "@name": "archiveEnabled", "$": "false" } } },
+    "maxEventAge": { "properties": { "property": { "@name": "maxEventAge" } } }
+  },
+  "pruning": {
+    "enabled": { "properties": { "property": { "@name": "enabled", "$": true } } },
+    "pruneEvents": { "properties": { "property": { "@name": "pruneEvents", "$": true } } },
+    "archiveEnabled": { "properties": { "property": { "@name": "archiveEnabled", "$": true } } },
+    "maxEventAge": { "properties": { "property": { "@name": "maxEventAge", "$": 30 } } }
+  },
+  "absent": {
+    "enabled": { "properties": null },
+    "pruneEvents": { "properties": null },
+    "archiveEnabled": { "properties": null },
+    "maxEventAge": { "properties": null }
+  }
+}

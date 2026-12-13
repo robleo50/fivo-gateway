@@ -21,7 +21,14 @@ import { CertificateSync } from './certificates';
 import type { HostScan } from './certificates';
 import { TlsProbeSync } from './tls-probe';
 import { AccessSync } from './access';
-import { defaultMirthHomes, isThisHost, readScanSettings, scanKeystores } from './keystore-scan';
+import {
+  defaultMirthHomes,
+  noPropertiesLog,
+  portOf,
+  readScanSettings,
+  resolvesToThisHost,
+  scanKeystores,
+} from './keystore-scan';
 import { InventorySync } from './inventory';
 import {
   RECOVERY_REFUSED_LINE,
@@ -64,6 +71,8 @@ export interface GatewayOptions {
   /** Where HTTPS_PROXY and NO_PROXY are read from. Defaults to the process environment. */
   env?: Record<string, string | undefined>;
   queueLimits?: Partial<QueueLimits>;
+  /** Test seam of the keystore scan: whether an engine's address is this machine. */
+  resolvesToThisHost?: (baseUrl: string) => Promise<boolean>;
   /** Test seams of `gateway.update`: the platform, a fake release server, the task runner. */
   update?: Pick<UpdaterOptions, 'platform' | 'installDir' | 'source' | 'run'>;
   /** Test seams of `gateway.discover_engine`: the cap, and which ports may be reached. */
@@ -187,7 +196,7 @@ export class Gateway {
       now: () => this.link.hubNow(),
       log,
       // M13 CC3b: the keystore scan of the engine's host. Local file reads only.
-      scan: (engineId) => Promise.resolve(this.#scan(engineId)),
+      scan: (engineId) => this.#scan(engineId),
       handshake: (engineId) => this.tlsProbe.handshakeCertificates(engineId),
     });
     this.inventory = new InventorySync({
@@ -316,7 +325,7 @@ export class Gateway {
    * settings file; the default install folders are tried only for an engine whose address
    * is this machine, so another host's engine never gets this host's keystore.
    */
-  #scan(engineId: string): HostScan {
+  async #scan(engineId: string): Promise<HostScan> {
     const env = this.#options.env ?? process.env;
     const settings = readScanSettings(this.#options.state, env);
     if (settings.invalid && !this.#settingsWarned) {
@@ -325,13 +334,34 @@ export class Gateway {
     }
     const engine = this.#config?.engines.find((e) => e.engine_id === engineId);
     const home = settings.mirthHomes.get(engineId);
+    // Nothing is looked up or listed while the scan is off.
+    const thisHost =
+      settings.keystoreScan &&
+      home === undefined &&
+      engine !== undefined &&
+      (await (this.#options.resolvesToThisHost ?? resolvesToThisHost)(engine.base_url));
     const homes =
-      home !== undefined
-        ? [home]
-        : engine !== undefined && isThisHost(engine.base_url)
-          ? defaultMirthHomes(process.platform, env)
-          : [];
-    return scanKeystores({ enabled: settings.keystoreScan, homes, javaHome: env.JAVA_HOME });
+      home !== undefined ? [home] : thisHost ? defaultMirthHomes(process.platform, env) : [];
+    return scanKeystores({
+      enabled: settings.keystoreScan,
+      homes,
+      javaHome: env.JAVA_HOME,
+      // A home from the settings file is taken as it is; the defaults are told apart by port.
+      httpsPort: home === undefined && engine !== undefined ? portOf(engine.base_url) : undefined,
+      onNoProperties: (found) => {
+        // Local log only: which folders were tried and why none was the engine's home.
+        this.#options.log.warn('certificates.no_properties', {
+          engine_id: engineId,
+          ...noPropertiesLog({
+            homeSetting: home !== undefined,
+            engineKnown: engine !== undefined,
+            thisHost,
+            homes,
+            found,
+          }),
+        });
+      },
+    });
   }
 
   async #onUp(): Promise<void> {

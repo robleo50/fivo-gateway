@@ -18,6 +18,20 @@
  *             extension name "Data Pruner" (plugins/datapruner/DataPrunerService.java:36)
  *             and the keys enabled, archiveEnabled, pruneEvents and maxEventAge
  *             (DataPrunerService.java:86-98).
+ *
+ * The answer's shape, as fivo-test-mirth (4.5.2) gave it on 2026-12-12 with
+ * `Accept: application/json` (values not kept; the fixture
+ * test/fixtures/reads-4.5.2/pruner-settings.json has the same shapes with made-up values):
+ *   ?propertyKeys=enabled         200 {properties:{property:{"@name","$": boolean}}}
+ *   ?propertyKeys=pruneEvents     200 {properties:{property:{"@name","$": boolean}}}
+ *   ?propertyKeys=archiveEnabled  200 {properties:{property:{"@name","$": string}}}
+ *   ?propertyKeys=maxEventAge     200 {properties:{property:{"@name"}}}   (set, but empty)
+ *   a key the extension does not have, or an unknown extension name: 200 {properties:null}
+ * So one property is a bare object, not a list of one, and the engine's JSON writer turns
+ * the texts "true", "false" and digits into JSON booleans and numbers. The name in the path
+ * is "Data Pruner" with the blank as %20; "Data+Pruner" answers {properties:null}, and the
+ * pruner's own servlet (/extensions/datapruner, plugins/datapruner/
+ * DataPrunerServletInterface.java) has status, _start and _stop only: no settings.
  */
 import type { ReadCallKey } from '../read-calls';
 import { ReadError } from './errors';
@@ -147,15 +161,23 @@ export interface PrunerSettingsRead {
   archive_enabled: boolean | null;
 }
 
-/** One property of a Java Properties answer: `{properties:{property:[{"@name","$"}]}}`. */
-function property(body: unknown, key: string): string | null {
+/** A property's value as text: the engine writes "true" and "30" as a JSON boolean and number. */
+const scalar = (value: unknown): string | null =>
+  typeof value === 'boolean' ? String(value) : str(value, 64);
+
+/**
+ * One property of a Java Properties answer: `{properties:{property:{"@name","$"}}}`, the
+ * property bare or in a list. Undefined when the answer does not name the key at all; null
+ * when it names the key with no value (a setting left empty).
+ */
+function property(body: unknown, key: string): string | null | undefined {
   const outer = obj(body);
   const inner = isObj(outer.properties) ? outer.properties : outer;
   for (const raw of list(inner.property)) {
     const entry = obj(raw);
-    if (entry['@name'] === key) return str(entry.$, 64);
+    if (entry['@name'] === key) return scalar(entry.$);
   }
-  return typeof inner[key] === 'string' ? str(inner[key], 64) : null;
+  return key in inner && !isObj(inner[key]) ? scalar(inner[key]) : undefined;
 }
 
 /**
@@ -163,17 +185,17 @@ function property(body: unknown, key: string): string | null {
  * them (the extension is absent, or the account may not read it).
  */
 export async function readPrunerSettings(r: AccessReader): Promise<PrunerSettingsRead | null> {
-  const ask = async (key: string): Promise<string | null> => {
+  const ask = async (key: string): Promise<string | null | undefined> => {
     try {
       return property(await r.json('prunerSettings', {}, { propertyKeys: key }), key);
     } catch (error) {
-      if (error instanceof ReadError) return null;
+      if (error instanceof ReadError) return undefined;
       throw error;
     }
   };
   const enabled = await ask('enabled');
-  // Not even the on/off word: the settings are not readable here.
-  if (enabled === null) return null;
+  // The on/off setting is not in the answer at all: the settings are not readable here.
+  if (enabled === undefined) return null;
   const age = int((await ask('maxEventAge')) ?? '');
   return {
     enabled: bool(enabled),

@@ -158,3 +158,92 @@ export const ComplianceFindingDetailResponseSchema = z.strictObject({
   canManage: z.boolean(),
 });
 export type ComplianceFindingDetailResponse = z.infer<typeof ComplianceFindingDetailResponseSchema>;
+
+// ---------------------------------------------------------------------------------------
+// M13 CC4g: the Access tab of the Compliance page ("CC4 engine access audit (0063)").
+// Workforce names only: no e-mail address and no phone number is stored, so none is here.
+// Counts, ids and fixed codes; never an event's attributes and never message content.
+// ---------------------------------------------------------------------------------------
+
+export const ACCESS_FAILED_LOGIN_DAYS = 7;
+export const ACCESS_COUNT_DAYS = 30;
+
+/** GET /orgs/:orgId/compliance/engines/:engineId/access. */
+export const EngineAccessParamsSchema = z.object({ orgId: Uuid, engineId: Uuid });
+
+export const EngineAccessUserSchema = z.strictObject({
+  id: Uuid,
+  mirthUserId: z.number().int().nonnegative(),
+  username: z.string(),
+  /** First and last name as the engine holds them; null when it holds neither. */
+  displayName: z.string().nullable(),
+  lastLoginAt: IsoTime.nullable(),
+  /** The account the gateway itself signs in with. */
+  isGatewayAccount: z.boolean(),
+  /** Set by an admin: an account a system uses, not one person. */
+  serviceAccount: z.boolean(),
+  /** Set when the engine's user list no longer holds the user. */
+  removedAt: IsoTime.nullable(),
+});
+export type EngineAccessUser = z.infer<typeof EngineAccessUserSchema>;
+
+const AccessWho = {
+  mirthUserId: z.number().int().nonnegative().nullable(),
+  username: z.string().nullable(),
+  displayName: z.string().nullable(),
+};
+
+export const EngineAccessResponseSchema = z.strictObject({
+  engineId: Uuid,
+  serverTime: IsoTime,
+  /** When the gateway's access pass last reached the hub; null before the first pass. */
+  lastPassAt: IsoTime.nullable(),
+  /** Whether the caller may set the service-account flag (an admin). */
+  canManage: z.boolean(),
+  users: z.array(EngineAccessUserSchema),
+  /** Failed logins of the last ACCESS_FAILED_LOGIN_DAYS days, by user and IP address. */
+  failedLogins: z.array(
+    z.strictObject({
+      ...AccessWho,
+      ipAddress: z.string().nullable(),
+      failures: z.number().int().nonnegative(),
+      lastAt: IsoTime,
+    }),
+  ),
+  /** Message access of the last ACCESS_COUNT_DAYS days, by user and action: counts only. */
+  messageAccess: z.array(
+    z.strictObject({
+      ...AccessWho,
+      action: z.string(),
+      events: z.number().int().nonnegative(),
+      lastAt: IsoTime,
+    }),
+  ),
+  /** The gateway account's own events, one count per UTC day, newest first. */
+  gatewayDaily: z.array(z.strictObject({ day: Day, events: z.number().int().nonnegative() })),
+});
+export type EngineAccessResponse = z.infer<typeof EngineAccessResponseSchema>;
+
+/** Minutes of the day in the organization's time zone, and a bit per day (bit 0 Sunday). */
+export const BusinessHoursSchema = z.strictObject({
+  start: z.number().int().min(0).max(1440),
+  end: z.number().int().min(0).max(1440),
+  days: z.number().int().min(0).max(127),
+});
+export type BusinessHoursValue = z.infer<typeof BusinessHoursSchema>;
+
+/** PUT /orgs/:orgId/compliance/business-hours: the hours, or null to clear them. */
+export const SetBusinessHoursRequestSchema = z.strictObject({
+  hours: BusinessHoursSchema.nullable(),
+});
+
+/** GET and PUT /orgs/:orgId/compliance/business-hours. */
+export const BusinessHoursResponseSchema = z.strictObject({
+  /** Null until an admin sets them: the after-hours check is off. */
+  hours: BusinessHoursSchema.nullable(),
+  /** The organization's time zone the minutes are read in; null when none is stored. */
+  timeZone: z.string().nullable(),
+  /** Whether the caller may set them (an admin). */
+  canManage: z.boolean(),
+});
+export type BusinessHoursResponse = z.infer<typeof BusinessHoursResponseSchema>;

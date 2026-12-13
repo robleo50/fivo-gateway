@@ -15,11 +15,16 @@ import { certificatePassSchema, joinCertificates } from '@fivo/protocol';
 import type { Payload } from '@fivo/protocol';
 import { CertificateSync } from '../src/certificates';
 import { readStore, sniffStore } from '../src/keystore';
+import type { HostScan } from '../src/certificates';
 import {
   defaultMirthHomes,
   isThisHost,
+  MIRTH_HOMES_MAX,
+  noPropertiesLog,
   parseProperties,
+  portOf,
   readScanSettings,
+  resolvesToThisHost,
   scanKeystores,
   SETTINGS_FILE,
 } from '../src/keystore-scan';
@@ -460,8 +465,10 @@ describe('the host scan', () => {
   });
 
   it('the default folders belong to an engine on this machine only', () => {
-    expect(defaultMirthHomes('win32', { ProgramFiles: 'D:\\Programs' })).toEqual([
+    const none = () => [];
+    expect(defaultMirthHomes('win32', { ProgramFiles: 'D:\\Programs' }, none)).toEqual([
       'D:\\Programs\\Mirth Connect',
+      'C:\\Mirth Connect',
     ]);
     expect(defaultMirthHomes('linux', {})).toEqual([
       '/opt/mirthconnect',
@@ -473,6 +480,173 @@ describe('the host scan', () => {
     expect(isThisHost(`https://${os.hostname()}:8443`)).toBe(true);
     expect(isThisHost('https://engine.example.test:8443')).toBe(false);
     expect(isThisHost('https://192.0.2.10')).toBe(false);
+  });
+
+  it('Windows: every program folder, the drive root and the folders beside them', () => {
+    const env = {
+      ProgramFiles: 'C:\\Program Files',
+      ProgramW6432: 'C:\\Program Files',
+      'ProgramFiles(x86)': 'C:\\Program Files (x86)',
+      SystemDrive: 'C:',
+    };
+    const listed: string[] = [];
+    const list = (folder: string): string[] => {
+      listed.push(folder);
+      return folder === 'C:\\Program Files'
+        ? ['Mirth Connect', 'mirth connect 4.5.2', 'Mirth Connect Administrator Launcher', 'Other']
+        : folder === 'C:\\'
+          ? ['Mirth Connect Old', 'Users']
+          : [];
+    };
+    expect(defaultMirthHomes('win32', env, list)).toEqual([
+      'C:\\Program Files\\Mirth Connect',
+      'C:\\Program Files (x86)\\Mirth Connect',
+      'C:\\Mirth Connect',
+      'C:\\Program Files\\Mirth Connect Administrator Launcher',
+      'C:\\Program Files\\mirth connect 4.5.2',
+      'C:\\Mirth Connect Old',
+    ]);
+    expect(listed).toEqual(['C:\\Program Files', 'C:\\Program Files (x86)', 'C:\\']);
+    // No environment at all (a service with a bare one): the 64-bit default and the root.
+    expect(defaultMirthHomes('win32', {}, () => [])).toEqual([
+      'C:\\Program Files\\Mirth Connect',
+      'C:\\Mirth Connect',
+    ]);
+    // The list is capped, whatever the disk holds.
+    const many = Array.from(
+      { length: 40 },
+      (_, i) => `Mirth Connect ${String(i).padStart(2, '0')}`,
+    );
+    expect(defaultMirthHomes('win32', env, () => many)).toHaveLength(MIRTH_HOMES_MAX);
+    // A folder that cannot be listed gives its fixed names only.
+    expect(defaultMirthHomes('win32', { ProgramFiles: path.join(root, 'no-such') })).toContain(
+      path.win32.join(path.join(root, 'no-such'), 'Mirth Connect'),
+    );
+  });
+
+  it('an engine named by another name of this machine is on this host', async () => {
+    const own = Object.values(os.networkInterfaces())
+      .flat()
+      .map((entry) => entry?.address)
+      .find((address): address is string => typeof address === 'string');
+    const asked: string[] = [];
+    const lookup = (addresses: string[]) => (host: string) => {
+      asked.push(host);
+      return Promise.resolve(addresses.map((address) => ({ address })));
+    };
+    // The full name of this machine, an alias, a hosts-file entry: the name resolves here.
+    expect(
+      await resolvesToThisHost('https://engine.example.test:8443', lookup(['127.0.0.1'])),
+    ).toBe(true);
+    if (own !== undefined) {
+      expect(await resolvesToThisHost('https://ENGINE.example.test:8443', lookup([own]))).toBe(
+        true,
+      );
+      // One address here and one elsewhere: the name is not this machine's alone.
+      expect(
+        await resolvesToThisHost('https://engine.example.test', lookup([own, '192.0.2.10'])),
+      ).toBe(false);
+    }
+    expect(asked.every((host) => host === 'engine.example.test')).toBe(true);
+    expect(await resolvesToThisHost('https://engine.example.test', lookup(['192.0.2.10']))).toBe(
+      false,
+    );
+    expect(await resolvesToThisHost('https://engine.example.test', lookup([]))).toBe(false);
+    expect(
+      await resolvesToThisHost('https://engine.example.test', () => Promise.reject(new Error('x'))),
+    ).toBe(false);
+    // A name that does not answer in time is not this host.
+    expect(
+      await resolvesToThisHost(
+        'https://engine.example.test',
+        () => new Promise(() => undefined),
+        20,
+      ),
+    ).toBe(false);
+    // What isThisHost knows, and a foreign address, need no lookup.
+    const never = () => Promise.reject(new Error('no lookup expected'));
+    expect(await resolvesToThisHost('https://127.0.0.1:8443', never)).toBe(true);
+    expect(await resolvesToThisHost('https://192.0.2.10:8443', lookup(['127.0.0.1']))).toBe(false);
+    expect(await resolvesToThisHost('not a url', lookup(['127.0.0.1']))).toBe(false);
+    expect(portOf('https://engine.example.test:8444')).toBe('8444');
+    expect(portOf('https://engine.example.test')).toBe('443');
+    expect(portOf('not a url')).toBeUndefined();
+  });
+
+  it('the log line of a miss names the folders tried and why, and nothing else', () => {
+    const homes = ['C:\\Program Files\\Mirth Connect', 'C:\\Mirth Connect'];
+    const line = (over: Partial<Parameters<typeof noPropertiesLog>[0]>) =>
+      noPropertiesLog({
+        homeSetting: false,
+        engineKnown: true,
+        thisHost: true,
+        homes,
+        found: 0,
+        ...over,
+      });
+    expect(line({})).toEqual({
+      reason: 'no_default_home_has_properties',
+      home_from: 'defaults',
+      tried_count: 2,
+      tried: 'C:\\Program Files\\Mirth Connect | C:\\Mirth Connect',
+      with_properties: 0,
+    });
+    expect(line({ found: 2 }).reason).toBe('no_home_on_the_engine_port');
+    expect(line({ found: 1 }).reason).toBe('no_home_on_the_engine_port');
+    expect(line({ thisHost: false, homes: [] })).toMatchObject({
+      reason: 'engine_not_on_this_host',
+      tried_count: 0,
+      tried: '',
+    });
+    expect(line({ engineKnown: false, thisHost: false, homes: [] }).reason).toBe('engine_unknown');
+    expect(line({ homeSetting: true, homes: ['D:\\Engine'] })).toMatchObject({
+      reason: 'home_setting_has_no_properties',
+      home_from: 'settings',
+      tried: 'D:\\Engine',
+    });
+    const long = line({ homes: Array<string>(40).fill(`C:\\${'x'.repeat(200)}`) });
+    expect(String(long.tried)).toHaveLength(2000);
+  });
+
+  it('two engines on one host: the home on the engine port is taken, and none on a guess', () => {
+    const second = makeCert({ cn: 'second.example.test' });
+    const other = makeJavaStore('jceks', PASSWORD, [
+      { kind: 'trusted', alias: 'second', der: second.der },
+    ]);
+    const old = home(`${PROPERTIES}\nhttps.port = 8443`, { 'appdata/keystore.jks': other });
+    const mine = home(`${PROPERTIES}\nport.base = 84\nhttps.port = \${port.base}44`, {
+      'appdata/keystore.jks': keystore(),
+    });
+    const misses: number[] = [];
+    const scan = (httpsPort: string | undefined, homes: string[]) =>
+      scanKeystores({
+        enabled: true,
+        homes,
+        httpsPort,
+        onNoProperties: (found) => misses.push(found),
+      });
+    const aliases = (result: HostScan) => result.keystore.certificates.map((c) => c.alias);
+    expect(aliases(scan('8444', [old, mine]))).not.toContain('second');
+    expect(scan('8444', [old, mine]).keystore.state).toBe('ok');
+    expect(aliases(scan('8443', [old, mine]))).toEqual(['second']);
+    // No https.port in the file is the engine's default, 8443.
+    const plain = home(PROPERTIES, { 'appdata/keystore.jks': other });
+    expect(aliases(scan('8443', [mine, plain]))).toEqual(['second']);
+    expect(misses).toEqual([]);
+    // Neither is on the engine's port: no keystore is read, and the miss says two were found.
+    expect(scan('9443', [old, mine]).keystore).toMatchObject({
+      state: 'unavailable',
+      code: 'no_properties',
+    });
+    expect(misses).toEqual([2]);
+    // One home found, on another port: it is another engine's, and is not read either.
+    expect(scan('9443', [path.join(root, 'missing'), old]).keystore.code).toBe('no_properties');
+    expect(misses).toEqual([2, 1]);
+    // With no port (a home from the settings file) the first home found is taken.
+    expect(aliases(scan(undefined, [old, mine]))).toEqual(['second']);
+    // Nothing found: the miss says so.
+    expect(scan('8443', [path.join(root, 'missing')]).keystore.code).toBe('no_properties');
+    expect(misses).toEqual([2, 1, 0]);
   });
 
   it('the pass sends keystore metadata only: no password, key or PEM in a frame or a log line', async () => {

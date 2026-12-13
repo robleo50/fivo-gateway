@@ -101,6 +101,37 @@ afterAll(async () => {
   for (const dir of folders) fs.rmSync(dir, { recursive: true, force: true });
 });
 
+describe('enroll takes a positional code that starts with a dash', () => {
+  it.each(['--made-up-code-0003', '-made-up-code-0004'])(
+    'the code %s is passed on as the code, not read as a flag',
+    async (dashed) => {
+      hub ??= await FakeHub.start();
+      hub.tokens.add(dashed);
+      const run = await enroll(undefined, () => undefined, [dashed]);
+      expect(run.code).toBe(0);
+      expect(run.state.identity()).toBeDefined();
+      expect(JSON.parse(hub.enrollBodies.at(-1) ?? '{}')).toMatchObject({ token: dashed });
+      expect(written(run)).not.toContain(dashed);
+    },
+  );
+
+  it('--json first: the code is still read from standard input, not taken from the flag', async () => {
+    const run = await enroll(piped(`${CODE}\n`, false), () => undefined, ['--json']);
+    expect(run.code).toBe(0);
+    expect(JSON.parse(hub?.enrollBodies.at(-1) ?? '{}')).toMatchObject({ token: CODE });
+  });
+
+  it('a missing --url still prints the usage and returns 2, even with a dashed code', async () => {
+    const out: string[] = [];
+    const code = await runCli(['enroll', '--made-up-code-0005'], {
+      env: { FIVO_GATEWAY_STATE: tempDir() },
+      out: (line) => void out.push(line),
+    });
+    expect(code).toBe(2);
+    expect(out.join(' ')).toContain('usage: fivo-gateway enroll');
+  });
+});
+
 describe('enroll reads the one-time code from standard input', () => {
   it('piped: one line is read, the gateway enrolls, the code is never written', async () => {
     const run = await enroll(piped(`${CODE}\r\nnot-part-of-the-code\n`, false), () => undefined);

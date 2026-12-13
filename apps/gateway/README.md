@@ -243,9 +243,17 @@ dates, key size. Private-key entries are counted and never opened. `keystore.sto
 used in memory for the store's integrity check during one scan; it is never logged, stored
 or sent, and `keystore.keypass` is never read.
 
-The engine's folder is looked for in `C:\Program Files\Mirth Connect` (Windows) or
-`/opt/mirthconnect`, `/usr/local/mirthconnect`, `/opt/connect` (Linux), and only for an
-engine whose address is this machine. Another folder, or the switch, goes in the optional
+The engine's folder is looked for, on Windows, in `Mirth Connect` under `%ProgramFiles%`,
+`%ProgramW6432%`, `%ProgramFiles(x86)%` and the root of the system drive, then in every
+folder beside those whose name starts with `Mirth Connect` (for example
+`Mirth Connect 4.5.2`); on Linux in `/opt/mirthconnect`, `/usr/local/mirthconnect` and
+`/opt/connect`. These folders are tried only for an engine whose address is this machine:
+`localhost`, a loopback address, this machine's name or one of its addresses, or a name
+that resolves to those here (its full name, an alias, a hosts-file entry). Of these folders
+the one is taken whose `conf/mirth.properties` has the port of the engine's address as its
+`https.port` (8443 when the file names none), and none when no port matches: a host can
+hold two engines, and one engine must not get the other's keystore.
+Another folder, or the switch, goes in the optional
 `settings.json` in the state folder (read at every scan, never sent to Fivo):
 
 ```json
@@ -258,6 +266,11 @@ engine whose address is this machine. Another folder, or the switch, goes in the
 `"keystoreScan": false` or `FIVO_GATEWAY_KEYSTORE_SCAN=0` turns the scan off (both stores
 then report `off`). A `settings.json` that is not valid turns it off too, with the log code
 `settings.invalid`. Where no `mirth.properties` is readable the stores report `unavailable`.
+with the code `no_properties`, and the gateway's own log gets one line,
+`certificates.no_properties`, with the reason (`engine_not_on_this_host`,
+`no_default_home_has_properties`, `no_home_on_the_engine_port`,
+`home_setting_has_no_properties`) and the folders tried. The fix is then the `mirthHome`
+setting above, with the folder that holds `conf\mirth.properties`.
 
 ### TLS handshake probe (M13 CC2)Once a day per engine, and for a channel when its revision changes, the gateway opens one TLShandshake to each of the engine's own listeners (HTTP, TCP/MLLP and Web Service listeners) andto the engine's admin server, and closes it right after the handshake. It never writes anapplication byte, so it creates no message anywhere. It records the protocol version, thecipher, the leaf certificate's fingerprint and dates, whether the chain validates and whetherthe name matches, or a fixed word (`no_tls`, `refused`, `timeout`, `dns`). The endpoints ofoutbound senders are probed only while the organization has turned partner probing on inFivo (off by default). Database, file, SFTP/FTP, JavaScript and channel connectors are neverprobed. At most 4 handshakes at once and 200 per pass, 5 seconds each.`"tlsProbe": false` in `settings.json` or `FIVO_GATEWAY_TLS_PROBE=0` turns the probe off.
 
