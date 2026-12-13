@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { ACCESS_ACTIONS } from './access';
-import { GATEWAY_LINK_STATES, GatewayLabelSchema } from './gateway-labels';
+import { AUTO_UPDATE_STAGES, GATEWAY_LINK_STATES, GatewayLabelSchema } from './gateway-labels';
 
 // M7: the read tools of /mcp (docs/design/m7-mcp-read-tools.md). The tool names, the limits,
 // the server instructions and a strict input and output schema per tool. Strict both ways:
@@ -680,6 +680,18 @@ export const AgentToolOutputSchemas = {
     /** The database's time of this read: the labels are worked out as of it. */
     asOf: Time,
     gateways: z.array(AgentGateway),
+    /**
+     * M12 E: the organization's automatic gateway updates. `stage` is off, no_release (on,
+     * but this Fivo knows no gateway release), up_to_date, test_gateways (the test gateways
+     * are being updated), other_gateways (the others, one at a time) or stopped (an update
+     * to targetVersion failed: stoppedBecauseGatewayId, which carries auto_update_stopped).
+     */
+    autoUpdate: z.strictObject({
+      enabled: z.boolean(),
+      targetVersion: Text.nullable(),
+      stage: z.enum(AUTO_UPDATE_STAGES),
+      stoppedBecauseGatewayId: Id.nullable(),
+    }),
     nextCursor: NextCursor,
   }),
   /** By row id. Stored metadata only: never a PEM body, a private key or a password. */

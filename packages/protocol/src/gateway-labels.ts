@@ -72,6 +72,8 @@ export const GATEWAY_LABEL_CODES = [
   /** From D: a recovery after expiry. Never produced before D. */
   'cert_recovered',
   'below_minimum',
+  /** From E: an automatic update to the current release failed here and the rollout stopped. */
+  'auto_update_stopped',
 ] as const;
 export type GatewayLabelCode = (typeof GATEWAY_LABEL_CODES)[number];
 
@@ -85,6 +87,7 @@ export const GATEWAY_LABEL_TITLES: Record<GatewayLabelCode, string> = {
   cert_expired: 'Certificate expired',
   cert_recovered: 'Recovered after expiry',
   below_minimum: 'Behind the hub',
+  auto_update_stopped: 'Automatic updates stopped',
 };
 
 /**
@@ -127,6 +130,39 @@ export const GATEWAY_NEW_GRACE_MINUTES = 15;
  * A link proved, or still up, later than this clears the mark.
  */
 export const GATEWAY_GOODBYE_SETTLE_SECONDS = 300;
+
+/** M12 E: where an organization's automatic gateway rollout stands. */
+export const AUTO_UPDATE_STAGES = [
+  'off',
+  'no_release',
+  'up_to_date',
+  'test_gateways',
+  'other_gateways',
+  'stopped',
+] as const;
+export type AutoUpdateStage = (typeof AUTO_UPDATE_STAGES)[number];
+
+/** GET /orgs/:orgId/gateways/auto-update: what the Gateways page shows of it. */
+export const AutoUpdateResponseSchema = z.strictObject({
+  enabled: z.boolean(),
+  /** True for an admin at organization or operator level. */
+  canManage: z.boolean(),
+  /** The release the rollout moves to (`gateway-v1.2.3`), or null. */
+  targetVersion: z.string().nullable(),
+  stage: z.enum(AUTO_UPDATE_STAGES),
+  /** Linked gateways Fivo can update: how many run the target, of how many. */
+  done: z.number().int().min(0),
+  total: z.number().int().min(0),
+  /** The gateway whose update failed; its name only for a reader who sees its row. */
+  stoppedBecause: z
+    .strictObject({ gatewayId: z.uuid(), gatewayName: z.string().nullable() })
+    .nullable(),
+});
+export type AutoUpdateResponse = z.infer<typeof AutoUpdateResponseSchema>;
+
+/** PUT /orgs/:orgId/gateways/auto-update: the organization's switch. People only. */
+export const SetAutoUpdateRequestSchema = z.strictObject({ enabled: z.boolean() });
+export type SetAutoUpdateRequest = z.infer<typeof SetAutoUpdateRequestSchema>;
 
 /** The most characters a label's next step has. */
 export const GATEWAY_LABEL_STEP_MAX = 500;

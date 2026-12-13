@@ -61,7 +61,7 @@ describe('gateway feature minimums', () => {
 });
 
 describe('gateway labels on the wire', () => {
-  it('eight codes in the order of the label table, a title for each', () => {
+  it('nine codes in the order of the label table, a title for each', () => {
     expect(GATEWAY_LABEL_CODES).toEqual([
       'enrollment_unused',
       'no_host_facts',
@@ -71,6 +71,7 @@ describe('gateway labels on the wire', () => {
       'cert_expired',
       'cert_recovered',
       'below_minimum',
+      'auto_update_stopped',
     ]);
     expect(Object.keys(GATEWAY_LABEL_TITLES)).toEqual([...GATEWAY_LABEL_CODES]);
   });
@@ -115,7 +116,17 @@ describe('gateway labels on the wire', () => {
       labels: [],
     };
     const output = AgentToolOutputSchemas.fivo_list_gateways;
-    const answer = { asOf: T, gateways: [gateway], nextCursor: null };
+    const answer = {
+      asOf: T,
+      gateways: [gateway],
+      autoUpdate: {
+        enabled: false,
+        targetVersion: null,
+        stage: 'off',
+        stoppedBecauseGatewayId: null,
+      },
+      nextCursor: null,
+    };
     expect(output.safeParse(answer).success).toBe(true);
     for (const secret of ['certPem', 'certFingerprint', 'sealingPublicKey', 'tokenHash', 'notes']) {
       expect(
