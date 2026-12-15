@@ -37,6 +37,9 @@ describe('agent tools', () => {
       'fivo_list_findings',
       'fivo_compliance_check',
       'fivo_engine_access_audit',
+      'fivo_asset_inventory',
+      'fivo_phi_flow_map',
+      'fivo_evidence_pack',
     ]);
     for (const name of AGENT_TOOL_NAMES) expect(name).toMatch(/^fivo_[a-z]+(_[a-z]+)*$/);
     expect(Object.keys(AgentToolInputSchemas)).toEqual([...AGENT_TOOL_NAMES]);
@@ -74,8 +77,11 @@ describe('agent tools', () => {
     expect(AGENT_TOOL_ERRORS).toMatchObject({
       range_too_long: 'range too long for this granularity',
       range_invalid: 'from must be before to',
+      period_invalid: 'the period must be two dates, the end on or after the start',
+      period_too_long: 'the period is at most 366 days',
+      period_in_future: 'the period must not end after today',
     });
-    expect(Object.keys(AGENT_TOOL_ERRORS)).toHaveLength(10);
+    expect(Object.keys(AGENT_TOOL_ERRORS)).toHaveLength(13);
   });
 
   it('the server instructions are the text of the design note, verbatim', () => {
@@ -113,7 +119,9 @@ describe('agent tools', () => {
         takesOrganization,
       );
       expect(schema.safeParse({ ...least, organizationId: 'x' }).success, name).toBe(false);
-      const isList = 'limit' in schema.shape;
+      // fivo_evidence_pack pages one list of a frozen document by offset and limit: no
+      // cursor, because the document it pages does not change.
+      const isList = 'limit' in schema.shape && name !== 'fivo_evidence_pack';
       expect(isList, name).toBe(
         [
           'fivo_list_engines',
@@ -127,6 +135,7 @@ describe('agent tools', () => {
           'fivo_list_gateways',
           'fivo_certificate_inventory',
           'fivo_list_findings',
+          'fivo_asset_inventory',
         ].includes(name),
       );
       if (isList) {

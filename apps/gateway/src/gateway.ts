@@ -220,6 +220,7 @@ export class Gateway {
         void this.#sendResult(makeEnvelope('result', payload, this.link.hubNow())),
       readStatus: (id) => this.#readStatus(id),
       afterControl: (id) => void this.poller.poll(id),
+      tlsProbe: (ids) => this.tlsProbe.requestFull(ids),
       update: new Updater({
         state,
         version: options.version,

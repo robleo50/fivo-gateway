@@ -269,6 +269,10 @@ export class FakeInventoryEngine {
   readonly overrides = new Map<string, unknown>();
   /** Entry ids that answer 500. */
   readonly failing = new Set<string>();
+  /** Channel ids whose definition read answers 500. */
+  readonly failingChannels = new Set<string>();
+  /** Channel ids whose definition was asked for, in order. */
+  readonly detailIds: string[] = [];
   readonly #allowList = new RuntimeAllowList({ sensitiveReads: () => [] });
 
   constructor(count = 2, destinations?: number) {
@@ -302,6 +306,13 @@ export class FakeInventoryEngine {
         // Throws for a call that is not on the runtime allow-list.
         const entry = this.#allowList.check(spec);
         this.calls.push(entry.id);
+        if (entry.id === 'read-channel') {
+          const asked = [...this.channels.keys()].find((id) => spec.path.includes(id));
+          if (asked !== undefined) {
+            this.detailIds.push(asked);
+            if (this.failingChannels.has(asked)) return { call: entry, status: 500, body: '' };
+          }
+        }
         if (this.failing.has(entry.id)) return { call: entry, status: 500, body: '' };
         const body = this.overrides.get(entry.id) ?? this.#body(entry.id, spec.path);
         if (body === undefined) return { call: entry, status: 404, body: '' };
@@ -528,6 +539,7 @@ export interface PassResult {
 
 /** A facts pass wired to a fake engine: frames and log lines are kept for the asserts. */
 export function inventoryOf(engine: FakeInventoryEngine, engineId: string, clock = { now: 1 }) {
+  const link = { up: true };
   const frames: Payload<'facts'>[] = [];
   const logs: string[] = [];
   const log = {
@@ -538,6 +550,7 @@ export function inventoryOf(engine: FakeInventoryEngine, engineId: string, clock
   const sync = new InventorySync({
     session: () => engine.session,
     send: async (payload) => {
+      if (!link.up) return false;
       frames.push(payload);
       return true;
     },
@@ -550,6 +563,7 @@ export function inventoryOf(engine: FakeInventoryEngine, engineId: string, clock
     sync,
     logs,
     clock,
+    link,
     /** Runs one pass and gives the frames it sent and the facts they join to. */
     async pass(): Promise<PassResult> {
       const from = frames.length;

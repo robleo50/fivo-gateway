@@ -332,7 +332,11 @@ describe('M8f: host facts in proof and gateway-scoped commands', () => {
       { ...command, tool: 'gateway.anything', engine_id: 'eng-1' },
     ];
     for (const body of refused) expect(commandBodySchema.safeParse(body).success).toBe(false);
-    expect(GATEWAY_TOOLS).toEqual(['gateway.update', 'gateway.discover_engine']);
+    expect(GATEWAY_TOOLS).toEqual([
+      'gateway.update',
+      'gateway.discover_engine',
+      'gateway.run_tls_probe',
+    ]);
     for (const tool of GATEWAY_TOOLS) expect(isGatewayToolName(tool)).toBe(true);
     for (const tool of TOOLS) expect(isGatewayToolName(tool)).toBe(false);
   });

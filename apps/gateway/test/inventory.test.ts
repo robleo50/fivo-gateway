@@ -630,3 +630,113 @@ const CALL_PATHS: Record<string, string> = {
   'read-server-encryption': '/api/server/encryption',
   'system-stats': '/api/system/stats',
 };
+
+describe('a channel whose definition read fails', () => {
+  const [a, b, c] = [channelId(1), channelId(2), channelId(3)];
+  /** The channel ids whose definition was read since `from`. */
+  const readSince = (engine: FakeInventoryEngine, from: number) => engine.detailIds.slice(from);
+
+  it('a: a full pass with one failure advances the mark; the next pass reads only the failed and changed channels', async () => {
+    const engine = new FakeInventoryEngine(3);
+    engine.failingChannels.add(b);
+    const inventory = inventoryOf(engine, ENGINE);
+    const first = await inventory.pass();
+    expect(engine.detailIds).toEqual([a, b, c]);
+    expect(first.facts?.details.map((d) => d.channel_id)).toEqual([a, c]);
+
+    let from = engine.detailIds.length;
+    const second = await inventory.pass();
+    expect(readSince(engine, from)).toEqual([b]);
+    expect(second.facts?.details).toEqual([]);
+
+    engine.save(c);
+    from = engine.detailIds.length;
+    await inventory.pass();
+    expect(readSince(engine, from)).toEqual([b, c]);
+    inventory.stop();
+  });
+
+  it('b: a channel read fine on day one and failing in the next full pass is read again, and no other unchanged one', async () => {
+    const engine = new FakeInventoryEngine(3);
+    const inventory = inventoryOf(engine, ENGINE);
+    await inventory.pass();
+    expect(engine.detailIds).toEqual([a, b, c]);
+
+    // Day two: the change key of b did not move, but its read fails in the full pass.
+    engine.failingChannels.add(b);
+    inventory.clock.now += FULL_REFRESH_MS;
+    let from = engine.detailIds.length;
+    await inventory.pass();
+    expect(readSince(engine, from)).toEqual([a, b, c]);
+
+    from = engine.detailIds.length;
+    await inventory.pass();
+    expect(readSince(engine, from)).toEqual([b]);
+    inventory.stop();
+  });
+
+  it('c: a channel that fails on every pass is read on every pass; the others wait for a change or 24 hours', async () => {
+    const engine = new FakeInventoryEngine(3);
+    engine.failingChannels.add(b);
+    const inventory = inventoryOf(engine, ENGINE);
+    await inventory.pass();
+    for (let n = 0; n < 3; n++) {
+      const from = engine.detailIds.length;
+      inventory.clock.now += 300_000;
+      await inventory.pass();
+      expect(readSince(engine, from)).toEqual([b]);
+    }
+    engine.save(a);
+    let from = engine.detailIds.length;
+    await inventory.pass();
+    expect(readSince(engine, from)).toEqual([a, b]);
+
+    inventory.clock.now += FULL_REFRESH_MS;
+    from = engine.detailIds.length;
+    await inventory.pass();
+    expect(readSince(engine, from)).toEqual([a, b, c]);
+    from = engine.detailIds.length;
+    await inventory.pass();
+    expect(readSince(engine, from)).toEqual([b]);
+    inventory.stop();
+  });
+
+  it('d: a full pass whose frames were not sent does not advance the mark; the next pass is full again', async () => {
+    const engine = new FakeInventoryEngine(3);
+    engine.failingChannels.add(b);
+    const inventory = inventoryOf(engine, ENGINE);
+    inventory.link.up = false;
+    const down = await inventory.pass();
+    expect(down.frames).toEqual([]);
+    expect(engine.detailIds).toEqual([a, b, c]);
+
+    inventory.link.up = true;
+    const from = engine.detailIds.length;
+    await inventory.pass();
+    expect(readSince(engine, from)).toEqual([a, b, c]);
+    // The frames went out this time: the mark advanced and only b is read.
+    const next = engine.detailIds.length;
+    await inventory.pass();
+    expect(readSince(engine, next)).toEqual([b]);
+    inventory.stop();
+  });
+
+  it('e: a failed channel that recovers has its details sent once and is then left alone', async () => {
+    const engine = new FakeInventoryEngine(3);
+    engine.failingChannels.add(b);
+    const inventory = inventoryOf(engine, ENGINE);
+    await inventory.pass();
+    engine.failingChannels.delete(b);
+
+    let from = engine.detailIds.length;
+    const recovered = await inventory.pass();
+    expect(readSince(engine, from)).toEqual([b]);
+    expect(recovered.facts?.details.map((d) => d.channel_id)).toEqual([b]);
+
+    from = engine.detailIds.length;
+    const quiet = await inventory.pass();
+    expect(readSince(engine, from)).toEqual([]);
+    expect(quiet.facts?.details).toEqual([]);
+    inventory.stop();
+  });
+});

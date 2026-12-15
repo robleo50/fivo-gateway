@@ -431,6 +431,130 @@ describe('TlsProbeSync', () => {
     expect(listeners.map((l) => l.connections)).toEqual(listeners.map(() => 1));
   });
 
+  // M14 CC7: `gateway.run_tls_probe`, the watcher's request for a re-run.
+  const HOUR = 60 * 60 * 1000;
+  const listenerChannel = (
+    port: number,
+    more: ReturnType<typeof connector>[] = [],
+  ): ProbeChannel => ({
+    channel_id: CH_A,
+    enabled: true,
+    connectors: [connector(0, 'TCP Listener', { host: '0.0.0.0', port }), ...more],
+  });
+
+  it('runs the full pass again on request, at most once an hour per engine, and does not double the daily pass', async () => {
+    const listener = await plainServer();
+    const { sync, state, passes } = harness();
+    const keys = new Map([[CH_A, 'rev-1']]);
+    await sync.run('engine-1', keys, [listenerChannel(listener.port)]);
+    expect(listener.connections).toBe(1);
+
+    // Within the hour of the first full pass: nothing is probed.
+    state.now += 10 * 60 * 1000;
+    expect(sync.requestFull(['engine-1'])).toEqual({
+      accepted: [],
+      skipped: [{ engine_id: 'engine-1', code: 'rate_limited' }],
+    });
+    await sync.idle('engine-1');
+    expect(listener.connections).toBe(1);
+
+    // Two hours on: accepted, and the same full pass runs over the same targets.
+    state.now += 2 * HOUR;
+    expect(sync.requestFull(['engine-1'])).toEqual({ accepted: ['engine-1'], skipped: [] });
+    await sync.idle('engine-1');
+    expect(listener.connections).toBe(2);
+    expect(passes()).toHaveLength(2);
+    expect(passes()[1]).toMatchObject({ full: true, complete: true, partner: false });
+
+    // A second request within the hour probes nothing, whatever the hub asks.
+    state.now += 30 * 60 * 1000;
+    expect(sync.requestFull(['engine-1', 'engine-1']).accepted).toEqual([]);
+    await sync.idle('engine-1');
+    expect(listener.connections).toBe(2);
+    expect(passes()).toHaveLength(2);
+
+    // The daily slot moved on with the requested pass: the day's pass is not made twice.
+    state.now += 3 * HOUR;
+    await sync.run('engine-1', keys, []);
+    expect(listener.connections).toBe(2);
+    expect(passes()).toHaveLength(2);
+  });
+
+  it('answers not_ready after a restart and sends nothing, so no stored probe row is marked as gone', async () => {
+    const { sync, frames, state } = harness();
+    const before = tls13.connections;
+    // No inventory pass since the start: the targets are not in memory.
+    expect(sync.requestFull(['engine-1'])).toEqual({
+      accepted: [],
+      skipped: [{ engine_id: 'engine-1', code: 'not_ready' }],
+    });
+    await sync.idle('engine-1');
+    expect(frames).toHaveLength(0);
+    expect(tls13.connections).toBe(before);
+
+    // The gateway's own switch off: probe_off, and still nothing.
+    state.enabled = false;
+    await sync.run('engine-1', new Map([[CH_A, 'rev-1']]), []);
+    expect(sync.requestFull(['engine-1'])).toEqual({
+      accepted: [],
+      skipped: [{ engine_id: 'engine-1', code: 'probe_off' }],
+    });
+    await sync.idle('engine-1');
+    expect(frames).toHaveLength(0);
+    expect(tls13.connections).toBe(before);
+  });
+
+  it('never probes a partner endpoint on a requested pass while the switch is off', async () => {
+    const listener = await plainServer();
+    const partner = await tlsServer(cert);
+    const channel = listenerChannel(listener.port, [
+      connector(1, 'HTTP Sender', { host: 'localhost', port: partner.port, scheme: 'https' }),
+    ]);
+    const { sync, state, passes } = harness();
+    await sync.run('engine-1', new Map([[CH_A, 'rev-1']]), [channel]);
+    state.now += 2 * HOUR;
+    expect(sync.requestFull(['engine-1']).accepted).toEqual(['engine-1']);
+    await sync.idle('engine-1');
+    expect(passes()).toHaveLength(2);
+    expect(passes()[1]).toMatchObject({ full: true, partner: false });
+    expect(passes()[1]?.probes.map((p) => p.direction)).toEqual(['listener', 'listener']);
+    expect(partner.connections).toBe(0);
+  });
+
+  it('waits its turn behind a running pass and is dropped when that pass was a full one', async () => {
+    // A plain listener answers nothing, so a pass over it lasts the handshake timeout.
+    const listener = await plainServer();
+    const { sync, state, passes } = harness();
+    const channel = listenerChannel(listener.port);
+    await sync.run('engine-1', new Map([[CH_A, 'rev-1']]), [channel]);
+    expect(listener.connections).toBe(1);
+
+    // A partial pass (one changed channel) is running when the request arrives.
+    state.now += 2 * HOUR;
+    const partial = sync.run('engine-1', new Map([[CH_A, 'rev-2']]), [channel]);
+    await new Promise((resolve) => setTimeout(resolve, TIMEOUT / 4));
+    expect(listener.connections).toBe(2);
+    expect(sync.requestFull(['engine-1']).accepted).toEqual(['engine-1']);
+    // Not at once: the requested pass has not started while the partial one runs.
+    await new Promise((resolve) => setTimeout(resolve, TIMEOUT / 4));
+    expect(listener.connections).toBe(2);
+    await partial;
+    await sync.idle('engine-1');
+    expect(listener.connections).toBe(3);
+    expect(passes().map((pass) => pass.full)).toEqual([true, false, true]);
+
+    // The daily full pass is running when a request arrives: the request is accepted, and
+    // dropped when its turn comes, because that pass made the handshakes.
+    state.now += 25 * HOUR;
+    const daily = sync.run('engine-1', new Map([[CH_A, 'rev-2']]), []);
+    await new Promise((resolve) => setTimeout(resolve, TIMEOUT / 4));
+    expect(sync.requestFull(['engine-1']).accepted).toEqual(['engine-1']);
+    await daily;
+    await sync.idle('engine-1');
+    expect(listener.connections).toBe(4);
+    expect(passes().map((pass) => pass.full)).toEqual([true, false, true, true]);
+  });
+
   it('hands the leaf certificate to the certificates frame with source handshake', async () => {
     const { sync } = harness();
     await sync.run('engine-1', new Map(), []);

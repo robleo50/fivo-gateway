@@ -34,7 +34,9 @@ import {
   ROLLBACK_CONFLICT_SENTENCE,
   ROLLBACK_TOOL,
   rollbackArgsSchema,
+  runTlsProbeArgsSchema,
   HALT_TOOL,
+  RUN_TLS_PROBE_TOOL,
   isConnectorTool,
   metaDataIdSchema,
   channelIdSchema,
@@ -112,6 +114,12 @@ export interface RunnerDeps {
       commandId: string,
     ) => Promise<Omit<Payload<'result'>, 'command_id' | 'at'>>;
   };
+  /**
+   * `gateway.run_tls_probe` (M14 CC7): runs the existing TLS probe pass again for engines
+   * of this gateway. Without it the tool is not on the allowlist. It is handed engine ids
+   * that are in this gateway's config, and nothing else.
+   */
+  tlsProbe?: (engineIds: string[]) => Record<string, unknown>;
   /** M10 AC2a: the live read commands (`read.*`). Without it they are not on the allowlist. */
   reads?: ReadRunner;
   /** M10 AC5: the backup commands (`backup.*`). Without it they are not on the allowlist. */
@@ -165,6 +173,12 @@ export class CommandRunner {
         outcome = await this.#deps.update.run(command.args);
       } else if (command.tool === 'gateway.discover_engine' && this.#deps.discover !== undefined) {
         outcome = await this.#deps.discover.run(command.args, command.id);
+      } else if (command.tool === RUN_TLS_PROBE_TOOL && this.#deps.tlsProbe !== undefined) {
+        // The answer (accepted ids and fixed codes) goes out before the handshakes run.
+        outcome = {
+          status: 'ok',
+          data: this.#deps.tlsProbe(runTlsProbeArgsSchema.parse(command.args).engine_ids),
+        };
       } else if (command.engine_id === undefined) {
         outcome = { status: 'failed', reason: 'engine_error' };
       } else if (isBackupCommand(command.tool) && this.#deps.backups !== undefined) {
@@ -228,6 +242,18 @@ export class CommandRunner {
     deps.state.write(FILES.seen, JSON.stringify(Object.fromEntries(this.#seen)), 0o600);
     // 5. On the allowlist. A gateway tool: its own checks, in their order.
     if (gatewayTool) {
+      // M14 CC7: read-only, and its arguments are strict: engine ids, every one of them an
+      // engine in this gateway's config. Any other key (a host, a port, a flag), another
+      // gateway's engine or an unknown one refuses the whole command.
+      if (command.tool === RUN_TLS_PROBE_TOOL) {
+        if (deps.tlsProbe === undefined) return refuse('tool_not_allowed');
+        const args = runTlsProbeArgsSchema.safeParse(command.args);
+        if (!args.success) return refuse('bad_args');
+        if (!args.data.engine_ids.every((one) => deps.engine(one) !== undefined)) {
+          return refuse('unknown_engine');
+        }
+        return { command };
+      }
       const handler =
         command.tool === 'gateway.update'
           ? deps.update

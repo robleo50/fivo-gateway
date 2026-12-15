@@ -44,6 +44,11 @@ export * from './gateway-labels';
 export * from './approvals';
 // M13 CC1e: compliance findings for people (the routes and the Compliance page).
 export * from './compliance';
+// M14 CC5: asset inventory, the PHI flow map and the supported-versions list.
+export * from './supported-engine-versions';
+export * from './asset-inventory';
+// M14 CC8: the evidence pack (the document, its statement, caps and route shapes).
+export * from './evidence-pack';
 export * from './alert-rules';
 // M10 AC2a: the live engine reads (read commands, args and result field lists).
 export * from './engine-reads';
@@ -799,6 +804,125 @@ export const AuditResponseSchema = z.strictObject({
 });
 export type AuditResponse = z.infer<typeof AuditResponseSchema>;
 
+/** Why a chain check failed (packages/audit VerifyReason). */
+export const AUDIT_VERIFY_REASONS = [
+  'hash_mismatch',
+  'prev_hash_mismatch',
+  'seq_gap',
+  'head_mismatch',
+  'head_missing',
+  'checkpoint_signature_invalid',
+  'checkpoint_untrusted_key',
+  'checkpoint_link_broken',
+  'checkpoint_mismatch',
+] as const;
+export type AuditVerifyReason = (typeof AUDIT_VERIFY_REASONS)[number];
+
+/** The audit retention of an organization, in whole days (M14 CC6, 0066). */
+export const RETENTION_AUDIT_DAYS = { min: 2190, max: 10950, default: 2190 } as const;
+
+/** GET and PUT /orgs/:orgId/settings/retention answer this. */
+export const RetentionSettingResponseSchema = z.strictObject({
+  retentionAuditDays: z.number().int(),
+  range: z.strictObject({ min: z.number().int(), max: z.number().int() }),
+  /** When the organization's settings were last changed; null when never. */
+  updatedAt: IsoTime.nullable(),
+  /** True for an admin at organization or operator level. */
+  canEdit: z.boolean(),
+});
+export type RetentionSettingResponse = z.infer<typeof RetentionSettingResponseSchema>;
+
+/**
+ * PUT /orgs/:orgId/settings/retention: an admin at organization or operator level. 400 with
+ * reason `retention_out_of_range` outside 2190 to 10950 whole days.
+ */
+export const SetRetentionRequestSchema = z.strictObject({
+  retentionAuditDays: z.number(),
+});
+export type SetRetentionRequest = z.infer<typeof SetRetentionRequestSchema>;
+
+/** How often the compliance watcher runs for an organization, in whole hours (M14 CC7, 0067). */
+export const COMPLIANCE_WATCH_HOURS = { min: 1, max: 168, default: 24 } as const;
+
+/** The fixed codes a watcher run ends with when its outcome is `error`. */
+export const COMPLIANCE_WATCH_ERROR_CODES = ['run_failed', 'run_interrupted'] as const;
+
+/** One watcher run: times, counts and fixed codes only. */
+export const ComplianceWatchRunSchema = z.strictObject({
+  startedAt: IsoTime,
+  /** Null while the run is under way. */
+  finishedAt: IsoTime.nullable(),
+  outcome: z.enum(['ok', 'error']).nullable(),
+  errorCode: z.string().max(32).nullable(),
+  enginesChecked: z.number().int(),
+  /** Gateways asked to run their TLS probe pass again. */
+  probesRequested: z.number().int(),
+  /** Gateways not asked, per reason; their engines were checked on stored facts. */
+  gatewaysOffline: z.number().int(),
+  gatewaysOutdated: z.number().int(),
+  gatewaysRevoked: z.number().int(),
+  findingsOpened: z.number().int(),
+  findingsResolved: z.number().int(),
+});
+export type ComplianceWatchRun = z.infer<typeof ComplianceWatchRunSchema>;
+
+/** GET and PUT /orgs/:orgId/settings/compliance-watch answer this. */
+export const ComplianceWatchSettingResponseSchema = z.strictObject({
+  complianceWatchHours: z.number().int(),
+  range: z.strictObject({ min: z.number().int(), max: z.number().int() }),
+  /** True for an admin at organization or operator level. */
+  canEdit: z.boolean(),
+  /** The newest run, or null when the watcher has not run for the organization yet. */
+  lastRun: ComplianceWatchRunSchema.nullable(),
+});
+export type ComplianceWatchSettingResponse = z.infer<typeof ComplianceWatchSettingResponseSchema>;
+
+/**
+ * PUT /orgs/:orgId/settings/compliance-watch: an admin at organization or operator level.
+ * 400 with reason `compliance_watch_out_of_range` outside 1 to 168 whole hours.
+ */
+export const SetComplianceWatchRequestSchema = z.strictObject({
+  complianceWatchHours: z.number(),
+});
+export type SetComplianceWatchRequest = z.infer<typeof SetComplianceWatchRequestSchema>;
+
+/**
+ * What each compliance check found, in plain words: our own fixed text, for the alert of a
+ * finding and its notification. Never evidence.
+ */
+export const COMPLIANCE_CHECK_TITLES: Readonly<Record<string, string>> = {
+  'access.failed_login_burst': 'Many failed logins within an hour',
+  'access.default_admin': 'The default admin account is in use',
+  'access.shared_account': 'An account is used from several addresses',
+  'access.dormant_account': 'An account has not been used for 90 days',
+  'access.after_hours': 'Logins outside business hours',
+  'access.event_retention_short': 'The engine keeps its events for less than the retention period',
+  'access.mfa_not_reported': 'Multi-factor authentication is not reported',
+  'cert.expiring': 'Certificate expires within 30 days',
+  'cert.expired': 'Certificate has expired',
+  'cert.expired_unused': 'Expired certificates left on the engine',
+  'cert.weak_key': 'Certificate has a weak key or signature',
+  'cert.inventory_partial': 'Certificate inventory is incomplete',
+  'engine.encryption_key_short': 'Encryption key is shorter than 256 bits',
+  'engine.export_unencrypted': 'Exports are not encrypted',
+  'engine.properties_unencrypted': 'Stored properties are not encrypted',
+  'engine.smtp_plaintext': 'SMTP is sent without encryption',
+  'engine.auto_logoff_off': 'Administrator auto-logout is off or over 15 minutes',
+  'engine.login_notification_off': 'Login notification is off',
+  'engine.gateway_uses_admin': 'The gateway signs in with an admin account',
+  'engine.unsupported_version': 'The engine version is not supported',
+  'tls.plaintext_phi': 'A connection is not encrypted',
+  'tls.plaintext': 'A connection without patient data is not encrypted',
+  'tls.old_version': 'A connection uses an old TLS version',
+  'tls.weak_cipher': 'A connection uses a weak cipher',
+  'tls.config_mismatch': 'A connector setting and its handshake disagree',
+  'tls.chain_invalid': 'A certificate chain is not valid',
+  'tls.admin_plain_http': 'The engine admin server answers without TLS',
+};
+/** The title of a check, or fixed words for an id this build does not know. */
+export const complianceCheckTitle = (checkId: string | null): string =>
+  (checkId === null ? undefined : COMPLIANCE_CHECK_TITLES[checkId]) ?? 'Compliance check';
+
 /** GET /orgs/:orgId/audit/verify: the whole chain of the organization, walked now. */
 export const AuditVerifyResponseSchema = z.strictObject({
   ok: z.boolean(),
@@ -808,6 +932,13 @@ export const AuditVerifyResponseSchema = z.strictObject({
   headSeq: z.number().int().nonnegative(),
   /** The first seq at which the chain is broken; null when ok. */
   firstBrokenSeq: z.number().int().positive().nullable(),
+  /** Why it is broken, as a fixed code; null when ok. */
+  reason: z.enum(AUDIT_VERIFY_REASONS).nullable(),
+  /**
+   * M14 CC6: the signed checkpoint the check started from, when events up to `seq` were
+   * removed under the retention policy; null for a trail that still starts at 1.
+   */
+  checkpoint: z.strictObject({ seq: z.number().int().positive(), createdAt: IsoTime }).nullable(),
 });
 export type AuditVerifyResponse = z.infer<typeof AuditVerifyResponseSchema>;
 
@@ -931,8 +1062,42 @@ export const ALERT_KINDS = [
   'cert_pin_change',
   'gateway_attention',
   'cert_expiry',
+  'compliance_finding',
+  'audit_chain_broken',
 ] as const;
 export const AlertKindSchema = z.enum(ALERT_KINDS);
+
+/**
+ * The words people read about an audit_chain_broken alert (0069), in the app and in a
+ * notification. Our own fixed sentences: never event content, a name or a hash.
+ */
+export const AUDIT_CHAIN_ALERT_TEXT = {
+  /** The chain did not verify: a row, a link or the head does not match. */
+  broken: "The organization's audit trail failed its daily check.",
+  /** The reason is about keys: not verified, which is not proof of a change. */
+  unverified:
+    "The organization's audit trail could not be verified by its daily check: a checkpoint is signed by a key the worker does not trust, or the worker has no trusted key set (AUDIT_CHECKPOINT_PUBLIC_KEYS).",
+  action: 'Do not change the database. Contact the Fivo operator.',
+  resolved: "A later daily check of the organization's audit trail was clean.",
+  noCleanCheck: 'none recorded',
+} as const;
+
+/** The numbers an audit_chain_broken alert carries in `observed`, read defensively. */
+export function auditChainObserved(observed: Record<string, unknown>): {
+  firstBrokenSeq: number | null;
+  unverified: boolean;
+  /** Null when no clean check is recorded. */
+  lastOkAt: Date | null;
+} {
+  const n = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  const first = n(observed.first_broken_seq);
+  const lastOk = n(observed.last_ok_at);
+  return {
+    firstBrokenSeq: first !== null && first > 0 ? first : null,
+    unverified: observed.unverified === 1,
+    lastOkAt: lastOk !== null && lastOk > 0 ? new Date(lastOk * 1000) : null,
+  };
+}
 export type AlertKindName = z.infer<typeof AlertKindSchema>;
 export const AlertSeveritySchema = z.enum(['warning', 'critical']);
 export const AlertStatusSchema = z.enum(['pending', 'firing', 'acknowledged', 'resolved']);
@@ -988,6 +1153,16 @@ export const AlertRuleParamsSchemas = {
       includeJavaTruststore: z.boolean().default(false),
     })
     .refine((params) => params.criticalDays < params.warnDays, { path: ['criticalDays'] }),
+  /**
+   * M14 CC7: one alert per open compliance finding of severity high (the rule's severity)
+   * or critical (always critical). No numbers: the findings decide.
+   */
+  compliance_finding: z.strictObject({}),
+  /**
+   * M14 (0069): the organization's audit chain failed its daily check. No numbers: the
+   * latest run of the check decides. Organization scope only.
+   */
+  audit_chain_broken: z.strictObject({}),
 } as const;
 export type AlertRuleParams = {
   [K in AlertKindName]: z.infer<(typeof AlertRuleParamsSchemas)[K]>;
@@ -1001,7 +1176,7 @@ export const AlertSummarySchema = z.strictObject({
   kind: AlertKindSchema,
   severity: AlertSeveritySchema,
   status: AlertStatusSchema,
-  targetType: z.enum(['channel', 'engine', 'gateway']),
+  targetType: z.enum(['channel', 'engine', 'gateway', 'organization']),
   engineId: Uuid.nullable(),
   engineName: z.string().nullable(),
   channelRowId: Uuid.nullable(),
@@ -1023,6 +1198,10 @@ export const AlertSummarySchema = z.strictObject({
   flapCount: Count,
   /** The observed number and the rule's threshold, when the kind has them. */
   observed: z.record(z.string(), z.number()),
+  /** A compliance_finding alert: the finding it stands for. Null for every other kind. */
+  findingId: Uuid.nullable(),
+  /** That finding's check id; null when the finding is not the caller's to read. */
+  checkId: z.string().max(64).nullable(),
 });
 export type AlertSummary = z.infer<typeof AlertSummarySchema>;
 

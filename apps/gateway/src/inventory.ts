@@ -229,6 +229,7 @@ export class InventorySync {
     const read = new Map<string, string>();
     const probeChannels: ProbeChannel[] = [];
     let failed = 0;
+    const failedIds: string[] = [];
     for (const [channelId, key] of list.changeKeys) {
       if (!full && memory.sent.get(channelId) === key) continue;
       try {
@@ -247,6 +248,7 @@ export class InventorySync {
       } catch {
         // This channel is read again on the next pass; the rest of the pass still goes out.
         failed++;
+        failedIds.push(channelId);
       }
     }
     let frames: Payload<'facts'>[];
@@ -314,7 +316,10 @@ export class InventorySync {
       if (!list.changeKeys.has(id)) memory.enabled.delete(id);
     }
     for (const [id, key] of read) memory.sent.set(id, key);
-    if (full && failed === 0) memory.fullAt = startedAt;
+    // A channel whose read failed must be read again on the next pass: forget what an earlier
+    // pass recorded for it, or its unchanged key would make the next pass skip it.
+    for (const id of failedIds) memory.sent.delete(id);
+    if (full) memory.fullAt = startedAt;
     log.info('facts.sent', {
       engine_id: engineId,
       channels: list.channels.length,

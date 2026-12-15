@@ -105,8 +105,8 @@ export const TLS_PROBES_MAX = 200;
 export const TLS_PROBE_TIMEOUT_MS = 5000;
 /** A full pass of an engine runs once a day. */
 export const TLS_PROBE_INTERVAL_MS = 24 * 60 * 60 * 1000;
-/** History rows are kept this long (the worker prunes them). */
-export const TLS_PROBE_HISTORY_DAYS = 90;
+// History rows are kept for the organization's audit retention (alert_settings
+// .retention_audit_days, 0066); the worker's daily retention pass prunes them (M14 CC6).
 
 const time = z.number().int().nonnegative();
 /** A Mirth channel id. */

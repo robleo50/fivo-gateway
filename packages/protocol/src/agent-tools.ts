@@ -1,6 +1,16 @@
 import { z } from 'zod';
 import { ACCESS_ACTIONS } from './access';
+import {
+  ASSET_CLASSIFICATIONS,
+  ASSET_CRITICALITIES,
+  FLOW_MAP_LIMITS,
+  FlowEdgeSchema,
+  FlowNodeSchema,
+  FlowPlaintextExitSchema,
+} from './asset-inventory';
 import { AUTO_UPDATE_STAGES, GATEWAY_LINK_STATES, GatewayLabelSchema } from './gateway-labels';
+import { EvidencePackToolInputSchema, EvidencePackToolOutputSchema } from './evidence-pack';
+import { ENGINE_VERSION_SUPPORT } from './supported-engine-versions';
 
 // M7: the read tools of /mcp (docs/design/m7-mcp-read-tools.md). The tool names, the limits,
 // the server instructions and a strict input and output schema per tool. Strict both ways:
@@ -78,6 +88,11 @@ export const AGENT_TOOL_NAMES = [
   'fivo_compliance_check',
   // M13 CC4: the engine access audit (docs/design/m13-compliance-evidence.md).
   'fivo_engine_access_audit',
+  // M14 CC5: asset inventory and the PHI flow map (openspec change m14-inventory-map-evidence-pack).
+  'fivo_asset_inventory',
+  'fivo_phi_flow_map',
+  // M14 CC8: the evidence pack (stored by id, or an unstored draft for a period).
+  'fivo_evidence_pack',
 ] as const;
 export type AgentToolName = (typeof AGENT_TOOL_NAMES)[number];
 
@@ -106,6 +121,10 @@ export const AGENT_TOOL_ERRORS = {
   range_too_long: 'range too long for this granularity',
   /** A history range whose `from` is not before its `to` (slice 9b). */
   range_invalid: 'from must be before to',
+  /** A period the evidence pack tool refuses (CC8): the reason, so an agent can fix it. */
+  period_invalid: 'the period must be two dates, the end on or after the start',
+  period_too_long: 'the period is at most 366 days',
+  period_in_future: 'the period must not end after today',
 } as const;
 export type AgentToolErrorCode = keyof typeof AGENT_TOOL_ERRORS;
 
@@ -122,8 +141,12 @@ fivo_channel_statistics to find channels with errors or a queue, fivo_list_gatew
 which gateways need attention and what to do next, fivo_certificate_inventory for the
 certificates of the engines and which expire soon, fivo_compliance_check for the open
 compliance findings per area with their evidence (fivo_list_findings lists them all),
-fivo_engine_access_audit for who signed in to an engine and who looked at messages, and
-the list and get tools for detail.
+fivo_engine_access_audit for who signed in to an engine and who looked at messages,
+fivo_asset_inventory for which channels carry patient data, how critical they are and who
+owns them, fivo_phi_flow_map for how data flows between channels and out to other systems,
+fivo_evidence_pack for a stored evidence pack or a draft of one for a period (evidence for
+the organization's own program, never a certification), and the list and get tools for
+detail.
 
 What you cannot do: nothing here starts, stops, deploys or changes anything, and no tool
 returns message content or patient data. If the user asks for a change, say that it must be
@@ -265,6 +288,8 @@ const AlertKind = z.enum([
   'cert_pin_change',
   'gateway_attention',
   'cert_expiry',
+  'compliance_finding',
+  'audit_chain_broken',
 ]);
 const AlertSeverity = z.enum(['warning', 'critical']);
 const AlertStatus = z.enum(['pending', 'firing', 'acknowledged', 'resolved']);
@@ -277,7 +302,7 @@ const AgentAlert = z.strictObject({
   kind: AlertKind,
   severity: AlertSeverity,
   status: AlertStatus,
-  targetType: z.enum(['channel', 'engine', 'gateway']),
+  targetType: z.enum(['channel', 'engine', 'gateway', 'organization']),
   engineId: Id.nullable(),
   engineName: Text.nullable(),
   channelRowId: Id.nullable(),
@@ -296,6 +321,10 @@ const AgentAlert = z.strictObject({
   noDataSince: Time.nullable(),
   /** The observed number and the rule's threshold, for the kinds that have them. */
   observed: z.record(z.string().max(32), z.number()),
+  /** A compliance_finding alert: the finding it stands for (see fivo_compliance_check). */
+  findingId: Id.nullable(),
+  /** That finding's check id, for example tls.plaintext_phi; null when it cannot be read. */
+  checkId: Text.nullable(),
 });
 
 // ---------------------------------------------------------------------------------------
@@ -475,6 +504,20 @@ export const AgentToolInputSchemas = {
     /** The period, in days back from now: 30 unless given, at most a year. */
     days: z.number().int().min(1).max(ACCESS_AUDIT_MAX_DAYS).default(ACCESS_AUDIT_DEFAULT_DAYS),
   }),
+  fivo_asset_inventory: z.strictObject({
+    organizationId,
+    /** One engine; without it, every engine of the organization. */
+    engineId: Id.optional(),
+    limit,
+    cursor,
+  }),
+  fivo_phi_flow_map: z.strictObject({
+    organizationId,
+    /** One engine; without it, the engines of the organization (the first 25 by id). */
+    engineId: Id.optional(),
+  }),
+  /** Exactly one of packId and period; section, offset and limit page one list. */
+  fivo_evidence_pack: EvidencePackToolInputSchema,
 } as const satisfies Record<AgentToolName, z.ZodType>;
 
 // ---------------------------------------------------------------------------------------
@@ -871,6 +914,86 @@ export const AgentToolOutputSchemas = {
     /** The findings of the access area that are not resolved. */
     findings: z.array(AgentFinding).max(50),
   }),
+  /**
+   * What people set and what agents proposed, from stored rows. Owners are member ids,
+   * never names; a proposal's rationale is never returned. Evidence, not a statement that
+   * anything is compliant.
+   */
+  fivo_asset_inventory: z.strictObject({
+    asOf: Time,
+    engines: z
+      .array(
+        z.strictObject({
+          id: Id,
+          name: Text,
+          /** The product key and version from the engine's stored facts; null until stored. */
+          product: Text.nullable(),
+          version: Text.nullable(),
+          /** Against the supported-versions list kept by Fivo; null while no version is stored. */
+          versionSupport: z.enum(ENGINE_VERSION_SUPPORT).nullable(),
+          criticality: z.enum(ASSET_CRITICALITIES).nullable(),
+          ownerId: Id.nullable(),
+        }),
+      )
+      .max(200),
+    channels: z.array(
+      z.strictObject({
+        id: Id,
+        engineId: Id,
+        name: Text,
+        enabled: z.boolean(),
+        /** What counts: the person's choice, or phi while nobody set one. */
+        classification: z.enum(ASSET_CLASSIFICATIONS),
+        setByPerson: z.boolean(),
+        criticality: z.enum(ASSET_CRITICALITIES).nullable(),
+        ownerId: Id.nullable(),
+        /** The open proposal waiting for a person, without its rationale. */
+        openProposal: z
+          .strictObject({
+            id: Id,
+            classification: z.enum(ASSET_CLASSIFICATIONS),
+            criticality: z.enum(ASSET_CRITICALITIES),
+            proposedByAgentId: Id,
+            createdAt: Time,
+          })
+          .nullable(),
+      }),
+    ),
+    nextCursor: NextCursor,
+  }),
+  /**
+   * The flow map derived from the stored inventory at the time of the call: nothing is
+   * guessed, and routing done in channel code is not on it (note).
+   */
+  fivo_phi_flow_map: z.strictObject({
+    asOf: Time,
+    /** The engine asked for, or null for the organization. */
+    engineId: Id.nullable(),
+    note: z.string().max(1024),
+    engines: z
+      .array(
+        z.strictObject({
+          engineId: Id,
+          /** When the engine's inventory was last stored; null: none yet, the map is empty. */
+          inventoryAsOf: Time.nullable(),
+          nodes: z.array(FlowNodeSchema).max(FLOW_MAP_LIMITS.toolMaxEdges * 2),
+          edges: z.array(FlowEdgeSchema).max(FLOW_MAP_LIMITS.toolMaxEdges),
+          truncated: z.boolean(),
+          channelCount: Count,
+          connectorCount: Count,
+        }),
+      )
+      .max(FLOW_MAP_LIMITS.toolMaxEngines),
+    /** Channels that count as PHI with an outbound connector whose last probe found no TLS. */
+    plaintextPhiExits: z.array(FlowPlaintextExitSchema),
+    /** True: more engines than one answer covers; ask per engine. */
+    truncated: z.boolean(),
+  }),
+  /**
+   * A stored evidence pack or a draft (M14 CC8, evidence-pack.ts): never a person's name,
+   * an exception's reason or a compensating control's text.
+   */
+  fivo_evidence_pack: EvidencePackToolOutputSchema,
 } as const satisfies Record<AgentToolName, z.ZodType>;
 
 /** What a tool takes once its input schema has run (defaults filled in). */

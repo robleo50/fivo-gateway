@@ -1,7 +1,9 @@
 /**
  * The TLS handshake probe (M13 CC2, docs/design/m13-compliance-evidence.md, "CC2 encryption
- * per connection (0062)"): once a day per engine, and for one channel when its revision
- * changed.
+ * per connection (0062)"): once a day per engine, for one channel when its revision
+ * changed, and when the compliance watcher asks for a re-run (`gateway.run_tls_probe`, M14
+ * CC7): the same full pass over the same targets, at most once an hour per engine whatever
+ * is asked. A request carries engine ids only; it can add no target.
  *
  * Targets come only from the inventory this gateway itself read: the engine's own listeners
  * (HTTP, TCP/MLLP and Web Service listeners, on the engine host) and the engine's admin
@@ -19,6 +21,7 @@ import tls from 'node:tls';
 import { certificateFields } from '@fivo/engine-connector';
 import type { CertificateFields } from '@fivo/engine-connector';
 import {
+  RUN_TLS_PROBE_MIN_INTERVAL_MS,
   TLS_PROBES_MAX,
   TLS_PROBE_CONCURRENCY,
   TLS_PROBE_INTERVAL_MS,
@@ -32,6 +35,7 @@ import {
 import type {
   PassCertificate,
   Payload,
+  RunTlsProbeResult,
   TlsProbe,
   TlsProbeDirection,
   TlsProbeOutcome,
@@ -264,6 +268,8 @@ export interface TlsProbeDeps {
   onPass?: (engineId: string) => void;
   intervalMs?: number;
   timeoutMs?: number;
+  /** At most one requested full pass per engine in this long. */
+  requestIntervalMs?: number;
 }
 
 interface Leaf {
@@ -275,6 +281,13 @@ interface Memory {
   targets: Map<string, ProbeTarget[]>;
   /** Channel id -> the change key its targets were last probed at. */
   probed: Map<string, string>;
+  /**
+   * The engine's complete channel list of the last inventory pass. Undefined until one ran
+   * since this gateway started: the targets are not in memory yet.
+   */
+  changeKeys: ReadonlyMap<string, string> | undefined;
+  /** When a requested full pass was last accepted. */
+  requestedAt: number | undefined;
   fullAt: number | undefined;
   nextFullAt: number;
   /** The partner switch at the last full pass. */
@@ -332,6 +345,8 @@ export class TlsProbeSync {
     const memory: Memory = this.#engines.get(engineId) ?? {
       targets: new Map(),
       probed: new Map(),
+      changeKeys: undefined,
+      requestedAt: undefined,
       fullAt: undefined,
       nextFullAt: 0,
       partner: false,
@@ -348,11 +363,64 @@ export class TlsProbeSync {
     return memory.busy;
   }
 
+  /**
+   * `gateway.run_tls_probe`: a full pass now for each of these engines, the same one the
+   * daily timer runs (own listeners and the admin server; partner senders only while the
+   * organization's switch is on). The answer is decided here, before any handshake:
+   *
+   *   - `probe_off`: the gateway's own switch is off, nothing is probed;
+   *   - `not_ready`: no inventory pass ran since this gateway started, so the engine's
+   *     targets are not in memory. Nothing is probed and nothing is sent: a pass over no
+   *     targets would have the hub mark every stored row as gone;
+   *   - `rate_limited`: a full pass, or a request for one, started within the hour.
+   *
+   * An accepted pass waits its turn behind a running one and is dropped if that one was a
+   * full pass. It moves the daily slot on, so the day's pass is not made twice.
+   */
+  requestFull(engineIds: readonly string[]): RunTlsProbeResult {
+    const result: RunTlsProbeResult = { accepted: [], skipped: [] };
+    const interval = this.#deps.requestIntervalMs ?? RUN_TLS_PROBE_MIN_INTERVAL_MS;
+    const recent = (at: number | undefined, now: number): boolean =>
+      at !== undefined && now - at < interval;
+    for (const engineId of engineIds) {
+      const now = this.#deps.now();
+      const memory = this.#engines.get(engineId);
+      if (!this.#deps.enabled()) {
+        result.skipped.push({ engine_id: engineId, code: 'probe_off' });
+      } else if (memory === undefined || memory.changeKeys === undefined) {
+        result.skipped.push({ engine_id: engineId, code: 'not_ready' });
+      } else if (recent(memory.fullAt, now) || recent(memory.requestedAt, now)) {
+        result.skipped.push({ engine_id: engineId, code: 'rate_limited' });
+      } else {
+        memory.requestedAt = now;
+        memory.busy = memory.busy
+          .then(() => {
+            // The pass this one waited behind was a full one: its handshakes are fresh.
+            if (memory.changeKeys === undefined || recent(memory.fullAt, this.#deps.now())) return;
+            return this.#run(engineId, memory, memory.changeKeys, [], true);
+          })
+          .catch(() => undefined);
+        result.accepted.push(engineId);
+      }
+    }
+    this.#deps.log.info('tls_probe.requested', {
+      accepted: result.accepted.length,
+      skipped: result.skipped.length,
+    });
+    return result;
+  }
+
+  /** Resolves when the passes of an engine that are queued now have ended. Tests only. */
+  idle(engineId: string): Promise<void> {
+    return this.#engines.get(engineId)?.busy ?? Promise.resolve();
+  }
+
   async #run(
     engineId: string,
     memory: Memory,
     changeKeys: ReadonlyMap<string, string>,
     details: readonly ProbeChannel[],
+    requested = false,
   ): Promise<void> {
     const { log, now } = this.#deps;
     const endpoint = engineEndpoint(this.#deps.baseUrl(engineId) ?? '');
@@ -366,6 +434,7 @@ export class TlsProbeSync {
         memory.probed.delete(id);
       }
     }
+    memory.changeKeys = changeKeys;
     if (!this.#deps.enabled()) return;
     if (memory.pending.length > 0 && !(await this.#flush(memory))) return;
 
@@ -375,7 +444,10 @@ export class TlsProbeSync {
     // Full: the first pass, the daily one, and the one after the partner switch changed
     // (on: the senders are probed now; off: their stored rows are marked as gone).
     const full =
-      memory.fullAt === undefined || startedAt >= memory.nextFullAt || partner !== memory.partner;
+      requested ||
+      memory.fullAt === undefined ||
+      startedAt >= memory.nextFullAt ||
+      partner !== memory.partner;
     const changed = full
       ? []
       : details

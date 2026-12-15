@@ -132,7 +132,11 @@ export const metaDataIdSchema = z.number().int().min(0).max(META_DATA_ID_MAX);
  * with `gateway.`. `gateway.discover_engine` (M8g) finds a Mirth engine that is not in the
  * gateway's config yet.
  */
-export const GATEWAY_TOOLS = ['gateway.update', 'gateway.discover_engine'] as const;
+export const GATEWAY_TOOLS = [
+  'gateway.update',
+  'gateway.discover_engine',
+  'gateway.run_tls_probe',
+] as const;
 export type GatewayTool = (typeof GATEWAY_TOOLS)[number];
 /** True for a tool name that is addressed to the gateway: it carries no `engine_id`. */
 export const isGatewayToolName = (tool: string): boolean => tool.startsWith('gateway.');
@@ -160,6 +164,43 @@ export const commandBodySchema = z
     path: ['engine_id'],
   });
 export type CommandBody = z.infer<typeof commandBodySchema>;
+
+/**
+ * `gateway.run_tls_probe` (M14 CC7, 0067): the compliance watcher asks a gateway to run its
+ * existing TLS probe pass again for some of its engines. Read-only. The arguments are engine
+ * ids and nothing else: no host, no port and no partner flag, so Fivo can never point a
+ * gateway at an address; the targets and the partner switch stay the gateway's own.
+ */
+export const RUN_TLS_PROBE_TOOL = 'gateway.run_tls_probe';
+/** The first gateway release that knows the tool; an older gateway is not asked. */
+export const RUN_TLS_PROBE_MIN_VERSION = '0.1.13';
+export const RUN_TLS_PROBE_MAX_ENGINES = 200;
+/** The gateway runs at most one forced full pass per engine in this long, whatever is asked. */
+export const RUN_TLS_PROBE_MIN_INTERVAL_MS = 60 * 60 * 1000;
+/** The request must reach the gateway within this long: it never waits for a later link. */
+export const RUN_TLS_PROBE_DEADLINE_SECONDS = 120;
+export const runTlsProbeArgsSchema = z.strictObject({
+  engine_ids: z
+    .array(id)
+    .min(1)
+    .max(RUN_TLS_PROBE_MAX_ENGINES)
+    .refine((ids) => new Set(ids.map((one) => one.toLowerCase())).size === ids.length),
+});
+export type RunTlsProbeArgs = z.infer<typeof runTlsProbeArgsSchema>;
+/**
+ * Why an engine of the request is not probed now: its targets are not in memory yet (the
+ * gateway just started), a full pass ran within the hour, or the gateway's own switch is off.
+ */
+export const RUN_TLS_PROBE_SKIP_CODES = ['not_ready', 'rate_limited', 'probe_off'] as const;
+export type RunTlsProbeSkipCode = (typeof RUN_TLS_PROBE_SKIP_CODES)[number];
+/** The `data` of the answer, sent before any handshake runs: ids and fixed codes only. */
+export const runTlsProbeResultSchema = z.strictObject({
+  accepted: z.array(id).max(RUN_TLS_PROBE_MAX_ENGINES),
+  skipped: z
+    .array(z.strictObject({ engine_id: id, code: z.enum(RUN_TLS_PROBE_SKIP_CODES) }))
+    .max(RUN_TLS_PROBE_MAX_ENGINES),
+});
+export type RunTlsProbeResult = z.infer<typeof runTlsProbeResultSchema>;
 
 /** The arguments of `gateway.update`: which release, which installer, and its SHA-256. */
 export const UPDATE_INSTALLERS = ['install.sh', 'install.ps1'] as const;
