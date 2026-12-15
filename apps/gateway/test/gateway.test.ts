@@ -184,13 +184,21 @@ describe('link', () => {
       '/api/channels/statuses',
       '/api/channels/statistics',
     ]);
-    expect(hub.received.filter((e) => e.type === 'delta')).toHaveLength(0);
+    // Nothing changed: the delta carries the engine's health and no channel (2026-12-15).
+    const quiet = await hub.waitFor('delta', (d) => d.engine_id === 'eng-1');
+    expect(quiet).toMatchObject({ engine: { reachable: true, code: 'ok' }, changed: [] });
+    expect(quiet.removed).toEqual([]);
+    expect(quiet.seq).toBe(snapshot.seq + 1);
 
     const channel = engine.channels.get(B);
     if (channel) channel.received = 7;
     await gateway?.poller.poll('eng-1');
-    const delta = await hub.waitFor('delta', (d) => d.engine_id === 'eng-1');
+    const delta = await hub.waitFor(
+      'delta',
+      (d) => d.engine_id === 'eng-1' && d.changed.length > 0,
+    );
     expect(delta.changed.map((c) => [c.channel_id, c.received])).toEqual([[B, 7]]);
+    expect(delta.engine).toMatchObject({ reachable: true, code: 'ok' });
     expect(delta.removed).toEqual([]);
     expect(delta.seq).toBeGreaterThan(snapshot.seq);
 

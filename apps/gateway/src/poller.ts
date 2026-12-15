@@ -1,8 +1,10 @@
 /**
  * The poller: per engine, every poll interval, the two bulk calls (statuses and statistics),
  * never one call per channel. It compares with what it last reported and sends a `delta` with
- * only the changed channels. A full `snapshot` goes out on every connect and on request.
- * While the link is down the changes wait in the disk queue, coalesced per channel.
+ * only the changed channels and, on every poll, the engine's health (2026-12-15: a poll that
+ * found nothing changed still sends its health, so the hub's check time is renewed). A full
+ * `snapshot` goes out on every connect and on request. While the link is down the channel
+ * changes wait in the disk queue, coalesced per channel; a health-only delta never waits.
  */
 import { EngineBackoffError, EngineCallError, PinMismatchError } from '@fivo/engine-connector';
 import type { ChannelStatistics, DashboardStatus, EngineSession } from '@fivo/engine-connector';
@@ -194,15 +196,26 @@ export class Poller {
       // A snapshot that went out covers everything that was waiting for this engine.
       if (sent) return queue.clearChannels(engineId);
     }
-    if (changed.length === 0 && removed.length === 0 && !healthChanged) return;
+    // Every completed poll reports the engine's health (2026-12-15), so the hub knows the
+    // engine was checked even when nothing changed. A failed poll reports it too: the check
+    // time stays honest while the state says down.
+    const quiet = changed.length === 0 && removed.length === 0 && !healthChanged;
+    const seq = ++state.seq;
     const sent = await send('delta', {
       engine_id: engineId,
-      seq: ++state.seq,
+      seq,
       taken_at: now(),
-      ...(healthChanged ? { engine: health } : {}),
+      engine: health,
       changed,
       removed,
     });
+    if (quiet) {
+      // A quiet frame says only "checked just now": it is never queued and never logged.
+      // One that did not go out gives its number back, so the next delta or the drain of
+      // the queue follows the last one the hub took (no gap, no snapshot asked for).
+      if (!sent && state.seq === seq) state.seq = seq - 1;
+      return;
+    }
     if (sent) {
       log.info('poll.delta', {
         engine_id: engineId,

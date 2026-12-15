@@ -390,7 +390,11 @@ export const payloadSchemas = {
     engine: engineHealthSchema,
     channels: z.array(channelStateSchema).nullable(),
   }),
-  /** Only what changed since the last snapshot or delta of that engine. */
+  /**
+   * Only the channels that changed since the last snapshot or delta of that engine. Since
+   * 2026-12-15 a gateway sends one on every poll with `engine` set (`changed` and `removed`
+   * empty when no channel changed); a delta from the gateway's queue carries no `engine`.
+   */
   delta: z.strictObject({
     engine_id: id,
     seq: z.number().int().nonnegative(),

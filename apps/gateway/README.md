@@ -31,7 +31,9 @@ api side (enrollment route, CA, hub) is slice 4b.
   another gateway or with a lower `seq`, and keeps the config on disk with its signature. On
   start it checks the stored config again and polls with it while the link is down.
 - **Poller** (`src/poller.ts`): per engine, every 60 s (from the config), the two bulk calls
-  (statuses and statistics). A `delta` carries only the changed and removed channels. A full
+  (statuses and statistics). A `delta` carries only the changed and removed channels and,
+  since 2026-12-15, the engine's health on every poll (a poll that found nothing changed
+  sends a `delta` with the health and no channels, which is never queued or logged). A full
   `snapshot` goes out on every connect and when the hub asks (`error` with code
   `sequence_gap`).
 - **Commands** (`src/commands.ts`): a command runs only if every check below holds, in this
