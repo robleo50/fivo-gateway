@@ -1079,8 +1079,24 @@ export const ALERT_KINDS = [
   'cert_expiry',
   'compliance_finding',
   'audit_chain_broken',
+  'agent_breaker_open',
 ] as const;
 export const AlertKindSchema = z.enum(ALERT_KINDS);
+
+/**
+ * The words people read about an agent_breaker_open alert (0085), in the app and in a
+ * notification. Fixed sentences: never an engine's text, never message content.
+ */
+export const AGENT_BREAKER_ALERT_TEXT = {
+  open:
+    'Three of this agent’s commands on this engine failed or expired in a row, so Fivo ' +
+    'refuses its changes to channel definitions and code on this engine. Starts, stops, ' +
+    'backups and reads still work, and so does everything on other engines.',
+  action:
+    'Look at the agent’s failed commands in the audit log, then reset the breaker on the ' +
+    'Agents page in Settings. Only a person can reset it.',
+  resolved: 'The breaker is closed again: a person reset it, or the agent or the engine is gone.',
+} as const;
 
 /**
  * The words people read about an audit_chain_broken alert (0069), in the app and in a
@@ -1178,6 +1194,11 @@ export const AlertRuleParamsSchemas = {
    * latest run of the check decides. Organization scope only.
    */
   audit_chain_broken: z.strictObject({}),
+  /**
+   * M18 (0085): an agent's breaker for an engine is open. No numbers: the breaker rows
+   * decide. Organization scope only; one alert per agent and engine.
+   */
+  agent_breaker_open: z.strictObject({}),
 } as const;
 export type AlertRuleParams = {
   [K in AlertKindName]: z.infer<(typeof AlertRuleParamsSchemas)[K]>;
@@ -1204,6 +1225,12 @@ export const AlertSummarySchema = z.strictObject({
   lastFiredAt: IsoTime.nullable(),
   acknowledgedAt: IsoTime.nullable(),
   acknowledgedByUserId: Uuid.nullable(),
+  /** Set when the first acknowledgement of this firing was an agent's. */
+  acknowledgedByAgentId: Uuid.nullable(),
+  /** That agent's name; null when the agent is not the caller's to read. */
+  acknowledgedByAgentName: z.string().max(200).nullable(),
+  /** That agent's reason: untrusted text, shown as plain text only, never sent outside Fivo. */
+  acknowledgedByAgentReason: z.string().max(200).nullable(),
   resolvedAt: IsoTime.nullable(),
   resolveReason: z.string().nullable(),
   /** No fresh data for the target since then (its gateway or engine is not answering). */
@@ -1217,6 +1244,10 @@ export const AlertSummarySchema = z.strictObject({
   findingId: Uuid.nullable(),
   /** That finding's check id; null when the finding is not the caller's to read. */
   checkId: z.string().max(64).nullable(),
+  /** An agent_breaker_open alert: the agent it is about. Null for every other kind. */
+  agentId: Uuid.nullable(),
+  /** That agent's name; null when the agent is not the caller's to read. */
+  agentName: z.string().max(200).nullable(),
 });
 export type AlertSummary = z.infer<typeof AlertSummarySchema>;
 
@@ -1224,7 +1255,7 @@ export const AlertEventSchema = z.strictObject({
   at: IsoTime,
   fromStatus: AlertStatusSchema.nullable(),
   toStatus: AlertStatusSchema,
-  actorType: z.enum(['worker', 'user']),
+  actorType: z.enum(['worker', 'user', 'agent']),
   actorId: Uuid.nullable(),
   reason: z.string(),
 });
@@ -1255,9 +1286,16 @@ export const AlertDetailResponseSchema = z.strictObject({
   acknowledgements: z.array(
     z.strictObject({
       at: IsoTime,
-      userId: Uuid,
+      /** Exactly one of userId and agentId is set: a person's or an agent's. */
+      userId: Uuid.nullable(),
       userName: z.string().nullable(),
-      /** Typed by a person; never sent outside Fivo. */
+      agentId: Uuid.nullable(),
+      /** The agent's name; null when the agent is not the caller's to read. */
+      agentName: z.string().max(200).nullable(),
+      /**
+       * A person's note or an agent's reason: untrusted text, shown as plain text only and
+       * never sent outside Fivo.
+       */
       note: z.string().nullable(),
     }),
   ),

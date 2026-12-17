@@ -85,6 +85,67 @@ export function ceilingAllows(ceiling: unknown, tool: string): boolean {
 }
 
 /**
+ * The agent command rate limit (M18; D-122, D-125): rolling windows per agent, over all
+ * engines of the organization. `operate` is tiers 1 and 2 together (the controls and the
+ * backup commands); `change` is tiers 3 and 4 together.
+ */
+export const AGENT_RATE_LIMITS = {
+  operate: { max: 10, windowSeconds: 60 },
+  change: { max: 3, windowSeconds: 600 },
+} as const;
+export type AgentRateClass = keyof typeof AGENT_RATE_LIMITS;
+
+/** The tier 3 and tier 4 tools: the ones an open breaker refuses and the `change` class counts. */
+export const AGENT_CHANGE_TIER_TOOLS: readonly string[] = Object.entries(AGENT_TOOL_TIERS)
+  .filter(([, tier]) => tier >= 3)
+  .map(([tool]) => tool);
+
+/**
+ * The rate class of a command an agent issues. A tool of tier 3 or 4 is `change`; every
+ * other one (tier 1, and the tier 2 backup commands, which have no entry in
+ * AGENT_TOOL_TIERS) is `operate`.
+ */
+export function agentRateClass(tool: string): AgentRateClass {
+  return AGENT_CHANGE_TIER_TOOLS.includes(tool) ? 'change' : 'operate';
+}
+
+/**
+ * An agent's breaker for an engine opens when this many of its commands there end failed or
+ * expired in a row (M18; 0085 holds the same number in agent_breakers_open_at_three).
+ */
+export const AGENT_BREAKER_THRESHOLD = 3;
+
+/** One open breaker of an agent, as a person reads it. */
+export const AgentBreakerSchema = z.strictObject({
+  agentId: z.string(),
+  /** Null when the agent is not the caller's to read. */
+  agentName: z.string().nullable(),
+  engineId: z.string(),
+  engineName: z.string(),
+  /** Open since (ISO 8601). */
+  openedAt: z.string(),
+  /** How many of the agent's commands failed or expired in a row when it opened. */
+  consecutiveFailures: z.number().int().min(0),
+});
+export type AgentBreaker = z.infer<typeof AgentBreakerSchema>;
+
+/** GET /orgs/:orgId/agent-breakers: the organization's open breakers, oldest first. */
+export const AgentBreakersResponseSchema = z.strictObject({
+  breakers: z.array(AgentBreakerSchema),
+});
+export type AgentBreakersResponse = z.infer<typeof AgentBreakersResponseSchema>;
+
+const ParamUuid = z
+  .string()
+  .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+/** POST /orgs/:orgId/agents/:agentId/engines/:engineId/breaker/reset (no body). */
+export const AgentBreakerParamsSchema = z.object({
+  orgId: ParamUuid,
+  agentId: ParamUuid,
+  engineId: ParamUuid,
+});
+
+/**
  * How a ceiling may change in one step: lowered to any level, raised by one level only.
  * Unknown values are never allowed.
  */
