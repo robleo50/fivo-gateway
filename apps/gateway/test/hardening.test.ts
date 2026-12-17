@@ -76,6 +76,19 @@ async function until(check: () => boolean, ms = 5000): Promise<void> {
   }
 }
 
+/** Waits until the list has not grown for a while: a late connection of a gateway just stopped has landed. */
+async function quiet(list: readonly unknown[], idleMs = 300): Promise<void> {
+  let last = -1;
+  let since = Date.now();
+  while (Date.now() - since < idleMs) {
+    if (list.length !== last) {
+      last = list.length;
+      since = Date.now();
+    }
+    await sleep(25);
+  }
+}
+
 async function enrolled(): Promise<FakeHub> {
   hub = await FakeHub.start();
   state = new StateDir(tempDir());
@@ -390,6 +403,7 @@ describe('the certificate chain on the link', () => {
     expect(fake.presented).toEqual([{ certificates: 2, authorized: true }]);
 
     await gateway?.stop();
+    await quiet(fake.presented);
     fake.presented.length = 0;
     fake.blockWebSocket = true;
     await start();
@@ -400,6 +414,7 @@ describe('the certificate chain on the link', () => {
 
     await gateway?.stop();
     gateway = undefined;
+    await quiet(fake.presented);
     fake.presented.length = 0;
     const before = state.certificate()?.fingerprint256;
     const code = await runCli(['rotate-cert'], {
@@ -408,7 +423,10 @@ describe('the certificate chain on the link', () => {
     });
     expect(code).toBe(0);
     expect(state.certificate()?.fingerprint256).not.toBe(before);
-    expect(fake.presented).toEqual([{ certificates: 2, authorized: true }]);
+    // Every connection counts, as above: a late, correct one of the gateway just stopped may
+    // land too, but one that shows the wrong certificate must fail.
+    expect(fake.presented.length).toBeGreaterThan(0);
+    expect(fake.presented.every((seen) => seen.certificates === 2 && seen.authorized)).toBe(true);
     expect(state.read(FILES.log) ?? '').not.toContain('link.chain_missing');
   });
 

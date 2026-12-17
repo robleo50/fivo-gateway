@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ChannelSavedChangeSchema } from './channel-changes';
 import { ACCESS_ACTIONS } from './access';
 import {
   ASSET_CLASSIFICATIONS,
@@ -8,6 +9,15 @@ import {
   FlowNodeSchema,
   FlowPlaintextExitSchema,
 } from './asset-inventory';
+import {
+  CHANNEL_LINK_CERTAINTIES,
+  CHANNEL_LINK_INCLUDES,
+  ChannelLinkCountsSchema,
+  ChannelLinkSchema,
+  ChannelLinkUnknownSchema,
+  ChannelRelatedGroupSchema,
+  ChannelWithoutIdColumnSchema,
+} from './channel-links';
 import { AUTO_UPDATE_STAGES, GATEWAY_LINK_STATES, GatewayLabelSchema } from './gateway-labels';
 import { EvidencePackToolInputSchema, EvidencePackToolOutputSchema } from './evidence-pack';
 import { ENGINE_VERSION_SUPPORT } from './supported-engine-versions';
@@ -93,6 +103,10 @@ export const AGENT_TOOL_NAMES = [
   'fivo_phi_flow_map',
   // M14 CC8: the evidence pack (stored by id, or an unstored draft for a period).
   'fivo_evidence_pack',
+  // M17 F2: the links between the channels of one engine (openspec change m17-channel-links).
+  'fivo_list_channel_links',
+  // M17 F9: the saved changes of one engine's channels (openspec change m17-change-history).
+  'fivo_list_channel_changes',
 ] as const;
 export type AgentToolName = (typeof AGENT_TOOL_NAMES)[number];
 
@@ -145,8 +159,11 @@ fivo_engine_access_audit for who signed in to an engine and who looked at messag
 fivo_asset_inventory for which channels carry patient data, how critical they are and who
 owns them, fivo_phi_flow_map for how data flows between channels and out to other systems,
 fivo_evidence_pack for a stored evidence pack or a draft of one for a period (evidence for
-the organization's own program, never a certification), and the list and get tools for
-detail.
+the organization's own program, never a certification), fivo_list_channel_links for which
+channels of one engine hand messages to which (by Channel Writer, shared folder or port,
+each marked certain or likely, and what cannot be known), fivo_list_channel_changes for
+which channel of one engine was saved when and by whom (only as far as stored facts say
+it), and the list and get tools for detail.
 
 What you cannot do: nothing here starts, stops, deploys or changes anything, and no tool
 returns message content or patient data. If the user asks for a change, say that it must be
@@ -527,9 +544,40 @@ export const AgentToolInputSchemas = {
     organizationId,
     /** One engine; without it, the engines of the organization (the first 25 by id). */
     engineId: Id.optional(),
+    /** Edges per page; the whole answer in one page when it fits. */
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(FLOW_MAP_LIMITS.toolMaxEdges)
+      .default(FLOW_MAP_LIMITS.toolMaxEdges),
+    cursor,
   }),
   /** Exactly one of packId and period; section, offset and limit page one list. */
   fivo_evidence_pack: EvidencePackToolInputSchema,
+  fivo_list_channel_links: z.strictObject({
+    organizationId,
+    engineId: Id,
+    /** One channel: the links into it and out of it, and its own unknown and related rows. */
+    channelRowId: Id.optional(),
+    /** Only links of this certainty. */
+    certainty: z.enum(CHANNEL_LINK_CERTAINTIES).optional(),
+    /** The list this call pages over; the other lists stay empty. */
+    include: z.enum(CHANNEL_LINK_INCLUDES).default('links'),
+    limit,
+    cursor,
+  }),
+  fivo_list_channel_changes: z.strictObject({
+    organizationId,
+    engineId: Id,
+    /** The period: `to` is now unless given, `from` 30 days before `to`; at most 400 days. */
+    from: Time.optional(),
+    to: Time.optional(),
+    /** Only the changes of this channel. */
+    channelRowId: Id.optional(),
+    limit,
+    cursor,
+  }),
 } as const satisfies Record<AgentToolName, z.ZodType>;
 
 // ---------------------------------------------------------------------------------------
@@ -998,16 +1046,55 @@ export const AgentToolOutputSchemas = {
         }),
       )
       .max(FLOW_MAP_LIMITS.toolMaxEngines),
-    /** Channels that count as PHI with an outbound connector whose last probe found no TLS. */
+    /** The exits that belong to the edges of this page; see plaintextPhiExitCount. */
     plaintextPhiExits: z.array(FlowPlaintextExitSchema),
+    /** Every exit of the whole question (all pages): channels that count as PHI with an outbound connector whose last probe found no TLS. */
+    plaintextPhiExitCount: Count,
     /** True: more engines than one answer covers; ask per engine. */
     truncated: z.boolean(),
+    /** Null on the last page: follow it until null before saying that there is no exit. */
+    nextCursor: NextCursor,
   }),
   /**
    * A stored evidence pack or a draft (M14 CC8, evidence-pack.ts): never a person's name,
    * an exception's reason or a compensating control's text.
    */
   fivo_evidence_pack: EvidencePackToolOutputSchema,
+  /**
+   * The links between the channels of one engine (M17 F2, channel-links.ts), worked out
+   * from the stored connector settings at the time of the call. One list per call
+   * (`include`), paged; a page is cut short rather than refused when it would be too large.
+   */
+  fivo_list_channel_links: z.strictObject({
+    asOf: Time,
+    engineId: Id,
+    /** When the engine's inventory was last stored; null: none yet, every list is empty. */
+    inventoryAsOf: Time.nullable(),
+    include: z.enum(CHANNEL_LINK_INCLUDES),
+    note: z.string().max(1024),
+    likelyNote: z.string().max(1024),
+    /** On the first page only: the counts under the channel filter. */
+    counts: ChannelLinkCountsSchema.nullable(),
+    links: z.array(ChannelLinkSchema).max(AGENT_READ_LIMITS.maxPageSize),
+    related: z.array(ChannelRelatedGroupSchema).max(AGENT_READ_LIMITS.maxPageSize),
+    unknown: z.array(ChannelLinkUnknownSchema).max(AGENT_READ_LIMITS.maxPageSize),
+    noIdColumn: z.array(ChannelWithoutIdColumnSchema).max(AGENT_READ_LIMITS.maxPageSize),
+    /** True: a cap was reached while the links were worked out, so a list is not complete. */
+    truncated: z.boolean(),
+    nextCursor: NextCursor,
+  }),
+  /**
+   * The saved changes of one engine's channels in a period (M17 F9, channel-changes.ts),
+   * newest first, read from the versions Fivo saw. A first sighting is not a change.
+   */
+  fivo_list_channel_changes: z.strictObject({
+    asOf: Time,
+    engineId: Id,
+    from: Time,
+    to: Time,
+    changes: z.array(ChannelSavedChangeSchema).max(AGENT_READ_LIMITS.maxPageSize),
+    nextCursor: NextCursor,
+  }),
 } as const satisfies Record<AgentToolName, z.ZodType>;
 
 /** What a tool takes once its input schema has run (defaults filled in). */

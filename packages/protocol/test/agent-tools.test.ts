@@ -40,6 +40,8 @@ describe('agent tools', () => {
       'fivo_asset_inventory',
       'fivo_phi_flow_map',
       'fivo_evidence_pack',
+      'fivo_list_channel_links',
+      'fivo_list_channel_changes',
     ]);
     for (const name of AGENT_TOOL_NAMES) expect(name).toMatch(/^fivo_[a-z]+(_[a-z]+)*$/);
     expect(Object.keys(AgentToolInputSchemas)).toEqual([...AGENT_TOOL_NAMES]);
@@ -108,6 +110,8 @@ describe('agent tools', () => {
       fivo_channel_history: { channelRowId: ID },
       fivo_engine_history: { engineId: ID },
       fivo_engine_access_audit: { engineId: ID },
+      fivo_list_channel_links: { engineId: ID },
+      fivo_list_channel_changes: { engineId: ID },
     };
     for (const name of AGENT_TOOL_NAMES) {
       const schema = AgentToolInputSchemas[name];
@@ -121,7 +125,8 @@ describe('agent tools', () => {
       expect(schema.safeParse({ ...least, organizationId: 'x' }).success, name).toBe(false);
       // fivo_evidence_pack pages one list of a frozen document by offset and limit: no
       // cursor, because the document it pages does not change.
-      const isList = 'limit' in schema.shape && name !== 'fivo_evidence_pack';
+      const isList =
+        'limit' in schema.shape && name !== 'fivo_evidence_pack' && name !== 'fivo_phi_flow_map';
       expect(isList, name).toBe(
         [
           'fivo_list_engines',
@@ -136,6 +141,8 @@ describe('agent tools', () => {
           'fivo_certificate_inventory',
           'fivo_list_findings',
           'fivo_asset_inventory',
+          'fivo_list_channel_links',
+          'fivo_list_channel_changes',
         ].includes(name),
       );
       if (isList) {
@@ -148,6 +155,14 @@ describe('agent tools', () => {
         expect(schema.safeParse({ ...least, cursor: 'x'.repeat(513) }).success, name).toBe(false);
       }
     }
+    // fivo_phi_flow_map pages by edges: the whole answer by default, up to 600 a page.
+    const flowMap = AgentToolInputSchemas.fivo_phi_flow_map;
+    expect(flowMap.parse({})).toMatchObject({ limit: 600 });
+    expect(flowMap.safeParse({ limit: 1, cursor: 'abc' }).success).toBe(true);
+    for (const limit of [0, 601, 1.5, '50']) {
+      expect(flowMap.safeParse({ limit }).success, `${limit}`).toBe(false);
+    }
+    expect(flowMap.safeParse({ cursor: '' }).success).toBe(false);
     // M9b: the history inputs. Granularity and include are fixed lists; times are ISO 8601.
     const channelHistory = AgentToolInputSchemas.fivo_channel_history;
     expect(channelHistory.parse({ channelRowId: ID })).toEqual({

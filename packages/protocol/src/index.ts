@@ -47,6 +47,9 @@ export * from './compliance';
 // M14 CC5: asset inventory, the PHI flow map and the supported-versions list.
 export * from './supported-engine-versions';
 export * from './asset-inventory';
+// M17 F2: the links between the channels of one engine, derived when read.
+export * from './channel-links';
+export * from './channel-changes';
 // M14 CC8: the evidence pack (the document, its statement, caps and route shapes).
 export * from './evidence-pack';
 export * from './alert-rules';
@@ -1477,3 +1480,57 @@ export type CreateDestinationResponse = z.infer<typeof CreateDestinationResponse
 
 export const RuleContactsResponseSchema = RuleContactsRequestSchema;
 export type RuleContactsResponse = z.infer<typeof RuleContactsResponseSchema>;
+
+// ---------------------------------------------------------------------------------------
+// M17 F7: the AI provider per organization (openspec/changes/m17-ai-provider).
+// ---------------------------------------------------------------------------------------
+
+/** `local` (M17 F7b): the model server beside Fivo's own server, named by its environment. */
+export const AiProviderKindSchema = z.enum(['anthropic', 'openai', 'openai_compatible', 'local']);
+
+/** PUT /orgs/:orgId/ai-provider. The key is write-only: no answer ever carries it. */
+export const SaveAiProviderRequestSchema = z.strictObject({
+  kind: AiProviderKindSchema,
+  address: z.string().max(2048).nullable().optional(),
+  model: z.string().max(400),
+  key: z.string().max(1000).nullable().optional(),
+  dailyTokenLimit: z.number().int().optional(),
+});
+export type SaveAiProviderRequest = z.infer<typeof SaveAiProviderRequestSchema>;
+
+/** POST /orgs/:orgId/ai-provider/enable. */
+export const EnableAiProviderRequestSchema = z.strictObject({ confirmed: z.boolean().optional() });
+export type EnableAiProviderRequest = z.infer<typeof EnableAiProviderRequestSchema>;
+
+export const AiProviderResponseSchema = z.strictObject({
+  set: z.boolean(),
+  kind: AiProviderKindSchema.nullable(),
+  address: z.string().nullable(),
+  model: z.string().nullable(),
+  keyLast4: z.string().nullable(),
+  dailyTokenLimit: z.number().int(),
+  enabled: z.boolean(),
+  test: z
+    .strictObject({ ok: z.boolean(), code: z.string(), at: z.string(), current: z.boolean() })
+    .nullable(),
+  confirmed: z.boolean(),
+  usedToday: z.number().int(),
+  day: z.string(),
+  timeZone: z.string(),
+  secretsKey: z.boolean(),
+  /**
+   * The local model of this installation: whether it is offered and the model names that
+   * may be chosen. Never its address, and never whether it has a key.
+   */
+  local: z.strictObject({ offered: z.boolean(), models: z.array(z.string()) }),
+});
+export type AiProviderResponse = z.infer<typeof AiProviderResponseSchema>;
+
+/** POST /orgs/:orgId/ai-provider/test: `ok` and how long it took, or one fixed code. */
+export const AiProviderTestResponseSchema = z.strictObject({
+  ok: z.boolean(),
+  ms: z.number().int().nullable(),
+  code: z.string().nullable(),
+  provider: AiProviderResponseSchema,
+});
+export type AiProviderTestResponse = z.infer<typeof AiProviderTestResponseSchema>;
