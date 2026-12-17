@@ -205,6 +205,8 @@ const InventoryChannelSchema = z.strictObject({
   id: Id,
   engineId: Id,
   name: z.string(),
+  /** M17 F8: the channel's group on its engine; null for a channel in no group. */
+  group: z.strictObject({ id: z.string(), name: z.string().nullable() }).nullable(),
   enabled: z.boolean(),
   /** What counts: the person's choice, or `phi` while none is set. */
   classification: z.enum(ASSET_CLASSIFICATIONS),

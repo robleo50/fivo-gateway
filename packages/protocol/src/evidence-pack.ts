@@ -220,6 +220,13 @@ function shapes(agent: boolean) {
     id: Id,
     engineId: Id,
     name: Name,
+    /**
+     * M17 F8: the channel's group on its engine (the group's name, or its id when the engine
+     * gave no name); null: the channel is in no group. Optional only for reading: a pack
+     * stored before F8 has no such key and must still parse with its hash intact. The builder
+     * always writes it.
+     */
+    groupName: Name.nullable().optional(),
     enabled: z.boolean().nullable(),
     classification: z.enum(ASSET_CLASSIFICATIONS),
     /** False: nobody classified the channel, so it counts as phi. */

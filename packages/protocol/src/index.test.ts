@@ -7,6 +7,7 @@ import {
   EnrollGatewayResponseSchema,
   GatewayInstallSchema,
   LIVE_EVENT_NAMES,
+  ChannelSchema,
   LiveChannelsEventSchema,
   LiveCommandEventSchema,
   LiveEnginesEventSchema,
@@ -101,7 +102,22 @@ describe('@fivo/protocol M5b live schemas', () => {
     errored: 0,
     queued: 0,
     updatedAt: time,
+    group: null,
   };
+
+  it('M17 F8: a channel row carries its group as id and name, or null; never without the key', () => {
+    const grouped = { ...channel, group: { id: 'made-up-group', name: 'Made-up group' } };
+    expect(LiveChannelsEventSchema.safeParse({ engineId: id, channels: [grouped] }).success).toBe(
+      true,
+    );
+    const unnamed = { ...channel, group: { id: 'made-up-group', name: null } };
+    expect(ChannelSchema.safeParse(unnamed).success).toBe(true);
+    const described = { ...channel, group: { id: 'g', name: 'n', description: 'made-up' } };
+    expect(ChannelSchema.safeParse(described).success).toBe(false);
+    const { group: _group, ...without } = channel;
+    void _group;
+    expect(ChannelSchema.safeParse(without).success).toBe(false);
+  });
 
   it('names the six events', () => {
     expect(LIVE_EVENT_NAMES).toEqual([

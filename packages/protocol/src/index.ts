@@ -334,6 +334,16 @@ export type EngineResponse = z.infer<typeof EngineSchema>;
 export const EnginesResponseSchema = z.strictObject({ engines: z.array(EngineSchema) });
 export type EnginesResponse = z.infer<typeof EnginesResponseSchema>;
 
+/**
+ * A channel's group on its engine (M17 F8): the engine's own id of the group and its name.
+ * `name` is null when the engine gave none; a display then shows the id.
+ */
+export const ChannelGroupRefSchema = z.strictObject({
+  id: z.string(),
+  name: z.string().nullable(),
+});
+export type ChannelGroupRef = z.infer<typeof ChannelGroupRefSchema>;
+
 export const ChannelSchema = z.strictObject({
   /** The row id: what a command names. */
   id: Uuid,
@@ -347,6 +357,8 @@ export const ChannelSchema = z.strictObject({
   errored: z.number(),
   queued: z.number(),
   updatedAt: IsoTime.nullable(),
+  /** M17 F8: null for a channel in no group (the engine's Default Group), never told by name. */
+  group: ChannelGroupRefSchema.nullable(),
 });
 export type ChannelResponse = z.infer<typeof ChannelSchema>;
 

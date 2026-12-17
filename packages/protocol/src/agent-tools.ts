@@ -235,6 +235,12 @@ const AgentEngine = z.strictObject({
  */
 const StoredInventory = z.record(z.string(), z.unknown()).nullable();
 
+/**
+ * A channel's group (M17 F8): the engine's id of the group and its name, cleaned like a
+ * channel's name. Null: the channel is in no group. Never the group's description.
+ */
+const AgentChannelGroup = z.strictObject({ id: Text, name: Text.nullable() }).nullable();
+
 const AgentChannel = z.strictObject({
   /** Fivo's id of the channel row: the `channelRowId` of fivo_get_channel. */
   id: Id,
@@ -248,6 +254,8 @@ const AgentChannel = z.strictObject({
   ...counters,
   updatedAt: Time.nullable(),
   lastSeenAt: Time,
+  /** M17 F8: the channel's group on its engine; null for a channel in no group. */
+  group: AgentChannelGroup,
 });
 
 /**
@@ -391,6 +399,10 @@ export const AgentToolInputSchemas = {
     /** A channel state as the engine reports it, any case ("started", "STOPPED"). */
     state: z.string().min(1).max(50).optional(),
     nameContains: z.string().min(1).max(AGENT_READ_LIMITS.maxNameLength).optional(),
+    /** M17 F8: a part of the group's name, any case. Never together with `ungrouped`. */
+    groupNameContains: z.string().min(1).max(AGENT_READ_LIMITS.maxNameLength).optional(),
+    /** M17 F8: true lists only channels in no group. */
+    ungrouped: z.boolean().optional(),
     limit,
     cursor,
   }),
@@ -941,6 +953,8 @@ export const AgentToolOutputSchemas = {
         id: Id,
         engineId: Id,
         name: Text,
+        /** M17 F8: the channel's group on its engine; null for a channel in no group. */
+        group: AgentChannelGroup,
         enabled: z.boolean(),
         /** What counts: the person's choice, or phi while nobody set one. */
         classification: z.enum(ASSET_CLASSIFICATIONS),
