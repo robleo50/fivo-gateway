@@ -21,6 +21,8 @@ export {
   isMetaDataId,
   RuntimeAllowList,
   RuntimeAllowListError,
+  STORE_WRITE_CALLS,
+  storeBodyFits,
   runtimeCalls,
 } from './runtime-allowlist';
 export type { ConnectorAction, ControlAction, InitialStateValue } from './runtime-allowlist';
@@ -31,9 +33,18 @@ export {
   ReadError,
   inventoryReader,
   maskMapKey,
+  rawPluginStores,
   readPluginCertificates,
   runRead,
 } from './reads/run';
+// M15: the certificate stores with their key material, for the gateway's renewal runner only.
+export {
+  KEYED_STORE_MAX_ENTRIES,
+  KeyedStoreError,
+  parseKeyedStore,
+  readKeyedStores,
+} from './reads/certificate-keys';
+export type { KeyedStoreEntry, KeyedStoreErrorCode, KeyedStores } from './reads/certificate-keys';
 // M13 CC3: certificate metadata (the PEM is parsed on the gateway and dropped).
 export { certificateFields, novamapStore } from './reads/certificates';
 export type { CertificateFields, NovamapCertificate } from './reads/certificates';
@@ -62,6 +73,8 @@ export type {
   PrunerSettingsRead,
 } from './reads/access';
 export { ACCESS_CATALOGUE } from './read-calls';
+// M17 F1: the saved revision of a channel and the channels' last-modified times.
+export { channelModifiedTimesOf, channelRevisionOf } from './reads/deployment';
 export {
   AUTH_TYPE_NAMES,
   CODE_NAME_PARTS,
@@ -96,8 +109,20 @@ export {
 } from './reads/compare';
 export type { CodeChange, DefinitionComparison, DiffLine } from './reads/compare';
 export { MASK, maskCode, maskText } from './reads/mask';
-export { EngineBackoffError, EngineCallError, EngineSession, SessionPool } from './session';
-export type { EngineCredentials, EngineSessionOptions, EngineTarget } from './session';
+export {
+  CertificateStoreWriter,
+  EngineBackoffError,
+  EngineCallError,
+  EngineSession,
+  SessionPool,
+} from './session';
+export type {
+  EngineCredentials,
+  EngineSessionOptions,
+  EngineTarget,
+  StoreWriteEntry,
+  StoreWriteOutcome,
+} from './session';
 export { PinMismatchError, connectPinned, normalizeFingerprint } from './pin';
 export { DISCOVER_FAILURES, DiscoverError, discoverEngine, readPeerFingerprint } from './discover';
 export type { DiscoverFailure, DiscoverOptions, DiscoveredEngine } from './discover';

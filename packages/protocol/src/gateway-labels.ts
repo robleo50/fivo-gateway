@@ -23,7 +23,28 @@ export const GATEWAY_FEATURE_MINIMUMS = [
   { feature: 'tls_probe', version: '0.1.10' },
   /** Runs the engine access pass (`access` frame, M13 CC4): the same release. */
   { feature: 'access', version: '0.1.10' },
+  /**
+   * Knows the `certificate.*` commands (M15): gateway-v0.1.18, the release the M15 gate
+   * publishes (the M18 gate published 0.1.17). Set by task 6.8 of
+   * openspec/changes/m15-self-signed-cert-renewal; until then it was a version no gateway
+   * has. Below it no renewal is opened and no certificate command is sent to the gateway.
+   */
+  { feature: 'cert_renewal', version: '0.1.18' },
 ] as const satisfies readonly { feature: string; version: string }[];
+
+/**
+ * Features whose minimum is a placeholder until their release is published. They are in
+ * the list above, so the hub can ask for them by name, but they are kept out of the
+ * `below_minimum` label: a version no gateway has would label every linked gateway.
+ * Empty since task 6.8 of M15 set the real version of `cert_renewal`.
+ */
+export const GATEWAY_FEATURES_NOT_RELEASED: readonly string[] = [];
+
+/** The minimums the `below_minimum` label is computed from: the released features. */
+export const GATEWAY_LABEL_MINIMUMS: readonly { feature: string; version: string }[] =
+  GATEWAY_FEATURE_MINIMUMS.filter(
+    (entry) => !GATEWAY_FEATURES_NOT_RELEASED.includes(entry.feature),
+  );
 
 export type GatewayFeature = (typeof GATEWAY_FEATURE_MINIMUMS)[number]['feature'];
 
@@ -40,9 +61,12 @@ const versionParts = (text: string): [number, number, number] => {
   return [Number(found[1]), Number(found[2]), Number(found[3])];
 };
 
-/** The highest version in `GATEWAY_FEATURE_MINIMUMS`: a gateway at or above it has them all. */
+/**
+ * The highest version in `GATEWAY_LABEL_MINIMUMS`: a gateway at or above it has every
+ * released feature.
+ */
 export function highestGatewayMinimum(
-  minimums: readonly { feature: string; version: string }[] = GATEWAY_FEATURE_MINIMUMS,
+  minimums: readonly { feature: string; version: string }[] = GATEWAY_LABEL_MINIMUMS,
 ): string {
   let highest: string | undefined;
   for (const { version } of minimums) {

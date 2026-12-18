@@ -8,6 +8,7 @@ import { certificatesPayloadSchema } from './certificates';
 import { factsPayloadSchema } from './inventory';
 import { tlsProbesPayloadSchema } from './tls-probes';
 import { accessPayloadSchema } from './access';
+import { deploymentsPayloadSchema } from './deployments';
 
 export const PROTOCOL_VERSION = 1;
 
@@ -35,6 +36,9 @@ export const MESSAGE_TYPES = [
   // M13 CC4: the users and access events of one engine, gateway to hub. A gateway below
   // the `access` feature minimum never sends it.
   'access',
+  // M17 F1: what a gateway saw of one engine's deployments, gateway to hub. Sent only for an
+  // engine whose signed config says `deployment_facts`.
+  'deployments',
 ] as const;
 export type MessageType = (typeof MESSAGE_TYPES)[number];
 
@@ -79,6 +83,18 @@ export const engineConfigSchema = z.strictObject({
    * so a config for a gateway built before M10 is unchanged.
    */
   agent_control_level: AgentControlLevelSchema.default('off'),
+  /**
+   * M17 F1: the gateway reports this engine's deployments (deployments.ts). Absent means off:
+   * the hub leaves it out while it is off, so a config for a gateway built before it is
+   * unchanged, and sends it only to a gateway at the release that knows it.
+   */
+  deployment_facts: z.boolean().optional(),
+  /**
+   * M17 F1: Fivo keeps every saved version of this engine's channels. The gateway notices a
+   * save at each status check, and runs the inventory sync's copy (`backup.channel`,
+   * `issued_by: system`) at every agent control level. Absent means off, as above.
+   */
+  keep_versions: z.boolean().optional(),
   credentials: sealedSchema.nullable().default(null),
 });
 export type EngineConfig = z.infer<typeof engineConfigSchema>;
@@ -298,8 +314,13 @@ export const REFUSAL_REASONS = [
   'update_disabled',
   'not_newer',
   'update_unsupported',
-  // An agent's command above the engine's agent control level (M10)
+  // An agent's command above the engine's agent control level (M10); also an automatic
+  // certificate install on an engine below change (M15)
   'agent_level',
+  // M15 R3: an install or roll back of a certificate runs or is unfinished on this engine
+  // (for gateway.update: on this gateway), or a gateway update is staged or running.
+  'renewal_running',
+  'update_running',
 ] as const;
 export type RefusalReason = (typeof REFUSAL_REASONS)[number];
 
@@ -439,6 +460,8 @@ export const payloadSchemas = {
   tls_probes: tlsProbesPayloadSchema,
   /** Gateway -> hub: one part of the access pass of one engine (access.ts). */
   access: accessPayloadSchema,
+  /** Gateway -> hub: deployments of one engine, a list or a change (deployments.ts). */
+  deployments: deploymentsPayloadSchema,
 } as const satisfies Record<MessageType, z.ZodType>;
 
 export type Payload<T extends MessageType> = z.infer<(typeof payloadSchemas)[T]>;

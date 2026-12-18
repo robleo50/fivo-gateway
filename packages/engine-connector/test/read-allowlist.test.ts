@@ -89,6 +89,9 @@ describe('read allow-list, generated from the catalogue', () => {
       'set-channel-initial-state',
       'reprocess-message',
       'clear-channel-statistics',
+      // M15: the two certificate store PUTs, for the session's store writer only.
+      'write-tls-local-certificates',
+      'write-tls-trusted-certificates',
     ]);
   });
 
@@ -438,6 +441,9 @@ describe('read allow-list, generated from the catalogue', () => {
       'POST /api/channels/{channelId}/initialState/{initialState} {}',
       'POST /api/channels/{channelId}/messages/{messageId}/_reprocess {}',
       'POST /api/channels/_clearStatistics {"received":"true","filtered":"true","sent":"true","error":"true"}',
+      // M15: refused for every caller but the session's store writer (store-writer.test.ts).
+      'PUT /api/tlsmanager/localCertificates {}',
+      'PUT /api/tlsmanager/trustedCertificates {}',
     ]);
     const put = { method: 'PUT' as const, path: `/api/channels/${CH}` };
     const json = { kind: 'channel-json' as const, text: '{"channel":{}}' };

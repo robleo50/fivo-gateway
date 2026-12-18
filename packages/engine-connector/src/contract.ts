@@ -70,6 +70,10 @@ export const dashboardStatusSchema = z
     // Absent on an undeployed channel (state UNDEPLOYED), which the poller asks for with
     // includeUndeployed=true. Seen on the test Mirth 4.5.2 on 9 Dec 2026.
     deployedDate: mirthDateSchema.optional(),
+    // M17 F1: true when a code template the channel uses was saved after the deploy. Read as
+    // optional, and anything that is not a boolean reads as absent: a status answer is never
+    // refused over this field. Absent means false.
+    codeTemplatesChanged: z.boolean().optional().catch(undefined),
     childStatuses: z.object({ dashboardStatus: mirthList(connectorStatusSchema) }).nullable(),
   })
   .transform(({ childStatuses, ...status }) => ({

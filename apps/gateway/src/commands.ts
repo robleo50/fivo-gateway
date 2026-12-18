@@ -43,6 +43,7 @@ import {
   commandBodySchema,
   engineLevelAllows,
   isBackupCommand,
+  isCertificateToolName,
   isGatewayToolName,
   isReadCommand,
 } from '@fivo/protocol';
@@ -60,6 +61,7 @@ import { openSigned } from '@fivo/protocol/signing';
 import type { Logger } from './log';
 import type { BackupRunner } from './backups';
 import type { ReadRunner } from './reads';
+import type { RenewalRunner } from './renewals';
 import { FILES } from './state';
 import type { StateDir } from './state';
 
@@ -124,6 +126,17 @@ export interface RunnerDeps {
   reads?: ReadRunner;
   /** M10 AC5: the backup commands (`backup.*`). Without it they are not on the allowlist. */
   backups?: BackupRunner;
+  /**
+   * M15 R2: the renewal commands that change nothing on the engine (`certificate.prepare_renewal`,
+   * `certificate.export_public`, `certificate.discard_renewal`). Without it no `certificate.*`
+   * tool is on the allowlist.
+   */
+  renewals?: RenewalRunner;
+  /**
+   * M15 R3: true while an install or roll back of a certificate runs or is unfinished on
+   * the engine. Nothing else that changes the engine runs then; reads may.
+   */
+  engineBusy?: (engineId: string) => boolean;
   log: Logger;
   repollMs?: number;
 }
@@ -181,6 +194,15 @@ export class CommandRunner {
         };
       } else if (command.engine_id === undefined) {
         outcome = { status: 'failed', reason: 'engine_error' };
+      } else if (isCertificateToolName(command.tool)) {
+        // Checked in #check: only a tool the renewal runner runs gets here.
+        outcome =
+          this.#deps.renewals === undefined
+            ? { status: 'refused', reason: 'tool_not_allowed' }
+            : await this.#deps.renewals.run(command.engine_id, command.tool, command.args, {
+                id: command.id,
+                deadline: command.deadline,
+              });
       } else if (isBackupCommand(command.tool) && this.#deps.backups !== undefined) {
         outcome = await this.#deps.backups.run(command.engine_id, command.tool, command.args);
       } else if (isReadCommand(command.tool) && this.#deps.reads !== undefined) {
@@ -211,6 +233,11 @@ export class CommandRunner {
       reason: outcome.reason,
     });
     this.#deps.result({ command_id: command.id, ...outcome, at: hubNow() });
+    // M15 R3: the result is in the disk queue now. Only then does the journal of an install
+    // or roll back go: a crash between the two repeats the answer, which the hub settles once.
+    if (command.engine_id !== undefined && isCertificateToolName(command.tool)) {
+      this.#deps.renewals?.settled(command.engine_id, command.id);
+    }
   }
 
   #check(
@@ -265,6 +292,15 @@ export class CommandRunner {
       return refused === undefined ? { command } : refuse(refused);
     }
     if (engine === undefined) return refuse('unknown_engine');
+    // M15: a certificate command. Its own checks, in their order (renewals.ts): a tool this
+    // gateway runs, then the issuer mark (prepare and discard only as `system`, export only
+    // with no mark), then the arguments. Every other `certificate.*` name is refused here,
+    // so none can fall through to the channel controls below.
+    if (isCertificateToolName(command.tool)) {
+      if (deps.renewals === undefined) return refuse('tool_not_allowed');
+      const refused = deps.renewals.check(command.tool, command.args, command.issued_by, engine);
+      return refused === undefined ? { command } : refuse(refused);
+    }
     // M11 IS1b: the inventory sync issues one tool only, the backup of a channel.
     if (command.issued_by === 'system' && command.tool !== 'backup.channel') {
       return refuse('tool_not_allowed');
@@ -281,6 +317,11 @@ export class CommandRunner {
       if (deps.backups === undefined) return refuse('tool_not_allowed');
       const refused = deps.backups.check(engine, command.tool, command.args, command.issued_by);
       return refused === undefined ? { command } : refuse(refused);
+    }
+    // M15 R3: while an install or roll back of a certificate runs or is unfinished on this
+    // engine (a journal is there), nothing else changes the engine. The reads above may run.
+    if (command.tool !== 'engine.read_status' && deps.engineBusy?.(engine.engine_id) === true) {
+      return refuse('renewal_running');
     }
     // M10 AC6a: a person's rollback from a stored backup. Never an agent's (D-81), whatever
     // the engine's level; only where controls are on; the frame's arguments are strict.

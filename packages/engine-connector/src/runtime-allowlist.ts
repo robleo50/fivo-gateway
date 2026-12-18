@@ -149,9 +149,79 @@ const RUNTIME: readonly AllowedCall[] = [
   ),
 ];
 
+/**
+ * M15 (task 4.1): the two calls that replace a whole certificate store of the plugin (NovaMap
+ * TLS Manager; recorded on 17 Dec 2026, test/fixtures/novamap-1.0.0/stores.json). No query.
+ * They are kept apart from RUNTIME on purpose: `check` lets one pass only together with the
+ * grant of this very allow-list, which an EngineSession takes once and hands to nobody but
+ * its certificate store writer. Every other caller is refused before any network activity.
+ */
+export const STORE_WRITE_CALLS = {
+  local: 'write-tls-local-certificates',
+  trusted: 'write-tls-trusted-certificates',
+} as const;
+const STORE_WRITES: readonly { store: 'local' | 'trusted'; call: AllowedCall }[] = [
+  {
+    store: 'local',
+    call: entry(
+      STORE_WRITE_CALLS.local,
+      'PUT',
+      '/api/tlsmanager/localCertificates',
+      {},
+      json,
+      'tls-store-json',
+    ),
+  },
+  {
+    store: 'trusted',
+    call: entry(
+      STORE_WRITE_CALLS.trusted,
+      'PUT',
+      '/api/tlsmanager/trustedCertificates',
+      {},
+      json,
+      'tls-store-json',
+    ),
+  },
+];
+const STORE_ELEMENT = { local: 'localCertificate', trusted: 'trustedCertificate' } as const;
+const STORE_ENTRY_KEYS = {
+  local: ['alias', 'certificate', 'key'],
+  trusted: ['alias', 'certificate'],
+} as const;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/**
+ * What the gate accepts as a `tls-store-json` body: `{"list":{"<element>":[entry, ...]}}`,
+ * always an array and never an empty one (nothing here empties a store), each entry with
+ * exactly `alias`, `certificate` and, in the local store, `key`, every one a text that is not
+ * empty. No `channelsInUse` and no other field: the plugin answers an unknown field with 500.
+ */
+export function storeBodyFits(store: 'local' | 'trusted', text: string): boolean {
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  if (!isRecord(body) || Object.keys(body).join() !== 'list' || !isRecord(body.list)) return false;
+  if (Object.keys(body.list).join() !== STORE_ELEMENT[store]) return false;
+  const entries = body.list[STORE_ELEMENT[store]];
+  if (!Array.isArray(entries) || entries.length === 0) return false;
+  const keys: readonly string[] = STORE_ENTRY_KEYS[store];
+  return entries.every(
+    (one) =>
+      isRecord(one) &&
+      Object.keys(one).length === keys.length &&
+      keys.every((key) => typeof one[key] === 'string' && one[key] !== ''),
+  );
+}
+
 /** The calls the gateway may make to an engine, for reports and tests. */
 export function runtimeCalls(): readonly AllowedCall[] {
-  return RUNTIME;
+  return [...RUNTIME, ...STORE_WRITES.map((write) => write.call)];
 }
 
 const UUID = UUID_TEXT;
@@ -211,14 +281,46 @@ export class RuntimeAllowList {
   /** The sensitive reads the engine's config turns on, asked at every check (AC2a). */
   readonly #sensitiveReads: () => readonly string[];
 
+  /** M15: what lets a certificate store PUT pass. Made once, when it is taken. */
+  #storeWriteGrant: object | undefined;
+
   constructor(options: { sensitiveReads?: () => readonly string[] } = {}) {
     this.#sensitiveReads = options.sensitiveReads ?? (() => []);
   }
 
-  check(request: RequestSpec): AllowedCall {
+  /**
+   * M15: the grant for the two certificate store PUTs of this allow-list. It is given out
+   * once; a second call throws. The session takes it when it is made, so nothing that gets
+   * hold of the allow-list or the session later can have it.
+   */
+  takeStoreWriteGrant(): object {
+    if (this.#storeWriteGrant !== undefined) throw new RuntimeAllowListError('PUT');
+    this.#storeWriteGrant = Object.freeze({});
+    return this.#storeWriteGrant;
+  }
+
+  check(request: RequestSpec, grant?: object): AllowedCall {
     const query = request.query ?? {};
     const keys = Object.keys(query);
     const body = request.body?.kind ?? 'none';
+    // M15: a certificate store PUT. Exact path, no query, its own body kind, a body in the
+    // one known form, and this allow-list's own grant: all of them, or nothing is sent.
+    const write = STORE_WRITES.find(
+      ({ call }) => call.method === request.method && call.path === request.path,
+    );
+    if (write !== undefined || body === 'tls-store-json') {
+      if (
+        write === undefined ||
+        grant === undefined ||
+        grant !== this.#storeWriteGrant ||
+        keys.length !== 0 ||
+        body !== 'tls-store-json' ||
+        !storeBodyFits(write.store, request.body?.text ?? '')
+      ) {
+        throw new RuntimeAllowListError(request.method);
+      }
+      return write.call;
+    }
     const index = RUNTIME.findIndex((call, at) => {
       const matched = PATTERNS[at]?.exec(request.path) ?? null;
       return (

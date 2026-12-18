@@ -1,0 +1,700 @@
+{
+  "_comment": [
+    "Recorded on fivo-test-mirth (Mirth Connect 4.5.2, TLS Manager 1.0.0), 17 Dec 2026, with certificates made for the run and channels that were never deployed.",
+    "Every PEM text is replaced by a placeholder such as {{certificate:a}}; what stands around it (line ends) is as the engine wrote it. No key and no certificate is stored here.",
+    "Each step is one PUT and the GET of the same store right after it."
+  ],
+  "steps": [
+    {
+      "step": "empty stores",
+      "local": {
+        "list": null
+      },
+      "trusted": {
+        "list": null
+      }
+    },
+    {
+      "step": "one entry",
+      "put": {
+        "path": "/api/tlsmanager/localCertificates",
+        "body": {
+          "list": {
+            "localCertificate": [
+              {
+                "alias": "fivo-test-m15-a",
+                "certificate": "{{certificate:a}}\n",
+                "key": "{{key:a}}\n"
+              }
+            ]
+          }
+        },
+        "status": 204,
+        "answer": "empty"
+      },
+      "get": {
+        "status": 200,
+        "body": {
+          "list": {
+            "localCertificate": {
+              "alias": "fivo-test-m15-a",
+              "certificate": "{{certificate:a}}\n\n",
+              "channelsInUse": null,
+              "key": "{{key:a}}\n\n"
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "mixed-case alias",
+      "put": {
+        "path": "/api/tlsmanager/localCertificates",
+        "body": {
+          "list": {
+            "localCertificate": [
+              {
+                "alias": "FIVO-Test-M15-A",
+                "certificate": "{{certificate:a}}\n",
+                "key": "{{key:a}}\n"
+              }
+            ]
+          }
+        },
+        "status": 204,
+        "answer": "empty"
+      },
+      "get": {
+        "status": 200,
+        "body": {
+          "list": {
+            "localCertificate": {
+              "alias": "fivo-test-m15-a",
+              "certificate": "{{certificate:a}}\n\n",
+              "channelsInUse": null,
+              "key": "{{key:a}}\n\n"
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "two entries",
+      "put": {
+        "path": "/api/tlsmanager/localCertificates",
+        "body": {
+          "list": {
+            "localCertificate": [
+              {
+                "alias": "fivo-test-m15-a",
+                "certificate": "{{certificate:a}}\n",
+                "key": "{{key:a}}\n"
+              },
+              {
+                "alias": "fivo-test-m15-b",
+                "certificate": "{{certificate:b}}\n",
+                "key": "{{key:b}}\n"
+              }
+            ]
+          }
+        },
+        "status": 204,
+        "answer": "empty"
+      },
+      "get": {
+        "status": 200,
+        "body": {
+          "list": {
+            "localCertificate": [
+              {
+                "alias": "fivo-test-m15-a",
+                "certificate": "{{certificate:a}}\n\n",
+                "channelsInUse": null,
+                "key": "{{key:a}}\n\n"
+              },
+              {
+                "alias": "fivo-test-m15-b",
+                "certificate": "{{certificate:b}}\n\n",
+                "channelsInUse": null,
+                "key": "{{key:b}}\n\n"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "step": "the read body sent back as it is, channelsInUse included",
+      "put": {
+        "path": "/api/tlsmanager/localCertificates",
+        "body": {
+          "list": {
+            "localCertificate": [
+              {
+                "alias": "fivo-test-m15-a",
+                "certificate": "{{certificate:a}}\n\n",
+                "channelsInUse": null,
+                "key": "{{key:a}}\n\n"
+              },
+              {
+                "alias": "fivo-test-m15-b",
+                "certificate": "{{certificate:b}}\n\n",
+                "channelsInUse": null,
+                "key": "{{key:b}}\n\n"
+              }
+            ]
+          }
+        },
+        "status": 204,
+        "answer": "empty"
+      },
+      "get": {
+        "status": 200,
+        "body": {
+          "list": {
+            "localCertificate": [
+              {
+                "alias": "fivo-test-m15-a",
+                "certificate": "{{certificate:a}}\n\n",
+                "channelsInUse": null,
+                "key": "{{key:a}}\n\n"
+              },
+              {
+                "alias": "fivo-test-m15-b",
+                "certificate": "{{certificate:b}}\n\n",
+                "channelsInUse": null,
+                "key": "{{key:b}}\n\n"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "step": "EC key beside an RSA key: the store after it",
+      "put": {
+        "path": "/api/tlsmanager/localCertificates",
+        "body": {
+          "list": {
+            "localCertificate": [
+              {
+                "alias": "fivo-test-m15-a",
+                "certificate": "{{certificate:a}}\n",
+                "key": "{{key:a}}\n"
+              },
+              {
+                "alias": "fivo-test-m15-b",
+                "certificate": "{{certificate:b}}\n",
+                "key": "{{key:b}}\n"
+              },
+              {
+                "alias": "fivo-test-m15-ec",
+                "certificate": "{{certificate:ec}}\n",
+                "key": "{{key:ec}}\n"
+              }
+            ]
+          }
+        },
+        "status": 500,
+        "answer": "empty"
+      },
+      "get": {
+        "status": 200,
+        "body": {
+          "list": {
+            "localCertificate": [
+              {
+                "alias": "fivo-test-m15-a",
+                "certificate": "{{certificate:a}}\n\n",
+                "channelsInUse": null,
+                "key": "{{key:a}}\n\n"
+              },
+              {
+                "alias": "fivo-test-m15-b",
+                "certificate": "{{certificate:b}}\n\n",
+                "channelsInUse": null,
+                "key": "{{key:b}}\n\n"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "step": "EC key as SEC1",
+      "put": {
+        "path": "/api/tlsmanager/localCertificates",
+        "body": {
+          "list": {
+            "localCertificate": [
+              {
+                "alias": "fivo-test-m15-a",
+                "certificate": "{{certificate:a}}\n",
+                "key": "{{key:a}}\n"
+              },
+              {
+                "alias": "fivo-test-m15-b",
+                "certificate": "{{certificate:b}}\n",
+                "key": "{{key:b}}\n"
+              },
+              {
+                "alias": "fivo-test-m15-ec",
+                "certificate": "{{certificate:ec}}\n",
+                "key": "{{key:ec, SEC1}}\n"
+              }
+            ]
+          }
+        },
+        "status": 204,
+        "answer": "empty"
+      },
+      "get": {
+        "status": 200,
+        "body": {
+          "list": {
+            "localCertificate": [
+              {
+                "alias": "fivo-test-m15-a",
+                "certificate": "{{certificate:a}}\n\n",
+                "channelsInUse": null,
+                "key": "{{key:a}}\n\n"
+              },
+              {
+                "alias": "fivo-test-m15-b",
+                "certificate": "{{certificate:b}}\n\n",
+                "channelsInUse": null,
+                "key": "{{key:b}}\n\n"
+              },
+              {
+                "alias": "fivo-test-m15-ec",
+                "certificate": "{{certificate:ec}}\n\n",
+                "channelsInUse": null,
+                "key": "{{key:ec, as the engine writes it}}\n\n"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "step": "two certificates in one entry",
+      "put": {
+        "path": "/api/tlsmanager/localCertificates",
+        "body": {
+          "list": {
+            "localCertificate": [
+              {
+                "alias": "fivo-test-m15-a",
+                "certificate": "{{certificate:a}}\n",
+                "key": "{{key:a}}\n"
+              },
+              {
+                "alias": "fivo-test-m15-b",
+                "certificate": "{{certificate:b}}\n{{certificate:a}}\n",
+                "key": "{{key:b}}\n"
+              }
+            ]
+          }
+        },
+        "status": 500,
+        "answer": "the engine's exception as XML text, 8473 characters, no PEM in it"
+      },
+      "get": {
+        "status": 200,
+        "body": {
+          "list": {
+            "localCertificate": [
+              {
+                "alias": "fivo-test-m15-a",
+                "certificate": "{{certificate:a}}\n\n",
+                "channelsInUse": null,
+                "key": "{{key:a}}\n\n"
+              },
+              {
+                "alias": "fivo-test-m15-b",
+                "certificate": "{{certificate:b}}\n\n",
+                "channelsInUse": null,
+                "key": "{{key:b}}\n\n"
+              },
+              {
+                "alias": "fivo-test-m15-ec",
+                "certificate": "{{certificate:ec}}\n\n",
+                "channelsInUse": null,
+                "key": "{{key:ec, as the engine writes it}}\n\n"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "step": "entry without a key",
+      "put": {
+        "path": "/api/tlsmanager/localCertificates",
+        "body": {
+          "list": {
+            "localCertificate": [
+              {
+                "alias": "fivo-test-m15-a",
+                "certificate": "{{certificate:a}}\n",
+                "key": "{{key:a}}\n"
+              },
+              {
+                "alias": "fivo-test-m15-b",
+                "certificate": "{{certificate:b}}\n"
+              }
+            ]
+          }
+        },
+        "status": 500,
+        "answer": "the engine's exception as XML text, 8138 characters, no PEM in it"
+      },
+      "get": {
+        "status": 200,
+        "body": {
+          "list": {
+            "localCertificate": [
+              {
+                "alias": "fivo-test-m15-a",
+                "certificate": "{{certificate:a}}\n\n",
+                "channelsInUse": null,
+                "key": "{{key:a}}\n\n"
+              },
+              {
+                "alias": "fivo-test-m15-b",
+                "certificate": "{{certificate:b}}\n\n",
+                "channelsInUse": null,
+                "key": "{{key:b}}\n\n"
+              },
+              {
+                "alias": "fivo-test-m15-ec",
+                "certificate": "{{certificate:ec}}\n\n",
+                "channelsInUse": null,
+                "key": "{{key:ec, as the engine writes it}}\n\n"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "step": "unknown field",
+      "put": {
+        "path": "/api/tlsmanager/localCertificates",
+        "body": {
+          "list": {
+            "localCertificate": [
+              {
+                "alias": "fivo-test-m15-a",
+                "certificate": "{{certificate:a}}\n",
+                "key": "{{key:a}}\n",
+                "madeUp": "x"
+              },
+              {
+                "alias": "fivo-test-m15-b",
+                "certificate": "{{certificate:b}}\n",
+                "key": "{{key:b}}\n"
+              }
+            ]
+          }
+        },
+        "status": 500,
+        "answer": "empty"
+      },
+      "get": {
+        "status": 200,
+        "body": {
+          "list": {
+            "localCertificate": [
+              {
+                "alias": "fivo-test-m15-a",
+                "certificate": "{{certificate:a}}\n\n",
+                "channelsInUse": null,
+                "key": "{{key:a}}\n\n"
+              },
+              {
+                "alias": "fivo-test-m15-b",
+                "certificate": "{{certificate:b}}\n\n",
+                "channelsInUse": null,
+                "key": "{{key:b}}\n\n"
+              },
+              {
+                "alias": "fivo-test-m15-ec",
+                "certificate": "{{certificate:ec}}\n\n",
+                "channelsInUse": null,
+                "key": "{{key:ec, as the engine writes it}}\n\n"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "step": "reset",
+      "put": {
+        "path": "/api/tlsmanager/localCertificates",
+        "body": {
+          "list": {
+            "localCertificate": [
+              {
+                "alias": "fivo-test-m15-a",
+                "certificate": "{{certificate:a}}\n",
+                "key": "{{key:a}}\n"
+              },
+              {
+                "alias": "fivo-test-m15-b",
+                "certificate": "{{certificate:b}}\n",
+                "key": "{{key:b}}\n"
+              }
+            ]
+          }
+        },
+        "status": 204,
+        "answer": "empty"
+      },
+      "get": {
+        "status": 200,
+        "body": {
+          "list": {
+            "localCertificate": [
+              {
+                "alias": "fivo-test-m15-a",
+                "certificate": "{{certificate:a}}\n\n",
+                "channelsInUse": null,
+                "key": "{{key:a}}\n\n"
+              },
+              {
+                "alias": "fivo-test-m15-b",
+                "certificate": "{{certificate:b}}\n\n",
+                "channelsInUse": null,
+                "key": "{{key:b}}\n\n"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "step": "one trusted entry",
+      "put": {
+        "path": "/api/tlsmanager/trustedCertificates",
+        "body": {
+          "list": {
+            "trustedCertificate": [
+              {
+                "alias": "fivo-test-m15-t1",
+                "certificate": "{{certificate:t1}}\n"
+              }
+            ]
+          }
+        },
+        "status": 204,
+        "answer": "empty"
+      },
+      "get": {
+        "status": 200,
+        "body": {
+          "list": {
+            "trustedCertificate": {
+              "alias": "fivo-test-m15-t1",
+              "certificate": "{{certificate:t1}}\n\n",
+              "channelsInUse": null
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "two trusted entries",
+      "put": {
+        "path": "/api/tlsmanager/trustedCertificates",
+        "body": {
+          "list": {
+            "trustedCertificate": [
+              {
+                "alias": "fivo-test-m15-t1",
+                "certificate": "{{certificate:t1}}\n"
+              },
+              {
+                "alias": "fivo-test-m15-t2",
+                "certificate": "{{certificate:t2}}\n"
+              }
+            ]
+          }
+        },
+        "status": 204,
+        "answer": "empty"
+      },
+      "get": {
+        "status": 200,
+        "body": {
+          "list": {
+            "trustedCertificate": [
+              {
+                "alias": "fivo-test-m15-t1",
+                "certificate": "{{certificate:t1}}\n\n",
+                "channelsInUse": null
+              },
+              {
+                "alias": "fivo-test-m15-t2",
+                "certificate": "{{certificate:t2}}\n\n",
+                "channelsInUse": null
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "step": "in use, local",
+      "get": {
+        "status": 200,
+        "body": {
+          "list": {
+            "localCertificate": [
+              {
+                "alias": "fivo-test-m15-a",
+                "certificate": "{{certificate:a}}\n\n",
+                "channelsInUse": {
+                  "string": [
+                    "FIVO-TEST M15 listener",
+                    "FIVO-TEST M15 sender none trusted",
+                    "FIVO-TEST M15 sender trusts local a"
+                  ]
+                },
+                "key": "{{key:a}}\n\n"
+              },
+              {
+                "alias": "fivo-test-m15-b",
+                "certificate": "{{certificate:b}}\n\n",
+                "channelsInUse": {
+                  "string": "FIVO-TEST M15 listener switched off"
+                },
+                "key": "{{key:b}}\n\n"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "step": "in use, trusted",
+      "get": {
+        "status": 200,
+        "body": {
+          "list": {
+            "trustedCertificate": [
+              {
+                "alias": "fivo-test-m15-t1",
+                "certificate": "{{certificate:t1}}\n\n",
+                "channelsInUse": {
+                  "string": [
+                    "FIVO-TEST M15 sender two trusted",
+                    "FIVO-TEST M15 sender one trusted"
+                  ]
+                }
+              },
+              {
+                "alias": "fivo-test-m15-t2",
+                "certificate": "{{certificate:t2}}\n\n",
+                "channelsInUse": {
+                  "string": "FIVO-TEST M15 sender two trusted"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "step": "no entries, as an empty array",
+      "put": {
+        "path": "/api/tlsmanager/localCertificates",
+        "body": {
+          "list": {
+            "localCertificate": []
+          }
+        },
+        "status": 204,
+        "answer": "empty"
+      },
+      "get": {
+        "status": 200,
+        "body": {
+          "list": null
+        }
+      }
+    },
+    {
+      "step": "no entries, as an empty array",
+      "put": {
+        "path": "/api/tlsmanager/trustedCertificates",
+        "body": {
+          "list": {
+            "trustedCertificate": []
+          }
+        },
+        "status": 204,
+        "answer": "empty"
+      },
+      "get": {
+        "status": 200,
+        "body": {
+          "list": null
+        }
+      }
+    },
+    {
+      "step": "two certificates in one entry, the first without base64 padding: no error, the second is gone",
+      "put": {
+        "path": "/api/tlsmanager/localCertificates",
+        "body": {
+          "list": {
+            "localCertificate": [
+              {
+                "alias": "fivo-test-m15-a",
+                "certificate": "{{certificate:a}}\n",
+                "key": "{{key:a}}\n"
+              },
+              {
+                "alias": "fivo-test-m15-b",
+                "certificate": "{{certificate:b}}\n{{certificate:a}}\n",
+                "key": "{{key:b}}\n"
+              }
+            ]
+          }
+        },
+        "status": 204,
+        "answer": "empty"
+      },
+      "get": {
+        "status": 200,
+        "body": {
+          "list": {
+            "localCertificate": [
+              {
+                "alias": "fivo-test-m15-a",
+                "certificate": "{{certificate:a}}\n\n",
+                "channelsInUse": null,
+                "key": "{{key:a}}\n\n"
+              },
+              {
+                "alias": "fivo-test-m15-b",
+                "certificate": "{{certificate:b}}\n\n",
+                "channelsInUse": null,
+                "key": "{{key:b}}\n\n"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "step": "EC as SEC1, then the read body sent back",
+      "put": 204,
+      "samePublicKey": true,
+      "sameText": false,
+      "sentBack": 500
+    }
+  ]
+}

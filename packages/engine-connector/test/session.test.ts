@@ -69,6 +69,9 @@ describe('runtime allow-list', () => {
       'set-channel-initial-state',
       'reprocess-message',
       'clear-channel-statistics',
+      // M15: the two certificate store PUTs, for the session's store writer only.
+      'write-tls-local-certificates',
+      'write-tls-trusted-certificates',
     ]);
   });
 

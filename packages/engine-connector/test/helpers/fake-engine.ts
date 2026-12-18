@@ -61,6 +61,11 @@ export class FakeEngine {
   getStatus: number | undefined;
   /** Answer every PUT with this status instead of Mirth's boolean. */
   putStatus: number | undefined;
+  /**
+   * M15: answers of an extension the fake has no model of (the certificate plugin's two
+   * stores): GET path -> the JSON body. Made-up data only.
+   */
+  readonly extensionGets = new Map<string, unknown>();
   serverId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
   user = 'made-up-user';
   password = 'made-up-pass phrase&=1';
@@ -178,6 +183,9 @@ export class FakeEngine {
       this.#session++;
       response.writeHead(204).end();
       return;
+    }
+    if (method === 'GET' && this.extensionGets.has(path)) {
+      return json(200, this.extensionGets.get(path));
     }
     if (method === 'GET' && path === '/api/server/id') return text(this.serverId);
     if (method === 'GET' && path === '/api/server/version') return text('4.5.2');

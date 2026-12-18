@@ -40,19 +40,60 @@ function bindingBytes(binding: SealBinding): Uint8Array {
   });
 }
 
+/**
+ * M15: what binds a pending certificate renewal (its new key and certificate, sealed by the
+ * gateway to its own sealing key and kept in its state folder). Another purpose string than
+ * the engine credentials', and the renewal's id as well: a sealed pair opens only as the
+ * pair of that renewal, and never as credentials (nor credentials as a pair).
+ */
+export interface RenewalSealBinding extends SealBinding {
+  renewalId: string;
+}
+
+export const CERT_RENEWAL_SEAL_PURPOSE = 'fivo.certificate-renewal.v1';
+
+/**
+ * M15 R3: the sealed backup of both certificate stores made before an install, and the
+ * journal of an install or rollback. Each has a purpose string of its own beside the same
+ * four ids, so neither opens as the other, nor as a pending pair, nor as credentials.
+ */
+export const CERT_STORE_BACKUP_SEAL_PURPOSE = 'fivo.certificate-store-backup.v1';
+export const CERT_INSTALL_JOURNAL_SEAL_PURPOSE = 'fivo.certificate-install-journal.v1';
+
+function renewalBindingBytes(
+  binding: RenewalSealBinding,
+  purpose: string = CERT_RENEWAL_SEAL_PURPOSE,
+): Uint8Array {
+  return canonicalJsonBytes({
+    purpose,
+    org_id: binding.orgId,
+    gateway_id: binding.gatewayId,
+    engine_id: binding.engineId,
+    renewal_id: binding.renewalId,
+  });
+}
+
 function buffer(bytes: Uint8Array): ArrayBuffer {
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
 }
 
 /** Seals `plaintext` to the gateway's raw 32-byte X25519 public key. */
-export async function seal(
+export function seal(
   recipientPublicKey: Uint8Array,
   binding: SealBinding,
   plaintext: Uint8Array,
 ): Promise<Sealed> {
+  return sealBound(recipientPublicKey, bindingBytes(binding), plaintext);
+}
+
+async function sealBound(
+  recipientPublicKey: Uint8Array,
+  bound: Uint8Array,
+  plaintext: Uint8Array,
+): Promise<Sealed> {
   if (recipientPublicKey.length !== 32) throw new SealError('an X25519 public key is 32 bytes');
   const hpke = suite();
-  const info = buffer(bindingBytes(binding));
+  const info = buffer(bound);
   const recipientKey = await hpke.kem.importKey('raw', buffer(recipientPublicKey), true);
   const sender = await hpke.createSenderContext({ recipientPublicKey: recipientKey, info });
   const ct = await sender.seal(buffer(plaintext), info);
@@ -60,14 +101,80 @@ export async function seal(
 }
 
 /** Opens a sealed blob with the gateway's raw 32-byte X25519 private key. Throws SealError. */
-export async function open(
+export function open(
   recipientPrivateKey: Uint8Array,
   binding: SealBinding,
   sealed: Sealed,
 ): Promise<Uint8Array> {
+  return openBound(recipientPrivateKey, bindingBytes(binding), sealed);
+}
+
+/** Seals a pending renewal pair to the gateway's own raw X25519 public key (M15). */
+export function sealRenewalPair(
+  recipientPublicKey: Uint8Array,
+  binding: RenewalSealBinding,
+  plaintext: Uint8Array,
+): Promise<Sealed> {
+  return sealBound(recipientPublicKey, renewalBindingBytes(binding), plaintext);
+}
+
+/** Opens a pending renewal pair. Throws SealError, with one message for every cause. */
+export function openRenewalPair(
+  recipientPrivateKey: Uint8Array,
+  binding: RenewalSealBinding,
+  sealed: Sealed,
+): Promise<Uint8Array> {
+  return openBound(recipientPrivateKey, renewalBindingBytes(binding), sealed);
+}
+
+/** Seals a backup of both certificate stores to the gateway's own key (M15 R3). */
+export function sealStoreBackup(
+  recipientPublicKey: Uint8Array,
+  binding: RenewalSealBinding,
+  plaintext: Uint8Array,
+): Promise<Sealed> {
+  const bound = renewalBindingBytes(binding, CERT_STORE_BACKUP_SEAL_PURPOSE);
+  return sealBound(recipientPublicKey, bound, plaintext);
+}
+
+/** Opens a store backup. Throws SealError, with one message for every cause. */
+export function openStoreBackup(
+  recipientPrivateKey: Uint8Array,
+  binding: RenewalSealBinding,
+  sealed: Sealed,
+): Promise<Uint8Array> {
+  const bound = renewalBindingBytes(binding, CERT_STORE_BACKUP_SEAL_PURPOSE);
+  return openBound(recipientPrivateKey, bound, sealed);
+}
+
+/** Seals the journal of an install or rollback to the gateway's own key (M15 R3). */
+export function sealInstallJournal(
+  recipientPublicKey: Uint8Array,
+  binding: RenewalSealBinding,
+  plaintext: Uint8Array,
+): Promise<Sealed> {
+  const bound = renewalBindingBytes(binding, CERT_INSTALL_JOURNAL_SEAL_PURPOSE);
+  return sealBound(recipientPublicKey, bound, plaintext);
+}
+
+/** Opens an install journal. Throws SealError, with one message for every cause. */
+export function openInstallJournal(
+  recipientPrivateKey: Uint8Array,
+  binding: RenewalSealBinding,
+  sealed: Sealed,
+): Promise<Uint8Array> {
+  const bound = renewalBindingBytes(binding, CERT_INSTALL_JOURNAL_SEAL_PURPOSE);
+  return openBound(recipientPrivateKey, bound, sealed);
+}
+
+async function openBound(
+  recipientPrivateKey: Uint8Array,
+  bound: Uint8Array,
+  sealed: Sealed,
+): Promise<Uint8Array> {
   try {
     const hpke = suite();
-    const info = buffer(bindingBytes(binding));
+    const info = buffer(bound);
     const recipientKey = await hpke.kem.importKey('raw', buffer(recipientPrivateKey), false);
     const recipient = await hpke.createRecipientContext({
       recipientKey,

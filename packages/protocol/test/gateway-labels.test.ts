@@ -4,7 +4,10 @@ import {
   AgentToolOutputSchemas,
   ENROLLMENT_MAX_TTL_HOURS,
   EnrollGatewayRequestSchema,
+  CERT_RENEWAL_GATEWAY_MINIMUM,
+  GATEWAY_FEATURES_NOT_RELEASED,
   GATEWAY_FEATURE_MINIMUMS,
+  GATEWAY_LABEL_MINIMUMS,
   GATEWAY_LABEL_CODES,
   GATEWAY_LABEL_TITLES,
   GatewayLabelSchema,
@@ -37,10 +40,22 @@ describe('gateway feature minimums', () => {
     // M13 CC4: the access pass ships in the same release.
     expect(GATEWAY_FEATURE_MINIMUMS[5]).toEqual({ feature: 'access', version: '0.1.10' });
     expect(gatewayFeatureMinimum('access')).toBe('0.1.10');
-    for (const { version } of GATEWAY_FEATURE_MINIMUMS) {
+    for (const { version } of GATEWAY_LABEL_MINIMUMS) {
       expect(version).toMatch(/^\d+\.\d+\.\d+$/);
       expect(gatewayVersionAtLeast(highestGatewayMinimum(), version)).toBe(true);
     }
+  });
+
+  it('cert_renewal (M15, tasks 3.5 and 6.8) is in the list at the release of the M15 gate, and in the label', () => {
+    expect(GATEWAY_FEATURE_MINIMUMS[6]).toEqual({ feature: 'cert_renewal', version: '0.1.18' });
+    expect(gatewayFeatureMinimum('cert_renewal')).toBe('0.1.18');
+    expect(CERT_RENEWAL_GATEWAY_MINIMUM).toBe(gatewayFeatureMinimum('cert_renewal'));
+    // Task 6.8: it is released, so no feature is held out of the label and a linked gateway
+    // below 0.1.18 is labelled `below_minimum`.
+    expect(GATEWAY_FEATURES_NOT_RELEASED).toEqual([]);
+    expect(GATEWAY_LABEL_MINIMUMS).toEqual(GATEWAY_FEATURE_MINIMUMS);
+    expect(gatewayVersionAtLeast('0.1.17', highestGatewayMinimum())).toBe(false);
+    expect(gatewayVersionAtLeast('0.1.18', highestGatewayMinimum())).toBe(true);
   });
 
   it('SYSTEM_ISSUER_MIN_GATEWAY_VERSION is read from the list', () => {
@@ -49,7 +64,7 @@ describe('gateway feature minimums', () => {
   });
 
   it('the highest minimum is by version, not by position', () => {
-    expect(highestGatewayMinimum()).toBe('0.1.10');
+    expect(highestGatewayMinimum()).toBe('0.1.18');
     const of = (...versions: string[]) =>
       highestGatewayMinimum(versions.map((version, n) => ({ feature: `made_up_${n}`, version })));
     expect(of('0.1.6', '0.2.0', '0.1.10')).toBe('0.2.0');

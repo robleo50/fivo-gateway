@@ -1,0 +1,1287 @@
+/**
+ * The install and the roll back of a certificate renewal (M15 R3, tasks 4.2 to 4.4 and 4.12;
+ * openspec/changes/m15-self-signed-cert-renewal, design.md "Install" and "Rollback").
+ *
+ * An install: pre-check > back up > re-read > build > write > read back > redeploy > verify.
+ * Before the first PUT every failure ends `failed` and nothing was written. From the first
+ * PUT on every failure rolls back: `rolled_back` with the code of the step that failed, or
+ * `rollback_failed`. The roll back is one code path for the automatic one, a person's
+ * (`certificate.rollback_renewal`) and the one at start (`recover`).
+ *
+ * What the plugin does was recorded on 17 Dec 2026 (packages/engine-connector/test/fixtures/
+ * novamap-1.0.0/stores.json) and decides several rules here:
+ *  - a PUT replaces the whole store, so every entry is sent back as read and compared, by
+ *    ALL its certificates and by the key itself, before and after;
+ *  - an entry with a chain is damaged or refused by a rewrite, whichever entry it is: any
+ *    such entry in a store that is to be written refuses the install (`certificate_chain`);
+ *  - below plugin 1.0.7 an EC key makes the PUT fail or the store unwritable afterwards: any
+ *    key that is not RSA refuses it (`key_type_unsupported`);
+ *  - a PUT with no answer or a timeout may have been written, and may still be written a
+ *    moment later: the store is read until it has stayed the same for `settleMs` before
+ *    anything is decided. A PUT the plugin answered with an error left the store as it was
+ *    in every recording; the store is read all the same.
+ *
+ * A Java keystore promises no order: stores are compared by alias, never by position.
+ *
+ * Secrets: PEM bodies and keys live in local variables here and, sealed, in the backup and
+ * the pending pair. A result carries a status, fixed codes and step rows; a log line carries
+ * ids and fixed codes; the journal carries ids, fingerprints and states.
+ */
+import { X509Certificate, createHash, createPrivateKey } from 'node:crypto';
+import {
+  EngineCallError,
+  KeyedStoreError,
+  rawPluginStores,
+  readKeyedStores,
+} from '@fivo/engine-connector';
+import type {
+  CertificateStoreWriter,
+  DashboardStatus,
+  EngineSession,
+  KeyedStoreEntry,
+  KeyedStores,
+  StoreWriteEntry,
+} from '@fivo/engine-connector';
+import { READ_LIMITS, gatewayReleaseAtLeast } from '@fivo/protocol';
+import type {
+  CertInstallAnswer,
+  CertInstallAnswerCode,
+  CertInstallRenewalArgs,
+  CertRenewalStepCode,
+  CertRollbackRenewalArgs,
+  Payload,
+} from '@fivo/protocol';
+import type { InstallJournal, InstallJournals } from './install-journal';
+import type { Logger } from './log';
+import type { RenewalStore } from './renewal-store';
+import type { StoreBackup, StoreBackups } from './store-backups';
+
+type Outcome = Omit<Payload<'result'>, 'command_id' | 'at'>;
+type StepOutcome = CertInstallAnswer['steps'][number]['outcome'];
+type Deployed = 'STARTED' | 'PAUSED' | 'STOPPED';
+const DEPLOYED: readonly string[] = ['STARTED', 'PAUSED', 'STOPPED'];
+
+/** The first plugin release that takes an EC key (source read, not run). Below it: RSA only. */
+export const PLUGIN_EC_MINIMUM = '1.0.7';
+/** Nothing starts writing with less than this to the command's deadline. */
+export const WRITE_MIN_LEFT_MS = 15 * 60_000;
+/** The forward part stops this long before the deadline and rolls back. */
+export const FORWARD_STOP_MS = 10 * 60_000;
+/**
+ * How long a roll back keeps repeating a read or a status call of an engine that does not
+ * answer (a Mirth restart in the middle of an install). Inside the 10 minutes kept above.
+ */
+export const ROLLBACK_PATIENCE_MS = 8 * 60_000;
+/** At start: a journal whose PUT step is younger than this may have a PUT that still lands. */
+export const RECENT_PUT_MS = 2 * 60_000;
+
+export interface InstallTiming {
+  /** How long a channel between two states is waited for before the first write. */
+  transitionMs: number;
+  /** How long a control may take to show in the channel's status. */
+  controlMs: number;
+  /** How long a listener may take to present the certificate after its redeploy. */
+  listenerMs: number;
+  /** How long senders and unprobed listeners are watched. */
+  watchMs: number;
+  pollMs: number;
+  /** How long a store must stay the same after a PUT with no answer before it is trusted. */
+  settleMs: number;
+  /** ROLLBACK_PATIENCE_MS; short in tests. */
+  patienceMs: number;
+}
+export const INSTALL_TIMING: InstallTiming = {
+  transitionMs: 60_000,
+  // A large channel can take minutes to deploy. The deadline still rules the forward part.
+  controlMs: 180_000,
+  listenerMs: 30_000,
+  watchMs: 120_000,
+  pollMs: 2_000,
+  settleMs: 30_000,
+  patienceMs: ROLLBACK_PATIENCE_MS,
+};
+
+/** What the runner needs of one channel's saved definition. Never a script, never content. */
+export interface InstallChannelFacts {
+  initialState: string | null;
+  connectors: {
+    metaDataId: number;
+    kind: 'listener' | 'sender' | 'other';
+    /** Where a listener can be probed from this gateway; null when it cannot. */
+    host: string | null;
+    port: number | null;
+  }[];
+}
+
+export interface CertInstallerDeps {
+  session: (engineId: string) => EngineSession | undefined;
+  /** The one sender of the store PUTs of that engine's session (task 4.1). */
+  writer: (engineId: string) => CertificateStoreWriter | undefined;
+  pending: RenewalStore;
+  backups: StoreBackups;
+  journals: InstallJournals;
+  channelFacts: (session: EngineSession, channelId: string) => Promise<InstallChannelFacts>;
+  /** The certificate plugin's version, or null when it cannot be read. */
+  pluginVersion: (session: EngineSession) => Promise<string | null>;
+  /** One handshake, no application byte: the fingerprint presented, or null. */
+  probe: (host: string, port: number) => Promise<string | null>;
+  /** This gateway's tlsProbe switch. Off: no handshake is made, everything is watched. */
+  probeEnabled: () => boolean;
+  /** Hub time. */
+  now: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  timing?: Partial<InstallTiming>;
+  log: Logger;
+}
+
+class Stop extends Error {
+  constructor(
+    readonly code: CertInstallAnswerCode,
+    readonly step: CertRenewalStepCode,
+  ) {
+    super(code);
+  }
+}
+
+/** At start: this attempt has sent nothing and the engine does not answer yet. */
+class Retry extends Error {}
+
+/**
+ * True for a failure that says the engine or its plugin does not answer (yet). A wrong shape
+ * is an answer, and so is every refusal with a fixed code of its own.
+ */
+function away(error: unknown): boolean {
+  if (error instanceof Retry) return false;
+  if (error instanceof Stop) {
+    return error.code === 'engine_unreachable' || error.code === 'plugin_missing';
+  }
+  if (error instanceof EngineCallError) {
+    return error.code !== 'bad_answer' && error.code !== 'server_id_mismatch';
+  }
+  return true;
+}
+
+const RANK: Record<StepOutcome, number> = { skipped: 0, ok: 1, verified_idle: 2, failed: 3 };
+
+/** The step rows of one answer: one row per step code, with the worst outcome. */
+class Steps {
+  readonly rows: CertInstallAnswer['steps'] = [];
+  constructor(readonly now: () => number) {}
+  add(code: CertRenewalStepCode, outcome: StepOutcome): void {
+    const at = new Date(this.now()).toISOString();
+    const row = this.rows.find((one) => one.code === code);
+    if (row === undefined) this.rows.push({ code, at, outcome });
+    else {
+      row.at = at;
+      if (RANK[outcome] > RANK[row.outcome]) row.outcome = outcome;
+    }
+  }
+}
+
+// --- comparing entries ---------------------------------------------------------------------
+
+const CERTIFICATE = /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g;
+
+/** The SHA-256 of every certificate of an entry, in order; undefined when one cannot be read. */
+function printsOf(text: string): string[] | undefined {
+  const found = text.match(CERTIFICATE) ?? [];
+  if (found.length === 0) return undefined;
+  try {
+    return found.map((pem) =>
+      createHash('sha256').update(new X509Certificate(pem).raw).digest('hex'),
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+/** The key itself, parsed: its type and a digest of its PKCS#8 form. Never its text. */
+function keyOf(text: string | undefined): { type: string; digest: string } | undefined {
+  if (text === undefined) return undefined;
+  try {
+    const key = createPrivateKey(text);
+    const der = key.export({ type: 'pkcs8', format: 'der' });
+    const digest = createHash('sha256').update(der).digest('hex');
+    der.fill(0);
+    return { type: key.asymmetricKeyType ?? 'unknown', digest };
+  } catch {
+    return undefined;
+  }
+}
+
+interface Seen {
+  alias: string;
+  prints: string[];
+  key: { type: string; digest: string } | undefined;
+}
+
+/** An entry as compared. Throws `store_shape_unknown` for one that cannot be read. */
+function see(entry: StoreWriteEntry, local: boolean, step: CertRenewalStepCode): Seen {
+  const prints = printsOf(entry.certificate);
+  const key = keyOf(entry.key);
+  // A local entry always has a key the gateway can parse; a trusted one never has a key.
+  if (prints === undefined || (local ? key === undefined : entry.key !== undefined)) {
+    throw new Stop('store_shape_unknown', step);
+  }
+  return { alias: entry.alias, prints, key };
+}
+
+const sameSeen = (a: Seen, b: Seen): boolean =>
+  a.alias === b.alias &&
+  a.prints.length === b.prints.length &&
+  a.prints.every((print, index) => print === b.prints[index]) &&
+  a.key?.digest === b.key?.digest;
+
+interface SeenStores {
+  local: Seen[];
+  trusted: Seen[];
+}
+const seeStores = (
+  stores: { local: readonly StoreWriteEntry[]; trusted: readonly StoreWriteEntry[] },
+  step: CertRenewalStepCode,
+): SeenStores => ({
+  local: stores.local.map((one) => see(one, true, step)),
+  trusted: stores.trusted.map((one) => see(one, false, step)),
+});
+
+/** The same set of aliases, each exactly once, each equal. The order means nothing. */
+function sameList(a: readonly Seen[], b: readonly Seen[]): boolean {
+  if (a.length !== b.length) return false;
+  const byAlias = new Map(b.map((one) => [one.alias, one]));
+  if (byAlias.size !== b.length || new Set(a.map((one) => one.alias)).size !== a.length) {
+    return false;
+  }
+  return a.every((one) => {
+    const other = byAlias.get(one.alias);
+    return other !== undefined && sameSeen(one, other);
+  });
+}
+
+const plain = (entries: readonly KeyedStoreEntry[]): StoreWriteEntry[] =>
+  entries.map((one) => ({
+    alias: one.alias,
+    certificate: one.certificate,
+    ...(one.key === undefined ? {} : { key: one.key }),
+  }));
+
+const asWritten = (
+  stores: KeyedStores,
+): { local: StoreWriteEntry[]; trusted: StoreWriteEntry[] } => ({
+  local: plain(stores.local),
+  trusted: plain(stores.trusted),
+});
+
+const count = (statistics: readonly { status: string; count: number }[], status: string): number =>
+  statistics.find((one) => one.status === status)?.count ?? 0;
+
+interface Plan {
+  channelId: string;
+  state: Deployed;
+  facts: InstallChannelFacts;
+}
+
+interface Run {
+  engineId: string;
+  session: EngineSession;
+  writer: CertificateStoreWriter;
+  steps: Steps;
+  journal: InstallJournal | undefined;
+  /** True once this run may have changed the engine: a PUT that left, or a control. */
+  sent: boolean;
+}
+
+type RollBackEnd = { code: CertInstallAnswerCode; wrote: boolean } | 'retry' | undefined;
+type Patient = <T>(call: () => Promise<T>) => Promise<T>;
+
+export class CertInstaller {
+  readonly #deps: CertInstallerDeps;
+  readonly #timing: InstallTiming;
+  readonly #sleep: (ms: number) => Promise<void>;
+  /** Engine id -> the command an install or roll back runs for, until it is settled. */
+  readonly #running = new Map<string, string>();
+  /** Engines whose journal file is there and did not open at the last try. */
+  readonly #unreadable = new Set<string>();
+  /** Recovery attempts that run right now. */
+  #recovering = 0;
+
+  constructor(deps: CertInstallerDeps) {
+    this.#deps = deps;
+    this.#timing = { ...INSTALL_TIMING, ...deps.timing };
+    this.#sleep = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  }
+
+  /**
+   * Why an install or a roll back may not start on this engine now. `running`: one runs.
+   * `unfinished`: a journal is there (until the first recovery try it is taken for readable).
+   * `unreadable`: a journal file is there that does not open; it refuses installs and roll
+   * backs of certificates on this engine and nothing else. Decided here, not by the hub: a
+   * roll back may outlive its command.
+   */
+  busy(engineId: string): 'running' | 'unfinished' | 'unreadable' | undefined {
+    if (this.#running.has(engineId)) return 'running';
+    const found = this.#deps.journals.list().find((one) => one.engineId === engineId);
+    if (found === undefined) return undefined;
+    return found.renewalId === null || this.#unreadable.has(engineId) ? 'unreadable' : 'unfinished';
+  }
+
+  /** True while a command that changes this engine (a channel control) must be refused. */
+  blocksEngine(engineId: string): boolean {
+    const why = this.busy(engineId);
+    return why === 'running' || why === 'unfinished';
+  }
+
+  /**
+   * True while an install, a roll back or a recovery attempt RUNS on this gateway: a gateway
+   * update waits for that. A journal that is merely there does not count: it survives a
+   * restart by design, and the next start recovers it.
+   */
+  anyBusy(): boolean {
+    return this.#running.size > 0 || this.#recovering > 0;
+  }
+
+  /**
+   * Called after the result is in the disk queue: the journal goes, and the engine is free.
+   * A crash before this repeats the answer at the next start, and the hub settles it once.
+   */
+  settle(engineId: string, commandId: string): boolean {
+    // Only the command that holds the engine: a refused second one settles nothing.
+    if (this.#running.get(engineId) !== commandId) return false;
+    this.#deps.journals.remove(engineId);
+    this.#running.delete(engineId);
+    return true;
+  }
+
+  async install(
+    engineId: string,
+    command: { id: string; deadline: number },
+    args: CertInstallRenewalArgs,
+  ): Promise<Outcome> {
+    const steps = new Steps(this.#deps.now);
+    if (this.busy(engineId) !== undefined) return { status: 'refused', reason: 'renewal_running' };
+    this.#running.set(engineId, command.id);
+    const session = this.#deps.session(engineId);
+    const writer = this.#deps.writer(engineId);
+    if (session === undefined || writer === undefined) {
+      return this.#answer('failed', 'engine_unreachable', steps);
+    }
+    const run: Run = { engineId, session, writer, steps, journal: undefined, sent: false };
+    let backup: StoreBackup | undefined;
+    let wrote = false;
+    let unsettled = false;
+    let probed = new Map<string, string | null>();
+    try {
+      this.#timeLeft(command.deadline, WRITE_MIN_LEFT_MS, 'time_short', 'precheck');
+      // 1. Pre-check: nothing is written.
+      const pair = await this.#deps.pending.get(engineId, args.renewal_id);
+      if (pair === 'missing') throw new Stop('pending_missing', 'precheck');
+      if (pair === 'unreadable') throw new Stop('pending_unreadable', 'precheck');
+      if (
+        pair.alias !== args.alias ||
+        pair.old_fingerprint !== args.old_fingerprint ||
+        pair.new_fingerprint !== args.new_fingerprint ||
+        printsOf(pair.certificate_pem)?.join() !== args.new_fingerprint
+      ) {
+        throw new Stop('fingerprint_mismatch', 'precheck');
+      }
+      const first = await this.#read(session, 'precheck');
+      const target = this.#locate(first, args, 'precheck');
+      const version = await this.#deps.pluginVersion(session).catch(() => null);
+      // The stores as read first: the replacement would hide a chain in the alias's own
+      // entry or in a trusted twin, and its other certificates would be dropped silently.
+      this.#guard(asWritten(first), target.twins.length > 0, version, 'precheck');
+      const next = this.#build(first, target, pair, 'precheck');
+      this.#guard(next, target.twins.length > 0, version, 'precheck');
+      const plans = await this.#plan(session, target.channelNames, 'precheck');
+      probed = await this.#probeAll(plans);
+      steps.add('precheck', 'ok');
+
+      // 2. Back up both stores whole, sealed.
+      backup = {
+        renewal_id: args.renewal_id,
+        engine_id: engineId,
+        alias: args.alias,
+        old_fingerprint: args.old_fingerprint,
+        new_fingerprint: args.new_fingerprint,
+        made_at: this.#deps.now(),
+        local: plain(first.local),
+        trusted: plain(first.trusted),
+      };
+      try {
+        await this.#deps.backups.put(backup);
+        this.#deps.backups.prune(engineId, new Set([args.renewal_id]));
+      } catch {
+        throw new Stop('backup_failed', 'backup');
+      }
+      steps.add('backup', 'ok');
+
+      // 3. Re-read: any difference from the backup stops it.
+      const second = await this.#read(session, 'reread');
+      const before = seeStores(backup, 'reread');
+      const again = seeStores(asWritten(second), 'reread');
+      const names = this.#locate(second, args, 'reread').channelNames;
+      if (
+        !sameList(before.local, again.local) ||
+        !sameList(before.trusted, again.trusted) ||
+        names.join('\n') !== target.channelNames.join('\n')
+      ) {
+        throw new Stop('store_changed', 'reread');
+      }
+      steps.add('reread', 'ok');
+
+      // 4. Build from what was just read, with the guardrails once more.
+      this.#guard(asWritten(second), target.twins.length > 0, version, 'build');
+      const built = this.#build(second, this.#locate(second, args, 'build'), pair, 'build');
+      this.#guard(built, target.twins.length > 0, version, 'build');
+      const wanted = seeStores(built, 'build');
+      steps.add('build', 'ok');
+
+      // 5. The journal, then the local store, then the trusted store if it changed.
+      this.#timeLeft(command.deadline, WRITE_MIN_LEFT_MS, 'time_short', 'write');
+      run.journal = {
+        engine_id: engineId,
+        renewal_id: args.renewal_id,
+        command_id: command.id,
+        kind: 'install',
+        alias: args.alias,
+        old_fingerprint: args.old_fingerprint,
+        new_fingerprint: args.new_fingerprint,
+        step: 'local_put',
+        trusted_changed: target.twins.length > 0,
+        channels: plans.map((one) => ({
+          channel_id: one.channelId,
+          state: one.state,
+          redeploy_begun: false,
+        })),
+        started_at: this.#deps.now(),
+        step_at: this.#deps.now(),
+      };
+      try {
+        await this.#deps.journals.write(run.journal);
+      } catch {
+        run.journal = undefined;
+        throw new Stop('backup_failed', 'write');
+      }
+      const local = await writer.put('local', built.local);
+      if (local === 'not_sent') {
+        // Nothing reached the engine: nothing to roll back.
+        this.#deps.journals.remove(engineId);
+        run.journal = undefined;
+        throw new Stop('write_failed', 'write');
+      }
+      wrote = true;
+      run.sent = true;
+      // No answer: the PUT may still land. The roll back waits for the store to settle.
+      unsettled = local === 'uncertain';
+      if (local !== 'written') throw new Stop('write_failed', 'write');
+      if (target.twins.length > 0) {
+        await this.#journal(run, 'trusted_put');
+        const trusted = await writer.put('trusted', built.trusted);
+        unsettled = trusted === 'uncertain';
+        if (trusted !== 'written') throw new Stop('write_failed', 'write');
+      }
+      steps.add('write', 'ok');
+
+      // 6. Read back: the alias shows the new pair, every other entry is as it was.
+      await this.#journal(run, 'readback');
+      const third = await this.#read(session, 'readback').catch(() => {
+        throw new Stop('readback_failed', 'readback');
+      });
+      const got = seeStores(asWritten(third), 'readback');
+      if (!sameList(wanted.local, got.local) || !sameList(wanted.trusted, got.trusted)) {
+        throw new Stop('readback_failed', 'readback');
+      }
+      steps.add('readback', 'ok');
+
+      // 7. Redeploy, one channel at a time, each back to the state it had.
+      await this.#journal(run, 'redeploy');
+      for (const plan of plans) {
+        this.#timeLeft(command.deadline, FORWARD_STOP_MS, 'redeploy_failed', 'redeploy');
+        // An edit saved since the pre-check must not go live with the certificate; a
+        // channel somebody undeployed meanwhile is not deployed by a renewal.
+        const done = await this.#redeploy(run, plan, 'redeploy_failed', 'redeploy', true);
+        if (done === 'changes') throw new Stop('changes_not_deployed', 'redeploy');
+        if (done === 'undeployed') throw new Stop('redeploy_failed', 'redeploy');
+      }
+      steps.add('redeploy', plans.length === 0 ? 'skipped' : 'ok');
+
+      // 8. Verify.
+      await this.#journal(run, 'verify');
+      const stopAt = command.deadline - FORWARD_STOP_MS;
+      const verified = await this.#verify(run, plans, probed, args, stopAt);
+      steps.add('verify', verified);
+      if (verified === 'failed') throw new Stop('verify_failed', 'verify');
+    } catch (error) {
+      // An error with no fixed code of its own: before the write the engine did not answer;
+      // after it, the step that was running failed.
+      const order = ['write', 'readback', 'redeploy', 'verify'] as const;
+      const done = order.filter((code) => steps.rows.some((one) => one.code === code)).length;
+      const at = order[Math.min(done, order.length - 1)] as (typeof order)[number];
+      const stop =
+        error instanceof Stop
+          ? error
+          : wrote
+            ? new Stop(`${at}_failed`, at)
+            : new Stop('engine_unreachable', steps.rows.length === 0 ? 'precheck' : 'backup');
+      if (stop.step !== 'verify' || steps.rows.every((one) => one.code !== 'verify')) {
+        steps.add(stop.step, 'failed');
+      }
+      this.#deps.log.warn('renewal.install_failed', {
+        engine_id: engineId,
+        renewal_id: args.renewal_id,
+        step: stop.step,
+        code: stop.code,
+      });
+      if (!wrote || backup === undefined || run.journal === undefined) {
+        return this.#answer('failed', stop.code, steps);
+      }
+      const back = await this.#rollBack(run, backup, args, {
+        mode: 'automatic',
+        probed,
+        unsettled,
+      });
+      if (back !== undefined) {
+        this.#hold(args.renewal_id, true);
+        return this.#answer('rollback_failed', 'rollback_failed', steps);
+      }
+      return this.#answer('rolled_back', stop.code, steps);
+    }
+    // Installed: the pending pair goes. Pair and backup stay after anything else.
+    this.#deps.pending.delete(args.renewal_id);
+    this.#deps.log.info('renewal.installed', { engine_id: engineId, renewal_id: args.renewal_id });
+    return this.#answer('installed', null, steps);
+  }
+
+  /** A person's roll back of an `installed` or `rollback_failed` renewal. */
+  async rollback(
+    engineId: string,
+    command: { id: string; deadline: number },
+    args: CertRollbackRenewalArgs,
+  ): Promise<Outcome> {
+    const steps = new Steps(this.#deps.now);
+    if (this.busy(engineId) !== undefined) return { status: 'refused', reason: 'renewal_running' };
+    this.#running.set(engineId, command.id);
+    const session = this.#deps.session(engineId);
+    const writer = this.#deps.writer(engineId);
+    if (session === undefined || writer === undefined) {
+      return this.#answer('failed', 'engine_unreachable', steps);
+    }
+    const backup = await this.#deps.backups.get(engineId, args.renewal_id);
+    if (backup === 'missing') return this.#answer('failed', 'backup_missing', steps);
+    if (
+      backup === 'unreadable' ||
+      backup.alias !== args.alias ||
+      backup.old_fingerprint !== args.old_fingerprint ||
+      backup.new_fingerprint !== args.new_fingerprint
+    ) {
+      return this.#answer('failed', 'backup_unreadable', steps);
+    }
+    if (command.deadline - this.#deps.now() < WRITE_MIN_LEFT_MS) {
+      return this.#answer('failed', 'time_short', steps);
+    }
+    const run: Run = { engineId, session, writer, steps, journal: undefined, sent: false };
+    const failed = await this.#rollBack(run, backup, args, {
+      mode: 'person',
+      commandId: command.id,
+    });
+    if (failed === undefined) {
+      this.#hold(args.renewal_id, false);
+      return this.#answer('rolled_back', null, steps);
+    }
+    if (failed === 'retry') return this.#answer('failed', 'engine_unreachable', steps);
+    if (failed.wrote) {
+      this.#hold(args.renewal_id, true);
+      return this.#answer('rollback_failed', 'rollback_failed', steps);
+    }
+    return this.#answer('failed', failed.code, steps);
+  }
+
+  /**
+   * At start: the unfinished journal of one engine is rolled back, and the answer is for the
+   * interrupted command. `undefined`: nothing is unfinished. `blocked`: the journal cannot
+   * be read; it stays, installs on the engine stay refused, and a fixed code is logged.
+   * `retry`: the engine does not answer yet; nothing was changed, the caller tries again.
+   */
+  async recover(
+    engineId: string,
+  ): Promise<{ commandId: string; outcome: Outcome } | 'blocked' | 'retry' | undefined> {
+    if (this.#running.has(engineId)) return 'retry';
+    this.#recovering += 1;
+    try {
+      return await this.#recover(engineId);
+    } finally {
+      this.#recovering -= 1;
+    }
+  }
+
+  async #recover(
+    engineId: string,
+  ): Promise<{ commandId: string; outcome: Outcome } | 'blocked' | 'retry' | undefined> {
+    const journal = await this.#deps.journals.read(engineId);
+    if (journal === 'missing') {
+      this.#unreadable.delete(engineId);
+      return undefined;
+    }
+    if (journal === 'unreadable') {
+      this.#unreadable.add(engineId);
+      this.#deps.log.error('renewal.journal_unreadable', { engine_id: engineId });
+      return 'blocked';
+    }
+    this.#unreadable.delete(engineId);
+    const steps = new Steps(this.#deps.now);
+    const session = this.#deps.session(engineId);
+    const writer = this.#deps.writer(engineId);
+    if (session === undefined || writer === undefined) return 'retry';
+    try {
+      await session.version();
+    } catch {
+      return 'retry';
+    }
+    this.#running.set(engineId, journal.command_id);
+    const args = {
+      renewal_id: journal.renewal_id,
+      alias: journal.alias,
+      old_fingerprint: journal.old_fingerprint,
+      new_fingerprint: journal.new_fingerprint,
+    };
+    const run: Run = { engineId, session, writer, steps, journal, sent: false };
+    const backup = await this.#deps.backups.get(engineId, journal.renewal_id);
+    let failed: RollBackEnd;
+    if (backup === 'missing' || backup === 'unreadable') {
+      steps.add('rollback', 'failed');
+      failed = { code: backup === 'missing' ? 'backup_missing' : 'backup_unreadable', wrote: true };
+    } else {
+      failed = await this.#rollBack(run, backup, args, { mode: 'recovery' });
+    }
+    if (failed === 'retry') {
+      // Nothing was sent and the journal is as it was: the caller tries again.
+      this.#running.delete(engineId);
+      return 'retry';
+    }
+    this.#deps.log.warn('renewal.recovered', {
+      engine_id: engineId,
+      renewal_id: journal.renewal_id,
+      code: failed === undefined ? 'rolled_back' : 'rollback_failed',
+    });
+    if (failed !== undefined) this.#hold(journal.renewal_id, true);
+    // An interrupted install that was rolled back did not do what was asked: `interrupted`.
+    // An interrupted roll back of a person that was finished here did: `ok`, no code.
+    const outcome =
+      failed !== undefined
+        ? this.#answer('rollback_failed', 'rollback_failed', steps)
+        : this.#answer('rolled_back', journal.kind === 'rollback' ? null : 'interrupted', steps);
+    return { commandId: journal.command_id, outcome };
+  }
+
+  // --- pieces ------------------------------------------------------------------------------
+
+  #answer(
+    status: CertInstallAnswer['status'],
+    code: CertInstallAnswerCode | null,
+    steps: Steps,
+  ): Outcome {
+    const data: CertInstallAnswer = { status, reason_code: code, steps: steps.rows };
+    const reached = code === null && (status === 'installed' || status === 'rolled_back');
+    return reached
+      ? { status: 'ok', data }
+      : { status: 'failed', reason: code ?? 'rollback_failed', data };
+  }
+
+  #timeLeft(
+    deadline: number,
+    needed: number,
+    code: CertInstallAnswerCode,
+    step: CertRenewalStepCode,
+  ): void {
+    if (deadline - this.#deps.now() < needed) throw new Stop(code, step);
+  }
+
+  async #journal(run: Run, step: InstallJournal['step']): Promise<void> {
+    if (run.journal === undefined) return;
+    run.journal = { ...run.journal, step, step_at: this.#deps.now() };
+    await this.#deps.journals.write(run.journal);
+  }
+
+  /** A journal write of a roll back that must go on: a full disk must not stop it. */
+  async #journalQuiet(run: Run, step: InstallJournal['step']): Promise<void> {
+    try {
+      await this.#journal(run, step);
+    } catch {
+      this.#deps.log.error('renewal.journal_write_failed', { engine_id: run.engineId });
+    }
+  }
+
+  /** Marks the backup. A failure here never replaces the answer. */
+  #hold(renewalId: string, hold: boolean): void {
+    try {
+      this.#deps.backups.setHold(renewalId, hold);
+    } catch {
+      this.#deps.log.error('renewal.hold_failed', { renewal_id: renewalId });
+    }
+  }
+
+  /**
+   * Reads the stores until they have been the same for `settleMs`: after a PUT with no
+   * answer the engine may still write. Gives up at `limit` (local clock).
+   */
+  async #settled(read: () => Promise<KeyedStores>, limit: number): Promise<KeyedStores> {
+    const mark = (stores: KeyedStores): string => {
+      const seen = seeStores(asWritten(stores), 'rollback');
+      const line = (one: Seen): string =>
+        `${one.alias} ${one.prints.join()} ${one.key?.digest ?? ''}`;
+      return JSON.stringify([seen.local.map(line).sort(), seen.trusted.map(line).sort()]);
+    };
+    let last = await read();
+    let key = mark(last);
+    let since = Date.now();
+    while (Date.now() - since < this.#timing.settleMs) {
+      if (Date.now() >= limit) throw new Stop('rollback_failed', 'rollback');
+      await this.#sleep(Math.min(this.#timing.pollMs, this.#timing.settleMs));
+      last = await read();
+      const next = mark(last);
+      if (next !== key) {
+        key = next;
+        since = Date.now();
+      }
+    }
+    return last;
+  }
+
+  async #read(session: EngineSession, step: CertRenewalStepCode): Promise<KeyedStores> {
+    try {
+      return await readKeyedStores(() => rawPluginStores(session, READ_LIMITS));
+    } catch (error) {
+      const code = error instanceof KeyedStoreError ? error.code : 'engine_error';
+      if (code === 'plugin_missing') throw new Stop('plugin_missing', step);
+      if (code === 'engine_error') throw new Stop('engine_unreachable', step);
+      throw new Stop('store_shape_unknown', step);
+    }
+  }
+
+  /** The alias's entry, the trusted entries that hold the old certificate, and the channels. */
+  #locate(
+    stores: KeyedStores,
+    args: { alias: string; old_fingerprint: string },
+    step: CertRenewalStepCode,
+  ): { index: number; twins: number[]; channelNames: string[] } {
+    const named = stores.local.flatMap((one, index) => (one.alias === args.alias ? [index] : []));
+    if (named.length === 0) throw new Stop('alias_not_found', step);
+    if (named.length > 1) throw new Stop('alias_ambiguous', step);
+    const index = named[0] as number;
+    const holds = (entry: KeyedStoreEntry): boolean =>
+      printsOf(entry.certificate)?.includes(args.old_fingerprint) === true;
+    if (
+      printsOf((stores.local[index] as KeyedStoreEntry).certificate)?.[0] !== args.old_fingerprint
+    ) {
+      throw new Stop('fingerprint_mismatch', step);
+    }
+    if (stores.local.some((one, at) => at !== index && holds(one))) {
+      throw new Stop('alias_shared', step);
+    }
+    const twins = stores.trusted.flatMap((one, at) => (holds(one) ? [at] : []));
+    // The channels the plugin names for the alias, and for every trusted entry replaced: a
+    // sender that trusts the old certificate would refuse the new one until it is redeployed.
+    const channelNames = [
+      ...new Set([
+        ...(stores.local[index] as KeyedStoreEntry).channelNames,
+        ...twins.flatMap((at) => (stores.trusted[at] as KeyedStoreEntry).channelNames),
+      ]),
+    ].sort();
+    return { index, twins, channelNames };
+  }
+
+  /** Every entry as read, with the alias's pair and the twins' certificate replaced. */
+  #build(
+    stores: KeyedStores,
+    target: { index: number; twins: number[] },
+    pair: { certificate_pem: string; key_pem: string },
+    step: CertRenewalStepCode,
+  ): { local: StoreWriteEntry[]; trusted: StoreWriteEntry[] } {
+    const local = plain(stores.local).map((one, index) =>
+      index === target.index
+        ? { alias: one.alias, certificate: pair.certificate_pem, key: pair.key_pem }
+        : one,
+    );
+    const trusted = plain(stores.trusted).map((one, index) =>
+      target.twins.includes(index) ? { alias: one.alias, certificate: pair.certificate_pem } : one,
+    );
+    const whole =
+      local.length === stores.local.length &&
+      trusted.length === stores.trusted.length &&
+      local.every((one, index) => one.alias === stores.local[index]?.alias) &&
+      trusted.every((one, index) => one.alias === stores.trusted[index]?.alias) &&
+      [...local, ...trusted].every((one) => one.alias !== '' && one.certificate !== '') &&
+      local.every((one) => typeof one.key === 'string' && one.key !== '');
+    if (!whole) throw new Stop('store_shape_unknown', step);
+    return { local, trusted };
+  }
+
+  /**
+   * Refusals before the first write, over every entry of every store that will be written:
+   * a chain (the plugin damages or refuses it), and a key that is not RSA where the plugin
+   * is below 1.0.7 or its version cannot be read.
+   */
+  #guard(
+    next: { local: readonly StoreWriteEntry[]; trusted: readonly StoreWriteEntry[] },
+    trustedWritten: boolean,
+    version: string | null,
+    step: CertRenewalStepCode,
+  ): void {
+    const seen = seeStores(next, step);
+    const written = trustedWritten ? [...seen.local, ...seen.trusted] : seen.local;
+    if (written.some((one) => one.prints.length > 1)) throw new Stop('certificate_chain', step);
+    const ecTaken = gatewayReleaseAtLeast(version, PLUGIN_EC_MINIMUM);
+    if (!ecTaken && seen.local.some((one) => one.key?.type !== 'rsa')) {
+      throw new Stop('key_type_unsupported', step);
+    }
+  }
+
+  /**
+   * The channels to redeploy, each exactly one channel of the engine, with the checks that
+   * refuse before any write. An undeployed channel is left out: it stays undeployed.
+   */
+  async #plan(
+    session: EngineSession,
+    names: readonly string[],
+    step: CertRenewalStepCode,
+  ): Promise<Plan[]> {
+    if (names.length === 0) return [];
+    let statuses = await session.channelStatuses();
+    const plans: Plan[] = [];
+    for (const name of names) {
+      const found = statuses.filter((one) => one.name === name);
+      if (found.length !== 1) throw new Stop('channel_unknown', step);
+      let status = found[0] as DashboardStatus;
+      if (status.state === 'UNDEPLOYED') continue;
+      // Between two states: wait for it, at most a minute.
+      const until = Date.now() + this.#timing.transitionMs;
+      while (!DEPLOYED.includes(status.state)) {
+        if (Date.now() >= until) throw new Stop('channel_would_start', step);
+        await this.#sleep(this.#timing.pollMs);
+        statuses = await session.channelStatuses();
+        const again = statuses.find((one) => one.channelId === status.channelId);
+        if (again === undefined) throw new Stop('channel_unknown', step);
+        if (again.state === 'UNDEPLOYED') break;
+        status = again;
+      }
+      if (status.state === 'UNDEPLOYED' || !DEPLOYED.includes(status.state)) continue;
+      // A redeploy puts the saved definition live: somebody's unfinished edit must not go
+      // into production with a certificate.
+      if (status.deployedRevisionDelta !== 0 || status.codeTemplatesChanged === true) {
+        throw new Stop('changes_not_deployed', step);
+      }
+      const state = status.state as Deployed;
+      const facts = await this.#deps.channelFacts(session, status.channelId);
+      const initial = facts.initialState;
+      const stopped = status.connectors.filter((one) => one.state === 'STOPPED');
+      const wouldStart =
+        // Stopped: only a channel that deploys stopped stays as it is. One that deploys
+        // paused would send what is queued.
+        (state === 'STOPPED' && initial !== 'STOPPED') ||
+        // Paused: one that deploys started would start; one that deploys stopped could
+        // only be paused again by starting it first.
+        (state === 'PAUSED' && initial !== 'PAUSED') ||
+        // A connector stopped on its own: a redeploy would start it. The stopped source
+        // of a paused channel is normal.
+        (state === 'STARTED' && stopped.length > 0) ||
+        (state === 'PAUSED' && stopped.some((one) => one.metaDataId !== 0));
+      if (wouldStart) throw new Stop('channel_would_start', step);
+      plans.push({ channelId: status.channelId, state, facts });
+    }
+    return plans;
+  }
+
+  /** One handshake per listener, before the write. Key: `channelId:metaDataId`. */
+  async #probeAll(plans: readonly Plan[]): Promise<Map<string, string | null>> {
+    const out = new Map<string, string | null>();
+    if (!this.#deps.probeEnabled()) return out;
+    for (const plan of plans) {
+      for (const one of plan.facts.connectors) {
+        if (one.kind !== 'listener' || one.host === null || one.port === null) continue;
+        const print = await this.#deps.probe(one.host, one.port).catch(() => null);
+        out.set(`${plan.channelId}:${one.metaDataId}`, print);
+      }
+    }
+    return out;
+  }
+
+  /** Sends one control once, then reads the status until `done` or the time is up. */
+  async #control(
+    run: Run,
+    action: 'start' | 'resume' | 'pause' | 'stop',
+    channelId: string,
+    done: (state: string) => boolean,
+  ): Promise<boolean> {
+    // A control that fails or times out is not a failure yet: the status decides.
+    run.sent = true;
+    await run.session.control(action, channelId).catch(() => undefined);
+    const until = Date.now() + this.#timing.controlMs;
+    for (;;) {
+      const state = await run.session
+        .channelStatus(channelId)
+        .then((status) => status?.state ?? 'UNDEPLOYED')
+        .catch(() => '');
+      if (done(state)) return true;
+      if (Date.now() >= until) return false;
+      await this.#sleep(this.#timing.pollMs);
+    }
+  }
+
+  /**
+   * Redeploys one channel and brings it back to the state it had. Its status is read right
+   * before: `undeployed` (somebody undeployed it) and `changes` (a saved change that is not
+   * deployed: a redeploy would put it live) send nothing.
+   */
+  async #redeploy(
+    run: Run,
+    plan: { channelId: string; state: Deployed },
+    code: CertInstallAnswerCode,
+    step: CertRenewalStepCode,
+    journaled: boolean,
+    read: Patient = (call) => call(),
+  ): Promise<'done' | 'undeployed' | 'changes'> {
+    const { session } = run;
+    const id = plan.channelId;
+    const status = await read(() => session.channelStatus(id));
+    if (status === undefined || status.state === 'UNDEPLOYED') return 'undeployed';
+    if (status.deployedRevisionDelta !== 0 || status.codeTemplatesChanged === true) {
+      return 'changes';
+    }
+    if (journaled && run.journal !== undefined) {
+      run.journal = {
+        ...run.journal,
+        channels: run.journal.channels.map((one) =>
+          one.channel_id === plan.channelId ? { ...one, redeploy_begun: true } : one,
+        ),
+      };
+      await this.#deps.journals.write(run.journal);
+    }
+    // The deployment time tells a redeploy that happened from one that did not: a control
+    // with no answer leaves a deployed channel looking exactly as before, and so does a
+    // control that timed out while the engine still deploys. Both are waited for.
+    const before = status.deployedDate?.time;
+    run.sent = true;
+    await session.control('deploy', id).catch(() => undefined);
+    const until = Date.now() + this.#timing.controlMs;
+    let now: string;
+    for (;;) {
+      const seen = await session.channelStatus(id).catch(() => undefined);
+      now = seen?.state ?? '';
+      const at = seen?.deployedDate?.time;
+      if (DEPLOYED.includes(now) && at !== undefined && at !== before) break;
+      if (Date.now() >= until) throw new Stop(code, step);
+      await this.#sleep(this.#timing.pollMs);
+    }
+    if (now === plan.state) return 'done';
+    const is = (state: Deployed) => (seen: string) => seen === state;
+    let ok: boolean;
+    if (plan.state === 'STARTED') {
+      ok = await this.#control(run, now === 'PAUSED' ? 'resume' : 'start', id, is('STARTED'));
+    } else if (plan.state === 'STOPPED') {
+      ok = await this.#control(run, 'stop', id, is('STOPPED'));
+    } else {
+      // Paused again. A channel that came up stopped is started first (only at a roll back:
+      // an install refuses such a channel before any write).
+      ok = now === 'STOPPED' ? await this.#control(run, 'start', id, is('STARTED')) : true;
+      ok = ok && (await this.#control(run, 'pause', id, is('PAUSED')));
+    }
+    if (!ok) throw new Stop(code, step);
+    return 'done';
+  }
+
+  /**
+   * After the redeploys. A listener that presented the old certificate must present the new
+   * one; one that presented another does not use this alias and must present the new one or
+   * the same as before. Listeners that could not be probed and every sender are watched,
+   * all at the same time.
+   */
+  async #verify(
+    run: Run,
+    plans: readonly Plan[],
+    probed: ReadonlyMap<string, string | null>,
+    args: { old_fingerprint: string; new_fingerprint: string },
+    stopAt: number,
+  ): Promise<StepOutcome> {
+    if (plans.length === 0) return 'skipped';
+    const { session } = run;
+    const watched = new Set<string>();
+    const listeners: { host: string; port: number; before: string }[] = [];
+    for (const plan of plans) {
+      for (const one of plan.facts.connectors) {
+        const key = `${plan.channelId}:${one.metaDataId}`;
+        const before = probed.get(key) ?? null;
+        if (one.kind === 'listener' && before !== null && one.host !== null && one.port !== null) {
+          listeners.push({ host: one.host, port: one.port, before });
+        } else if (one.kind !== 'other') watched.add(key);
+      }
+    }
+    // The first reading of the watch is taken after the last redeploy.
+    const first = watched.size === 0 ? [] : await session.channelStatuses();
+    const watchUntil = Date.now() + this.#timing.watchMs;
+    const until = Date.now() + this.#timing.listenerMs;
+    for (const one of listeners) {
+      const fits = (print: string | null): boolean =>
+        print === args.new_fingerprint ||
+        (one.before !== args.old_fingerprint && print === one.before);
+      for (;;) {
+        if (fits(await this.#deps.probe(one.host, one.port).catch(() => null))) break;
+        if (Date.now() >= until || this.#deps.now() >= stopAt) return 'failed';
+        await this.#sleep(this.#timing.pollMs);
+      }
+    }
+    if (watched.size === 0) return 'ok';
+    const connectorsOf = (statuses: readonly DashboardStatus[]) => {
+      const out = new Map<string, { sent: number; error: number; queued: number }>();
+      for (const status of statuses) {
+        if (status.state === 'UNDEPLOYED') continue;
+        for (const one of status.connectors) {
+          const key = `${status.channelId}:${one.metaDataId}`;
+          if (!watched.has(key)) continue;
+          out.set(key, {
+            sent: count(one.statistics, 'SENT') + count(one.statistics, 'RECEIVED'),
+            error: count(one.statistics, 'ERROR'),
+            queued: one.queued,
+          });
+        }
+      }
+      return out;
+    };
+    const start = connectorsOf(first);
+    let idle: boolean;
+    for (;;) {
+      const over = Date.now() >= watchUntil;
+      const now = connectorsOf(await session.channelStatuses());
+      idle = true;
+      for (const key of watched) {
+        const a = start.get(key);
+        const b = now.get(key);
+        // No longer deployed, an error more, or a queue that grew while nothing was sent
+        // (a sender with a queue shows a refused TLS connection as queued, not as an error).
+        if (a === undefined || b === undefined) return 'failed';
+        if (b.error > a.error || (b.queued > a.queued && b.sent <= a.sent)) return 'failed';
+        if (b.sent > a.sent) idle = false;
+      }
+      if (over) break;
+      if (this.#deps.now() >= stopAt) return 'failed';
+      await this.#sleep(Math.min(this.#timing.pollMs, Math.max(0, watchUntil - Date.now())));
+    }
+    return idle ? 'verified_idle' : 'ok';
+  }
+
+  /**
+   * The roll back. Puts the backup's entries back in place of the ones this renewal wrote,
+   * puts back what the backup had and the store has lost, keeps what someone added. When
+   * the store already equals that, no PUT is sent; a PUT is sent once. Only reading is
+   * repeated: an engine that does not answer is asked again with growing waits for
+   * `patienceMs`. Never cut off by the deadline.
+   *
+   * `undefined`: rolled back. `retry` (at start only): nothing was sent and the engine does
+   * not answer yet. Otherwise the code, and whether anything may have been written.
+   */
+  async #rollBack(
+    run: Run,
+    backup: StoreBackup,
+    args: { renewal_id: string; alias: string; old_fingerprint: string; new_fingerprint: string },
+    how:
+      | { mode: 'automatic'; probed: ReadonlyMap<string, string | null>; unsettled: boolean }
+      | { mode: 'recovery' }
+      | { mode: 'person'; commandId: string },
+  ): Promise<RollBackEnd> {
+    const { session, writer, steps, engineId } = run;
+    const patienceUntil = Date.now() + this.#timing.patienceMs;
+    const read: Patient = async (call) => {
+      let wait = this.#timing.pollMs;
+      for (;;) {
+        try {
+          return await call();
+        } catch (error) {
+          if (!away(error)) throw error;
+          if (how.mode === 'recovery' && !run.sent) throw new Retry();
+          if (Date.now() >= patienceUntil) throw error;
+          await this.#sleep(wait);
+          wait = Math.min(wait * 2, 30_000);
+        }
+      }
+    };
+    const stores = (settle: boolean): Promise<KeyedStores> => {
+      const once = (): Promise<KeyedStores> => read(() => this.#read(session, 'rollback'));
+      return settle ? this.#settled(once, patienceUntil) : once();
+    };
+    try {
+      // At start the journal is left as it is until something is sent: its step and time
+      // say whether a PUT of the interrupted run may still land.
+      if (how.mode === 'automatic') await this.#journalQuiet(run, 'rollback');
+      const at = run.journal;
+      const unsettled =
+        how.mode === 'automatic'
+          ? how.unsettled
+          : how.mode === 'recovery' &&
+            at !== undefined &&
+            (at.step === 'local_put' || at.step === 'trusted_put' || at.step === 'rollback') &&
+            (at.step_at === undefined || this.#deps.now() - at.step_at < RECENT_PUT_MS);
+      const now = await stores(unsettled);
+      const current = asWritten(now);
+      const kept = seeStores(backup, 'rollback');
+      const put = (
+        store: 'local' | 'trusted',
+        isOurs: (alias: string) => boolean,
+      ): StoreWriteEntry[] => {
+        const out = current[store].map((one) => {
+          const old = backup[store].find((entry) => entry.alias === one.alias);
+          if (old === undefined || !isOurs(one.alias)) return one;
+          const prints = printsOf(one.certificate);
+          const before = kept[store].find((entry) => entry.alias === one.alias) as Seen;
+          if (prints?.join() === before.prints.join()) return one;
+          if (prints?.join() === args.new_fingerprint) return old;
+          // A third certificate under an alias this renewal wrote: not ours to replace.
+          throw new Stop('alias_changed', 'rollback');
+        });
+        for (const old of backup[store]) {
+          if (!out.some((one) => one.alias === old.alias)) out.push(old);
+        }
+        return out;
+      };
+      const twins = new Set(
+        kept.trusted
+          .filter((one) => one.prints.includes(args.old_fingerprint))
+          .map((one) => one.alias),
+      );
+      const wanted = {
+        local: put('local', (alias) => alias === args.alias),
+        trusted: put('trusted', (alias) => twins.has(alias)),
+      };
+      const have = seeStores(current, 'rollback');
+      const want = seeStores(wanted, 'rollback');
+      const localDiffers = !sameList(have.local, want.local);
+      const trustedDiffers = !sameList(have.trusted, want.trusted);
+
+      // Every PUT is guarded, in every mode: an entry with a chain (or an EC key below
+      // 1.0.7) that came in meanwhile would be damaged by a rewrite. Nothing is written.
+      if (localDiffers || trustedDiffers) {
+        // A version that cannot be read is taken for an old plugin: RSA keys only.
+        const version = await this.#deps.pluginVersion(session).catch(() => null);
+        this.#guard(wanted, trustedDiffers, version, 'rollback');
+      }
+
+      // The channels to redeploy. Automatic and at start: those the install had begun to
+      // redeploy, back to the state the journal holds. A person's: those the plugin names
+      // now, with the checks of an install before anything is written.
+      let channels: { channelId: string; state: Deployed; facts?: InstallChannelFacts }[];
+      if (how.mode === 'person') {
+        const names = new Set<string>();
+        for (const one of now.local)
+          if (one.alias === args.alias) one.channelNames.forEach((n) => names.add(n));
+        for (const one of now.trusted)
+          if (twins.has(one.alias)) one.channelNames.forEach((n) => names.add(n));
+        channels = await read(() => this.#plan(session, [...names].sort(), 'rollback'));
+        run.journal = {
+          engine_id: engineId,
+          renewal_id: args.renewal_id,
+          command_id: how.commandId,
+          kind: 'rollback',
+          alias: args.alias,
+          old_fingerprint: args.old_fingerprint,
+          new_fingerprint: args.new_fingerprint,
+          step: 'rollback',
+          trusted_changed: trustedDiffers,
+          // A person's roll back that is interrupted redeploys every one of them at start.
+          channels: channels.map((one) => ({
+            channel_id: one.channelId,
+            state: one.state,
+            redeploy_begun: true,
+          })),
+          started_at: this.#deps.now(),
+          step_at: this.#deps.now(),
+        };
+        try {
+          await this.#deps.journals.write(run.journal);
+        } catch {
+          // Nothing was sent: without a journal a person's roll back does not start.
+          run.journal = undefined;
+          throw new Stop('rollback_failed', 'rollback');
+        }
+      } else {
+        channels = (run.journal?.channels ?? [])
+          .filter((one) => one.redeploy_begun)
+          .map((one) => ({ channelId: one.channel_id, state: one.state }));
+      }
+
+      // Each PUT once. Whatever it answers, the read back below decides; after a PUT with
+      // no answer only once the store has settled.
+      if (localDiffers || trustedDiffers) {
+        if (how.mode !== 'person') await this.#journalQuiet(run, 'rollback');
+        let uncertain = false;
+        for (const store of ['local', 'trusted'] as const) {
+          if (store === 'local' ? !localDiffers : !trustedDiffers) continue;
+          const outcome = await writer.put(store, wanted[store]);
+          run.sent = run.sent || outcome !== 'not_sent';
+          uncertain = uncertain || outcome === 'uncertain';
+        }
+        const got = seeStores(asWritten(await stores(uncertain)), 'rollback');
+        if (!sameList(got.local, want.local) || !sameList(got.trusted, want.trusted)) {
+          throw new Stop('rollback_failed', 'rollback');
+        }
+      }
+      // A channel somebody undeployed meanwhile stays undeployed. One with a saved change
+      // that is not deployed is NOT redeployed: the others are, and a person decides.
+      const redeployed: typeof channels = [];
+      let held = false;
+      for (const one of channels) {
+        const done = await this.#redeploy(run, one, 'rollback_failed', 'rollback', false, read);
+        if (done === 'done') redeployed.push(one);
+        else if (done === 'changes') held = true;
+      }
+      // A listener that presented the old certificate before the install must present it
+      // again; where nothing was probed (a person's, at start) it must not present the new.
+      if (this.#deps.probeEnabled()) {
+        for (const one of redeployed) {
+          const facts =
+            one.facts ?? (await read(() => this.#deps.channelFacts(session, one.channelId)));
+          for (const at of facts.connectors) {
+            if (at.kind !== 'listener' || at.host === null || at.port === null) continue;
+            const before =
+              how.mode === 'automatic'
+                ? how.probed.get(`${one.channelId}:${at.metaDataId}`)
+                : undefined;
+            const until = Date.now() + this.#timing.listenerMs;
+            for (;;) {
+              const print = await this.#deps.probe(at.host, at.port).catch(() => null);
+              const fits =
+                before === args.old_fingerprint
+                  ? print === args.old_fingerprint
+                  : print !== args.new_fingerprint;
+              if (fits) break;
+              if (Date.now() >= until) throw new Stop('rollback_failed', 'rollback');
+              await this.#sleep(this.#timing.pollMs);
+            }
+          }
+        }
+      }
+      if (held) {
+        this.#deps.log.warn('renewal.rollback_channel_held', {
+          engine_id: engineId,
+          renewal_id: args.renewal_id,
+          code: 'changes_not_deployed',
+        });
+        throw new Stop('changes_not_deployed', 'rollback');
+      }
+      steps.add('rollback', 'ok');
+      return undefined;
+    } catch (error) {
+      if (error instanceof Retry) return 'retry';
+      steps.add('rollback', 'failed');
+      const code =
+        error instanceof Stop
+          ? error.code
+          : how.mode === 'person' && !run.sent && away(error)
+            ? 'engine_unreachable'
+            : 'rollback_failed';
+      this.#deps.log.error('renewal.rollback_failed', {
+        engine_id: engineId,
+        renewal_id: args.renewal_id,
+        code,
+      });
+      // After an install wrote, the engine is not as it was whatever this roll back sent.
+      return { code, wrote: run.sent || how.mode !== 'person' };
+    }
+  }
+}

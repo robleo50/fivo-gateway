@@ -6,7 +6,10 @@
  * agent control level from the signed config above `off`; for a person's backup (M10 AC6a: no
  * marker) the engine's channel controls on, whatever the agent level, since a person needs no
  * agent level. The inventory sync's backup of a new revision (M11 IS1b, `issued_by: system`,
- * `backup.channel` only) is checked like an agent's: the agent control level above `off`. Then the arguments must match the command's strict schema.
+ * `backup.channel` only) is checked like an agent's: the agent control level above `off`; or,
+ * at any level, the signed config's `keep_versions` for the engine (M17 F1: keeping versions is
+ * Fivo's own record, the level governs what agents may do). Then the arguments must match the
+ * command's strict schema.
  *
  * The answer is the whole definition, unmasked, as `result.data`: it goes to the hub only,
  * which encrypts it before it is stored. The gateway never logs it (only the command id, the
@@ -41,14 +44,21 @@ type Outcome = Omit<Payload<'result'>, 'command_id' | 'at'>;
  * whole definition (a backup), a failure with no data in its place. The definition never
  * touches the gateway's disk.
  */
+/** What the disk queue keeps in place of an export's answer. */
+export const EXPORT_NOT_DELIVERED = 'export_not_delivered';
+
 export function diskCopyOf(envelope: Envelope<'result'>): Envelope<'result'> {
-  if (typeof envelope.payload.data?.definition !== 'string') return envelope;
+  const data = envelope.payload.data;
+  // M15: an export's answer (the new public certificate) is for a person waiting now. It
+  // never waits on disk either, and is never sent later.
+  const exported = typeof data?.certificate_pem === 'string';
+  if (typeof data?.definition !== 'string' && !exported) return envelope;
   return makeEnvelope(
     'result',
     {
       command_id: envelope.payload.command_id,
       status: 'failed',
-      reason: BACKUP_NOT_DELIVERED,
+      reason: exported ? EXPORT_NOT_DELIVERED : BACKUP_NOT_DELIVERED,
       at: envelope.payload.at,
     },
     envelope.ts,
@@ -76,7 +86,10 @@ export class BackupRunner {
   ): RefusalReason | ReadRefusalReason | undefined {
     // The inventory sync's backup (M11 IS1b, `system`) passes the same gate as an agent's.
     if (issuedBy === 'agent' || issuedBy === 'system') {
-      if (agentControlLevel(engine) === 'off') return 'agent_control_off';
+      // M17 F1: only the sync's copy of a channel, and only where the signed config keeps versions.
+      const kept =
+        issuedBy === 'system' && command === 'backup.channel' && engine.keep_versions === true;
+      if (!kept && agentControlLevel(engine) === 'off') return 'agent_control_off';
     } else if (!engine.controls_enabled) {
       // A person's backup: controls on and the person's scope (checked in Fivo), no agent level.
       return 'controls_disabled';

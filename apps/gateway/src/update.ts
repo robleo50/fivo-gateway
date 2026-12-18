@@ -314,3 +314,38 @@ export class Updater {
     return (await run('schtasks.exe', ['/Run', '/TN', UPDATE_TASK_NAME])) === 0;
   }
 }
+
+/**
+ * M15 R3: `gateway.update` beside the install and roll back of a certificate. An update
+ * restarts the gateway, so none is accepted while an install or roll back runs or is
+ * unfinished here (`renewal_running`), and `open` tells the renewal runner that an update is
+ * staged or running, so that no install starts then. `open` goes back to false only when
+ * the update did not stage: a staged one ends with a restart.
+ */
+export class GuardedUpdate {
+  open = false;
+  readonly #updater: Pick<Updater, 'check' | 'run'>;
+  readonly #renewalBusy: () => boolean;
+
+  constructor(updater: Pick<Updater, 'check' | 'run'>, renewalBusy: () => boolean) {
+    this.#updater = updater;
+    this.#renewalBusy = renewalBusy;
+  }
+
+  check(args: Record<string, unknown>): RefusalReason | undefined {
+    return this.#renewalBusy() ? 'renewal_running' : this.#updater.check(args);
+  }
+
+  async run(args: Record<string, unknown>): Promise<UpdateOutcome> {
+    // Set before the first await: an install checked after this line is refused.
+    this.open = true;
+    try {
+      const outcome = await this.#updater.run(args);
+      if (outcome.status !== 'ok') this.open = false;
+      return outcome;
+    } catch (error) {
+      this.open = false;
+      throw error;
+    }
+  }
+}

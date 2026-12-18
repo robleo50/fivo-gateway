@@ -31,10 +31,14 @@ export * from './messages';
 export * from './inventory';
 // M13 CC3: certificate metadata and the `certificates` frame.
 export * from './certificates';
+// M15: the renewal of an own, self-signed certificate (record, codes, schedule, commands).
+export * from './certificate-renewal';
 // M13 CC2: the TLS handshake probe and the `tls_probes` frame.
 export * from './tls-probes';
 // M13 CC4: the engine access audit and the `access` frame.
 export * from './access';
+// M17 F1: the `deployments` frame of the gateway.
+export * from './deployments';
 export * from './sealing';
 // M7: the read tools of /mcp (names, limits, instructions, strict schemas).
 export * from './agent-tools';
@@ -918,6 +922,7 @@ export const COMPLIANCE_CHECK_TITLES: Readonly<Record<string, string>> = {
   'cert.expired_unused': 'Expired certificates left on the engine',
   'cert.weak_key': 'Certificate has a weak key or signature',
   'cert.inventory_partial': 'Certificate inventory is incomplete',
+  'cert.renewal_blocked': 'Certificate renewal is blocked and needs a person',
   'engine.encryption_key_short': 'Encryption key is shorter than 256 bits',
   'engine.export_unencrypted': 'Exports are not encrypted',
   'engine.properties_unencrypted': 'Stored properties are not encrypted',

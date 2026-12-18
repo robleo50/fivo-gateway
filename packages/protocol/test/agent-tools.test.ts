@@ -43,6 +43,7 @@ describe('agent tools', () => {
       'fivo_evidence_pack',
       'fivo_list_channel_links',
       'fivo_list_channel_changes',
+      'fivo_get_cert_renewal',
     ]);
     for (const name of AGENT_TOOL_NAMES) expect(name).toMatch(/^fivo_[a-z]+(_[a-z]+)*$/);
     expect(Object.keys(AgentToolInputSchemas)).toEqual([...AGENT_TOOL_NAMES]);
@@ -114,8 +115,9 @@ describe('agent tools', () => {
     expect(block).toBeDefined();
     expect(AGENT_SERVER_INSTRUCTIONS).toBe(block);
     // "About 400 words at most" (the design's risk: every client pays for the text).
-    // 425 since M18 named fivo_acknowledge_alert and the confirmed plan's steps.
-    expect(AGENT_SERVER_INSTRUCTIONS.split(/\s+/).length).toBeLessThanOrEqual(425);
+    // 425 since M18 named fivo_acknowledge_alert and the confirmed plan's steps; 445 since
+    // M15 named fivo_get_cert_renewal and fivo_plan_cert_renewal.
+    expect(AGENT_SERVER_INSTRUCTIONS.split(/\s+/).length).toBeLessThanOrEqual(445);
   });
 
   it('the server instructions describe both groups and are not the read-only text', () => {
@@ -225,6 +227,7 @@ describe('agent tools', () => {
           'fivo_asset_inventory',
           'fivo_list_channel_links',
           'fivo_list_channel_changes',
+          'fivo_get_cert_renewal',
         ].includes(name),
       );
       if (isList) {

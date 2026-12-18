@@ -21,6 +21,11 @@ import {
 import { AUTO_UPDATE_STAGES, GATEWAY_LINK_STATES, GatewayLabelSchema } from './gateway-labels';
 import { EvidencePackToolInputSchema, EvidencePackToolOutputSchema } from './evidence-pack';
 import { ENGINE_VERSION_SUPPORT } from './supported-engine-versions';
+import {
+  CERT_RENEWAL_STATUSES,
+  CERT_RENEWAL_STEP_CODES,
+  CERT_RENEWAL_TRIGGERS,
+} from './certificate-renewal';
 
 // M7: the read tools of /mcp (docs/design/m7-mcp-read-tools.md). The tool names, the limits,
 // the server instructions and a strict input and output schema per tool. Strict both ways:
@@ -110,6 +115,8 @@ export const AGENT_TOOL_NAMES = [
   'fivo_list_channel_links',
   // M17 F9: the saved changes of one engine's channels (openspec change m17-change-history).
   'fivo_list_channel_changes',
+  // M15 R4: certificate renewals (openspec change m15-self-signed-cert-renewal).
+  'fivo_get_cert_renewal',
 ] as const;
 export type AgentToolName = (typeof AGENT_TOOL_NAMES)[number];
 
@@ -158,8 +165,9 @@ Read tools list organizations, engines and channels with their last known state 
 counters, and the audit trail. Use fivo_fleet_status for an overview,
 fivo_channel_statistics for channels with errors or a queue, fivo_list_gateways for gateways
 that need attention, fivo_certificate_inventory for expiring certificates,
-fivo_compliance_check for open findings, and the list and get tools for detail. Live engine
-reads need an engine's agent control level above off.
+fivo_get_cert_renewal for their renewals, fivo_compliance_check for open findings, and the
+list and get tools for detail. Live engine reads need an engine's agent control level above
+off.
 
 Action tools: those that operate or change a channel are listed only when your ceiling and an
 engine's agent control level allow them, so your tool list is the truth about what you may
@@ -172,6 +180,8 @@ not try other tool names.
   channels: fivo_plan_action, fivo_execute_plan (hard), fivo_run_status, fivo_abort_run.
 - Back up (tier 2, no confirmation): fivo_backup_channel, fivo_backup_code_template,
   fivo_list_backups, fivo_compare_backups.
+- Propose (tier 2, no confirmation): fivo_plan_cert_renewal (a certificate's renewal; a
+  person approves the install).
 - Change (tiers 3 and 4, hard confirmation and a reason): fivo_set_channel_enabled,
   fivo_set_initial_state, fivo_update_channel, fivo_update_code_template,
   fivo_import_channel, fivo_reprocess_message (test engines only), fivo_clear_statistics.
@@ -589,6 +599,19 @@ export const AgentToolInputSchemas = {
     to: Time.optional(),
     /** Only the changes of this channel. */
     channelRowId: Id.optional(),
+    limit,
+    cursor,
+  }),
+  /**
+   * One renewal by renewalId, or the renewals of the organization paged by row id, with the
+   * optional filters engineId and status. renewalId goes with no filter and no cursor.
+   */
+  fivo_get_cert_renewal: z.strictObject({
+    organizationId,
+    renewalId: Id.optional(),
+    /** One engine; without it, every engine of the organization. */
+    engineId: Id.optional(),
+    status: z.enum(CERT_RENEWAL_STATUSES).optional(),
     limit,
     cursor,
   }),
@@ -1107,6 +1130,88 @@ export const AgentToolOutputSchemas = {
     from: Time,
     to: Time,
     changes: z.array(ChannelSavedChangeSchema).max(AGENT_READ_LIMITS.maxPageSize),
+    nextCursor: NextCursor,
+  }),
+  /**
+   * Certificate renewals (M15 R4). Ids, fingerprints, dates and fixed codes: never a PEM
+   * body, a key, an agent's reason or a person's name.
+   */
+  fivo_get_cert_renewal: z.strictObject({
+    asOf: Time,
+    renewals: z.array(
+      z.strictObject({
+        id: Id,
+        engineId: Id,
+        /** The stored certificate it renews (fivo_certificate_inventory). */
+        certificateId: Id,
+        alias: Text,
+        status: z.enum(CERT_RENEWAL_STATUSES),
+        /** manual: a person or an agent opened it; automatic: Fivo's worker did. */
+        trigger: z.enum(CERT_RENEWAL_TRIGGERS),
+        /** Who opened it, by kind and id. */
+        requestedBy: z.strictObject({ kind: z.enum(['user', 'agent', 'service']), id: Id }),
+        /** Why it ended or went back a state: a fixed code, or null. */
+        reasonCode: z
+          .string()
+          .regex(/^[a-z_]{1,40}$/)
+          .nullable(),
+        oldFingerprintSha256: z.string().regex(/^[0-9a-f]{64}$/),
+        /** Days the new certificate is valid for. */
+        validityDays: z.number().int(),
+        /** Null until the gateway has made the new certificate. */
+        newFingerprintSha256: z
+          .string()
+          .regex(/^[0-9a-f]{64}$/)
+          .nullable(),
+        newNotBefore: Time.nullable(),
+        newNotAfter: Time.nullable(),
+        newKeyAlgorithm: z.enum(['rsa', 'ec']).nullable(),
+        newKeySize: Count.nullable(),
+        /** The engine's own channel ids of the channels that use the certificate. */
+        channelIds: z.array(Id).max(500),
+        createdAt: Time,
+        preparedAt: Time.nullable(),
+        /** Who approved the install, by kind and id; null until approved. */
+        approvedBy: z.strictObject({ kind: z.enum(['user', 'service']), id: Id }).nullable(),
+        approvedAt: Time.nullable(),
+        /** When the install starts or started. */
+        installAt: Time.nullable(),
+        partnerReadyAt: Time.nullable(),
+        finishedAt: Time.nullable(),
+        /** The steps the gateway reported, in order: a failed step carries its code as outcome. */
+        steps: z
+          .array(
+            z.strictObject({
+              code: z.enum(CERT_RENEWAL_STEP_CODES),
+              at: Time,
+              outcome: z.string().regex(/^[a-z_]{1,40}$/),
+            }),
+          )
+          .max(40),
+        /** The marks people set for this engine and alias; they outlive a renewal. */
+        marks: z.strictObject({
+          onHold: z.boolean(),
+          waitForPartner: z.boolean(),
+          /** Not null: automatic renewal is stopped for the alias until a person resumes it. */
+          autoStoppedAt: Time.nullable(),
+          autoStoppedCode: z
+            .string()
+            .regex(/^[a-z_]{1,40}$/)
+            .nullable(),
+        }),
+      }),
+    ),
+    /** The organization's automatic renewal schedule. */
+    schedule: z.strictObject({
+      /** False: Fivo renews nothing by itself in this organization. */
+      auto: z.boolean(),
+      prepareDays: z.number().int(),
+      installDays: z.number().int(),
+      /** The hour (0 to 23, in timeZone) at which the install window of one hour starts. */
+      windowHour: z.number().int(),
+      timeZone: z.string().max(64),
+    }),
+    /** Always null for a read by renewalId. */
     nextCursor: NextCursor,
   }),
 } as const satisfies Record<AgentToolName, z.ZodType>;

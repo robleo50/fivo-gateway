@@ -656,6 +656,20 @@ export function readPluginCertificates(
   return certificates(new Reader(transport, limits, ['tlsLocal', 'tlsTrusted']), channelIdByName);
 }
 
+/**
+ * M15: the two plugin stores as the engine answered them, parsed as JSON and nothing more.
+ * They hold PEM bodies and private keys: the only caller is the keyed reader
+ * (reads/certificate-keys.ts), for the renewal runner on the gateway. Both stores must
+ * answer: a missing plugin is `not_found`, never an empty store.
+ */
+export async function rawPluginStores(
+  transport: ReadTransport,
+  limits: ReadLimits,
+): Promise<{ local: unknown; trusted: unknown }> {
+  const reader = new Reader(transport, limits, ['tlsLocal', 'tlsTrusted']);
+  return { local: await reader.json('tlsLocal'), trusted: await reader.json('tlsTrusted') };
+}
+
 const iso = (ms: number): string => new Date(ms).toISOString();
 
 async function messageCounts(r: Reader, args: Args) {

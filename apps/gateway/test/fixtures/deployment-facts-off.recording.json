@@ -1,0 +1,1785 @@
+{
+  "steps": [
+    {
+      "name": "connect",
+      "frames": {
+        "snapshot eng-1": [
+          {
+            "engine_id": "eng-1",
+            "seq": 1,
+            "taken_at": "<time>",
+            "engine": {
+              "reachable": true,
+              "code": "ok",
+              "version": "4.5.2",
+              "checked_at": "<time>"
+            },
+            "channels": [
+              {
+                "channel_id": "00000001-2222-4333-8444-555555555555",
+                "name": "Made-up feed 1",
+                "state": "STARTED",
+                "queued": 0,
+                "received": 0,
+                "sent": 0,
+                "error": 0,
+                "filtered": 0,
+                "connectors": [
+                  {
+                    "meta_data_id": 0,
+                    "name": "Source",
+                    "state": "STARTED",
+                    "queued": 0
+                  }
+                ]
+              },
+              {
+                "channel_id": "00000002-2222-4333-8444-555555555555",
+                "name": "Made-up feed 2",
+                "state": "STARTED",
+                "queued": 0,
+                "received": 0,
+                "sent": 0,
+                "error": 0,
+                "filtered": 0,
+                "connectors": [
+                  {
+                    "meta_data_id": 0,
+                    "name": "Source",
+                    "state": "STARTED",
+                    "queued": 0
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "snapshot eng-2": [
+          {
+            "engine_id": "eng-2",
+            "seq": 1,
+            "taken_at": "<time>",
+            "engine": {
+              "reachable": true,
+              "code": "ok",
+              "version": "4.5.2",
+              "checked_at": "<time>"
+            },
+            "channels": [
+              {
+                "channel_id": "00000001-2222-4333-8444-555555555555",
+                "name": "Made-up feed 1",
+                "state": "STARTED",
+                "queued": 0,
+                "received": 0,
+                "sent": 0,
+                "error": 0,
+                "filtered": 0,
+                "connectors": [
+                  {
+                    "meta_data_id": 0,
+                    "name": "Source",
+                    "state": "STARTED",
+                    "queued": 0
+                  }
+                ]
+              },
+              {
+                "channel_id": "00000002-2222-4333-8444-555555555555",
+                "name": "Made-up feed 2",
+                "state": "STARTED",
+                "queued": 0,
+                "received": 0,
+                "sent": 0,
+                "error": 0,
+                "filtered": 0,
+                "connectors": [
+                  {
+                    "meta_data_id": 0,
+                    "name": "Source",
+                    "state": "STARTED",
+                    "queued": 0
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "calls": [
+        "GET /api/channels/statistics",
+        "GET /api/channels/statistics",
+        "GET /api/channels/statuses",
+        "GET /api/channels/statuses",
+        "GET /api/server/version",
+        "GET /api/server/version"
+      ],
+      "logs": [
+        "info config.applied {\"seq\":1,\"engines\":2}",
+        "info engine.health {\"engine_id\":\"eng-1\",\"reachable\":true,\"code\":\"ok\"}",
+        "info engine.health {\"engine_id\":\"eng-2\",\"reachable\":true,\"code\":\"ok\"}",
+        "info gateway.started {\"version\":\"test\",\"gateway_id\":\"gw-1\"}"
+      ]
+    },
+    {
+      "name": "the first facts passes",
+      "frames": {
+        "certificates eng-1": [
+          {
+            "engine_id": "eng-1",
+            "pass": 1,
+            "complete": true,
+            "part": 1,
+            "parts": 1,
+            "data": {
+              "engine_id": "eng-1",
+              "taken_at": "<time>",
+              "complete": true,
+              "plugin": "not_installed",
+              "keystore_scan": "off",
+              "keystore_scan_code": null,
+              "truststore_scan": "off",
+              "truststore_scan_code": null,
+              "private_key_entries": 0,
+              "unparsed": 0,
+              "unmatched_channels": 0,
+              "certificates": []
+            }
+          }
+        ],
+        "certificates eng-2": [
+          {
+            "engine_id": "eng-2",
+            "pass": 1,
+            "complete": true,
+            "part": 1,
+            "parts": 1,
+            "data": {
+              "engine_id": "eng-2",
+              "taken_at": "<time>",
+              "complete": true,
+              "plugin": "not_installed",
+              "keystore_scan": "off",
+              "keystore_scan_code": null,
+              "truststore_scan": "off",
+              "truststore_scan_code": null,
+              "private_key_entries": 0,
+              "unparsed": 0,
+              "unmatched_channels": 0,
+              "certificates": []
+            }
+          }
+        ],
+        "facts eng-1": [
+          {
+            "engine_id": "eng-1",
+            "pass": 1,
+            "part": 1,
+            "parts": 1,
+            "data": {
+              "engine_id": "eng-1",
+              "taken_at": "<time>",
+              "engine": null,
+              "sample": null,
+              "channels": [
+                {
+                  "name": "Made-up feed 1",
+                  "enabled": true,
+                  "last_modified": 1765800006000,
+                  "modified_by": 1,
+                  "prune_metadata_days": null,
+                  "prune_content_days": null,
+                  "archive_enabled": false,
+                  "prune_errored_messages": false,
+                  "group_id": null,
+                  "channel_id": "00000001-2222-4333-8444-555555555555"
+                },
+                {
+                  "name": "Made-up feed 2",
+                  "enabled": true,
+                  "last_modified": 1765800003000,
+                  "modified_by": 1,
+                  "prune_metadata_days": null,
+                  "prune_content_days": null,
+                  "archive_enabled": false,
+                  "prune_errored_messages": false,
+                  "group_id": null,
+                  "channel_id": "00000002-2222-4333-8444-555555555555"
+                }
+              ],
+              "details": [
+                {
+                  "revision": 3,
+                  "description": "Made-up feed.",
+                  "next_meta_data_id": 2,
+                  "clear_global_channel_map": true,
+                  "message_storage_mode": "DEVELOPMENT",
+                  "encrypt_attachments": null,
+                  "encrypt_custom_metadata": null,
+                  "encrypt_message_content": null,
+                  "remove_content_on_completion": null,
+                  "remove_only_filtered_on_completion": null,
+                  "remove_attachments_on_completion": null,
+                  "store_attachments": null,
+                  "initial_state": null,
+                  "attachment_type": null,
+                  "channel_id": "00000001-2222-4333-8444-555555555555",
+                  "connectors": [
+                    {
+                      "name": "sourceConnector",
+                      "mode": "SOURCE",
+                      "transport_name": "JavaScript Reader",
+                      "enabled": true,
+                      "wait_for_previous": true,
+                      "response_variable": null,
+                      "respond_after_processing": null,
+                      "process_batch": null,
+                      "first_response": null,
+                      "processing_threads": null,
+                      "queue_buffer_size": null,
+                      "queue_enabled": null,
+                      "send_first": null,
+                      "retry_interval_ms": null,
+                      "regenerate_template": null,
+                      "retry_count": null,
+                      "rotate_queue": null,
+                      "include_filter_transformer": null,
+                      "thread_count": null,
+                      "thread_assignment_variable": null,
+                      "validate_response": null,
+                      "reattach_attachments": null,
+                      "inbound_data_type": "RAW",
+                      "outbound_data_type": "RAW",
+                      "response_inbound_data_type": null,
+                      "response_outbound_data_type": null,
+                      "host": null,
+                      "port": null,
+                      "path": null,
+                      "scheme": null,
+                      "tls": null,
+                      "tls_protocols": null,
+                      "url": null,
+                      "meta_data_id": 0,
+                      "properties": [],
+                      "filter_steps": [],
+                      "transformer_steps": []
+                    },
+                    {
+                      "name": "Script writer",
+                      "mode": "DESTINATION",
+                      "transport_name": "JavaScript Writer",
+                      "enabled": true,
+                      "wait_for_previous": true,
+                      "response_variable": null,
+                      "respond_after_processing": null,
+                      "process_batch": null,
+                      "first_response": null,
+                      "processing_threads": null,
+                      "queue_buffer_size": null,
+                      "queue_enabled": null,
+                      "send_first": null,
+                      "retry_interval_ms": null,
+                      "regenerate_template": null,
+                      "retry_count": null,
+                      "rotate_queue": null,
+                      "include_filter_transformer": null,
+                      "thread_count": null,
+                      "thread_assignment_variable": null,
+                      "validate_response": null,
+                      "reattach_attachments": null,
+                      "inbound_data_type": "RAW",
+                      "outbound_data_type": "RAW",
+                      "response_inbound_data_type": null,
+                      "response_outbound_data_type": null,
+                      "host": null,
+                      "port": null,
+                      "path": null,
+                      "scheme": null,
+                      "tls": null,
+                      "tls_protocols": null,
+                      "url": null,
+                      "meta_data_id": 1,
+                      "properties": [],
+                      "filter_steps": [],
+                      "transformer_steps": []
+                    }
+                  ],
+                  "metadata_columns": []
+                },
+                {
+                  "revision": 1,
+                  "description": "Made-up feed.",
+                  "next_meta_data_id": 2,
+                  "clear_global_channel_map": true,
+                  "message_storage_mode": "DEVELOPMENT",
+                  "encrypt_attachments": null,
+                  "encrypt_custom_metadata": null,
+                  "encrypt_message_content": null,
+                  "remove_content_on_completion": null,
+                  "remove_only_filtered_on_completion": null,
+                  "remove_attachments_on_completion": null,
+                  "store_attachments": null,
+                  "initial_state": null,
+                  "attachment_type": null,
+                  "channel_id": "00000002-2222-4333-8444-555555555555",
+                  "connectors": [
+                    {
+                      "name": "sourceConnector",
+                      "mode": "SOURCE",
+                      "transport_name": "JavaScript Reader",
+                      "enabled": true,
+                      "wait_for_previous": true,
+                      "response_variable": null,
+                      "respond_after_processing": null,
+                      "process_batch": null,
+                      "first_response": null,
+                      "processing_threads": null,
+                      "queue_buffer_size": null,
+                      "queue_enabled": null,
+                      "send_first": null,
+                      "retry_interval_ms": null,
+                      "regenerate_template": null,
+                      "retry_count": null,
+                      "rotate_queue": null,
+                      "include_filter_transformer": null,
+                      "thread_count": null,
+                      "thread_assignment_variable": null,
+                      "validate_response": null,
+                      "reattach_attachments": null,
+                      "inbound_data_type": "RAW",
+                      "outbound_data_type": "RAW",
+                      "response_inbound_data_type": null,
+                      "response_outbound_data_type": null,
+                      "host": null,
+                      "port": null,
+                      "path": null,
+                      "scheme": null,
+                      "tls": null,
+                      "tls_protocols": null,
+                      "url": null,
+                      "meta_data_id": 0,
+                      "properties": [],
+                      "filter_steps": [],
+                      "transformer_steps": []
+                    },
+                    {
+                      "name": "Script writer",
+                      "mode": "DESTINATION",
+                      "transport_name": "JavaScript Writer",
+                      "enabled": true,
+                      "wait_for_previous": true,
+                      "response_variable": null,
+                      "respond_after_processing": null,
+                      "process_batch": null,
+                      "first_response": null,
+                      "processing_threads": null,
+                      "queue_buffer_size": null,
+                      "queue_enabled": null,
+                      "send_first": null,
+                      "retry_interval_ms": null,
+                      "regenerate_template": null,
+                      "retry_count": null,
+                      "rotate_queue": null,
+                      "include_filter_transformer": null,
+                      "thread_count": null,
+                      "thread_assignment_variable": null,
+                      "validate_response": null,
+                      "reattach_attachments": null,
+                      "inbound_data_type": "RAW",
+                      "outbound_data_type": "RAW",
+                      "response_inbound_data_type": null,
+                      "response_outbound_data_type": null,
+                      "host": null,
+                      "port": null,
+                      "path": null,
+                      "scheme": null,
+                      "tls": null,
+                      "tls_protocols": null,
+                      "url": null,
+                      "meta_data_id": 1,
+                      "properties": [],
+                      "filter_steps": [],
+                      "transformer_steps": []
+                    }
+                  ],
+                  "metadata_columns": []
+                }
+              ],
+              "groups": [],
+              "tags": [],
+              "libraries": null,
+              "code_templates": null,
+              "alerts": null
+            }
+          }
+        ],
+        "facts eng-2": [
+          {
+            "engine_id": "eng-2",
+            "pass": 1,
+            "part": 1,
+            "parts": 1,
+            "data": {
+              "engine_id": "eng-2",
+              "taken_at": "<time>",
+              "engine": null,
+              "sample": null,
+              "channels": [
+                {
+                  "name": "Made-up feed 1",
+                  "enabled": true,
+                  "last_modified": 1765800006000,
+                  "modified_by": 1,
+                  "prune_metadata_days": null,
+                  "prune_content_days": null,
+                  "archive_enabled": false,
+                  "prune_errored_messages": false,
+                  "group_id": null,
+                  "channel_id": "00000001-2222-4333-8444-555555555555"
+                },
+                {
+                  "name": "Made-up feed 2",
+                  "enabled": true,
+                  "last_modified": 1765800003000,
+                  "modified_by": 1,
+                  "prune_metadata_days": null,
+                  "prune_content_days": null,
+                  "archive_enabled": false,
+                  "prune_errored_messages": false,
+                  "group_id": null,
+                  "channel_id": "00000002-2222-4333-8444-555555555555"
+                }
+              ],
+              "details": [
+                {
+                  "revision": 3,
+                  "description": "Made-up feed.",
+                  "next_meta_data_id": 2,
+                  "clear_global_channel_map": true,
+                  "message_storage_mode": "DEVELOPMENT",
+                  "encrypt_attachments": null,
+                  "encrypt_custom_metadata": null,
+                  "encrypt_message_content": null,
+                  "remove_content_on_completion": null,
+                  "remove_only_filtered_on_completion": null,
+                  "remove_attachments_on_completion": null,
+                  "store_attachments": null,
+                  "initial_state": null,
+                  "attachment_type": null,
+                  "channel_id": "00000001-2222-4333-8444-555555555555",
+                  "connectors": [
+                    {
+                      "name": "sourceConnector",
+                      "mode": "SOURCE",
+                      "transport_name": "JavaScript Reader",
+                      "enabled": true,
+                      "wait_for_previous": true,
+                      "response_variable": null,
+                      "respond_after_processing": null,
+                      "process_batch": null,
+                      "first_response": null,
+                      "processing_threads": null,
+                      "queue_buffer_size": null,
+                      "queue_enabled": null,
+                      "send_first": null,
+                      "retry_interval_ms": null,
+                      "regenerate_template": null,
+                      "retry_count": null,
+                      "rotate_queue": null,
+                      "include_filter_transformer": null,
+                      "thread_count": null,
+                      "thread_assignment_variable": null,
+                      "validate_response": null,
+                      "reattach_attachments": null,
+                      "inbound_data_type": "RAW",
+                      "outbound_data_type": "RAW",
+                      "response_inbound_data_type": null,
+                      "response_outbound_data_type": null,
+                      "host": null,
+                      "port": null,
+                      "path": null,
+                      "scheme": null,
+                      "tls": null,
+                      "tls_protocols": null,
+                      "url": null,
+                      "meta_data_id": 0,
+                      "properties": [],
+                      "filter_steps": [],
+                      "transformer_steps": []
+                    },
+                    {
+                      "name": "Script writer",
+                      "mode": "DESTINATION",
+                      "transport_name": "JavaScript Writer",
+                      "enabled": true,
+                      "wait_for_previous": true,
+                      "response_variable": null,
+                      "respond_after_processing": null,
+                      "process_batch": null,
+                      "first_response": null,
+                      "processing_threads": null,
+                      "queue_buffer_size": null,
+                      "queue_enabled": null,
+                      "send_first": null,
+                      "retry_interval_ms": null,
+                      "regenerate_template": null,
+                      "retry_count": null,
+                      "rotate_queue": null,
+                      "include_filter_transformer": null,
+                      "thread_count": null,
+                      "thread_assignment_variable": null,
+                      "validate_response": null,
+                      "reattach_attachments": null,
+                      "inbound_data_type": "RAW",
+                      "outbound_data_type": "RAW",
+                      "response_inbound_data_type": null,
+                      "response_outbound_data_type": null,
+                      "host": null,
+                      "port": null,
+                      "path": null,
+                      "scheme": null,
+                      "tls": null,
+                      "tls_protocols": null,
+                      "url": null,
+                      "meta_data_id": 1,
+                      "properties": [],
+                      "filter_steps": [],
+                      "transformer_steps": []
+                    }
+                  ],
+                  "metadata_columns": []
+                },
+                {
+                  "revision": 1,
+                  "description": "Made-up feed.",
+                  "next_meta_data_id": 2,
+                  "clear_global_channel_map": true,
+                  "message_storage_mode": "DEVELOPMENT",
+                  "encrypt_attachments": null,
+                  "encrypt_custom_metadata": null,
+                  "encrypt_message_content": null,
+                  "remove_content_on_completion": null,
+                  "remove_only_filtered_on_completion": null,
+                  "remove_attachments_on_completion": null,
+                  "store_attachments": null,
+                  "initial_state": null,
+                  "attachment_type": null,
+                  "channel_id": "00000002-2222-4333-8444-555555555555",
+                  "connectors": [
+                    {
+                      "name": "sourceConnector",
+                      "mode": "SOURCE",
+                      "transport_name": "JavaScript Reader",
+                      "enabled": true,
+                      "wait_for_previous": true,
+                      "response_variable": null,
+                      "respond_after_processing": null,
+                      "process_batch": null,
+                      "first_response": null,
+                      "processing_threads": null,
+                      "queue_buffer_size": null,
+                      "queue_enabled": null,
+                      "send_first": null,
+                      "retry_interval_ms": null,
+                      "regenerate_template": null,
+                      "retry_count": null,
+                      "rotate_queue": null,
+                      "include_filter_transformer": null,
+                      "thread_count": null,
+                      "thread_assignment_variable": null,
+                      "validate_response": null,
+                      "reattach_attachments": null,
+                      "inbound_data_type": "RAW",
+                      "outbound_data_type": "RAW",
+                      "response_inbound_data_type": null,
+                      "response_outbound_data_type": null,
+                      "host": null,
+                      "port": null,
+                      "path": null,
+                      "scheme": null,
+                      "tls": null,
+                      "tls_protocols": null,
+                      "url": null,
+                      "meta_data_id": 0,
+                      "properties": [],
+                      "filter_steps": [],
+                      "transformer_steps": []
+                    },
+                    {
+                      "name": "Script writer",
+                      "mode": "DESTINATION",
+                      "transport_name": "JavaScript Writer",
+                      "enabled": true,
+                      "wait_for_previous": true,
+                      "response_variable": null,
+                      "respond_after_processing": null,
+                      "process_batch": null,
+                      "first_response": null,
+                      "processing_threads": null,
+                      "queue_buffer_size": null,
+                      "queue_enabled": null,
+                      "send_first": null,
+                      "retry_interval_ms": null,
+                      "regenerate_template": null,
+                      "retry_count": null,
+                      "rotate_queue": null,
+                      "include_filter_transformer": null,
+                      "thread_count": null,
+                      "thread_assignment_variable": null,
+                      "validate_response": null,
+                      "reattach_attachments": null,
+                      "inbound_data_type": "RAW",
+                      "outbound_data_type": "RAW",
+                      "response_inbound_data_type": null,
+                      "response_outbound_data_type": null,
+                      "host": null,
+                      "port": null,
+                      "path": null,
+                      "scheme": null,
+                      "tls": null,
+                      "tls_protocols": null,
+                      "url": null,
+                      "meta_data_id": 1,
+                      "properties": [],
+                      "filter_steps": [],
+                      "transformer_steps": []
+                    }
+                  ],
+                  "metadata_columns": []
+                }
+              ],
+              "groups": [],
+              "tags": [],
+              "libraries": null,
+              "code_templates": null,
+              "alerts": null
+            }
+          }
+        ]
+      },
+      "calls": [
+        "GET /api/alerts",
+        "GET /api/alerts",
+        "GET /api/channelgroups",
+        "GET /api/channelgroups",
+        "GET /api/channels/00000001-2222-4333-8444-555555555555",
+        "GET /api/channels/00000001-2222-4333-8444-555555555555",
+        "GET /api/channels/00000002-2222-4333-8444-555555555555",
+        "GET /api/channels/00000002-2222-4333-8444-555555555555",
+        "GET /api/channels/idsAndNames",
+        "GET /api/channels/idsAndNames",
+        "GET /api/codeTemplateLibraries",
+        "GET /api/codeTemplateLibraries",
+        "GET /api/server/about",
+        "GET /api/server/about",
+        "GET /api/server/channelMetadata",
+        "GET /api/server/channelMetadata",
+        "GET /api/server/channelTags",
+        "GET /api/server/channelTags",
+        "GET /api/system/stats",
+        "GET /api/system/stats",
+        "GET /api/tlsmanager/localCertificates",
+        "GET /api/tlsmanager/localCertificates",
+        "GET /api/tlsmanager/trustedCertificates",
+        "GET /api/tlsmanager/trustedCertificates"
+      ],
+      "logs": [
+        "info certificates.sent {\"engine_id\":\"eng-1\",\"certificates\":0,\"complete\":true,\"plugin\":\"not_installed\",\"keystore_scan\":\"off\",\"keystore_scan_code\":null,\"truststore_scan\":\"off\",\"truststore_scan_code\":null,\"private_key_entries\":0,\"unparsed\":0,\"unmatched_channels\":0,\"parts\":1}",
+        "info certificates.sent {\"engine_id\":\"eng-2\",\"certificates\":0,\"complete\":true,\"plugin\":\"not_installed\",\"keystore_scan\":\"off\",\"keystore_scan_code\":null,\"truststore_scan\":\"off\",\"truststore_scan_code\":null,\"private_key_entries\":0,\"unparsed\":0,\"unmatched_channels\":0,\"parts\":1}",
+        "info facts.sent {\"engine_id\":\"eng-1\",\"channels\":2,\"details\":2,\"failed\":0,\"parts\":1}",
+        "info facts.sent {\"engine_id\":\"eng-2\",\"channels\":2,\"details\":2,\"failed\":0,\"parts\":1}"
+      ]
+    },
+    {
+      "name": "polls",
+      "frames": {
+        "delta eng-1": [
+          {
+            "engine_id": "eng-1",
+            "seq": 2,
+            "taken_at": "<time>",
+            "engine": {
+              "reachable": true,
+              "code": "ok",
+              "version": "4.5.2",
+              "checked_at": "<time>"
+            },
+            "changed": [],
+            "removed": []
+          },
+          {
+            "engine_id": "eng-1",
+            "seq": 3,
+            "taken_at": "<time>",
+            "engine": {
+              "reachable": true,
+              "code": "ok",
+              "version": "4.5.2",
+              "checked_at": "<time>"
+            },
+            "changed": [],
+            "removed": []
+          }
+        ],
+        "delta eng-2": [
+          {
+            "engine_id": "eng-2",
+            "seq": 2,
+            "taken_at": "<time>",
+            "engine": {
+              "reachable": true,
+              "code": "ok",
+              "version": "4.5.2",
+              "checked_at": "<time>"
+            },
+            "changed": [],
+            "removed": []
+          }
+        ]
+      },
+      "calls": [
+        "GET /api/channels/statistics",
+        "GET /api/channels/statistics",
+        "GET /api/channels/statistics",
+        "GET /api/channels/statuses",
+        "GET /api/channels/statuses",
+        "GET /api/channels/statuses"
+      ],
+      "logs": []
+    },
+    {
+      "name": "a save",
+      "frames": {
+        "delta eng-1": [
+          {
+            "engine_id": "eng-1",
+            "seq": 4,
+            "taken_at": "<time>",
+            "engine": {
+              "reachable": true,
+              "code": "ok",
+              "version": "4.5.2",
+              "checked_at": "<time>"
+            },
+            "changed": [],
+            "removed": []
+          }
+        ],
+        "delta eng-2": [
+          {
+            "engine_id": "eng-2",
+            "seq": 3,
+            "taken_at": "<time>",
+            "engine": {
+              "reachable": true,
+              "code": "ok",
+              "version": "4.5.2",
+              "checked_at": "<time>"
+            },
+            "changed": [],
+            "removed": []
+          }
+        ]
+      },
+      "calls": [
+        "GET /api/channels/statistics",
+        "GET /api/channels/statistics",
+        "GET /api/channels/statuses",
+        "GET /api/channels/statuses"
+      ],
+      "logs": []
+    },
+    {
+      "name": "a redeploy",
+      "frames": {
+        "delta eng-1": [
+          {
+            "engine_id": "eng-1",
+            "seq": 5,
+            "taken_at": "<time>",
+            "engine": {
+              "reachable": true,
+              "code": "ok",
+              "version": "4.5.2",
+              "checked_at": "<time>"
+            },
+            "changed": [],
+            "removed": []
+          }
+        ],
+        "delta eng-2": [
+          {
+            "engine_id": "eng-2",
+            "seq": 4,
+            "taken_at": "<time>",
+            "engine": {
+              "reachable": true,
+              "code": "ok",
+              "version": "4.5.2",
+              "checked_at": "<time>"
+            },
+            "changed": [],
+            "removed": []
+          }
+        ]
+      },
+      "calls": [
+        "GET /api/channels/statistics",
+        "GET /api/channels/statistics",
+        "GET /api/channels/statuses",
+        "GET /api/channels/statuses"
+      ],
+      "logs": []
+    },
+    {
+      "name": "an outage",
+      "frames": {},
+      "calls": [
+        "GET /api/channels/statistics",
+        "GET /api/channels/statistics",
+        "GET /api/channels/statistics",
+        "GET /api/channels/statistics",
+        "GET /api/channels/statistics",
+        "GET /api/channels/statistics",
+        "GET /api/channels/statuses",
+        "GET /api/channels/statuses",
+        "GET /api/channels/statuses",
+        "GET /api/channels/statuses",
+        "GET /api/channels/statuses",
+        "GET /api/channels/statuses"
+      ],
+      "logs": []
+    },
+    {
+      "name": "the reconnect",
+      "frames": {
+        "access eng-1": [
+          {
+            "engine_id": "eng-1",
+            "pass": 1,
+            "complete": false,
+            "part": 1,
+            "parts": 1,
+            "data": {
+              "engine_id": "eng-1",
+              "taken_at": "<time>",
+              "complete": false,
+              "error_code": "users_failed",
+              "users": null,
+              "events": [],
+              "own_counts": [],
+              "pruner": null,
+              "cursor_sent": 0,
+              "cursor_reached": 0,
+              "head": 0
+            }
+          }
+        ],
+        "access eng-2": [
+          {
+            "engine_id": "eng-2",
+            "pass": 1,
+            "complete": false,
+            "part": 1,
+            "parts": 1,
+            "data": {
+              "engine_id": "eng-2",
+              "taken_at": "<time>",
+              "complete": false,
+              "error_code": "users_failed",
+              "users": null,
+              "events": [],
+              "own_counts": [],
+              "pruner": null,
+              "cursor_sent": 0,
+              "cursor_reached": 0,
+              "head": 0
+            }
+          }
+        ],
+        "delta eng-1": [
+          {
+            "engine_id": "eng-1",
+            "seq": 7,
+            "taken_at": "<time>",
+            "changed": [
+              {
+                "channel_id": "00000001-2222-4333-8444-555555555555",
+                "name": "Made-up feed 1",
+                "state": "UNDEPLOYED",
+                "queued": 0,
+                "received": 0,
+                "sent": 0,
+                "error": 0,
+                "filtered": 0,
+                "connectors": []
+              }
+            ],
+            "removed": []
+          }
+        ],
+        "delta eng-2": [
+          {
+            "engine_id": "eng-2",
+            "seq": 6,
+            "taken_at": "<time>",
+            "changed": [
+              {
+                "channel_id": "00000001-2222-4333-8444-555555555555",
+                "name": "Made-up feed 1",
+                "state": "UNDEPLOYED",
+                "queued": 0,
+                "received": 0,
+                "sent": 0,
+                "error": 0,
+                "filtered": 0,
+                "connectors": []
+              }
+            ],
+            "removed": []
+          }
+        ],
+        "facts eng-1": [
+          {
+            "engine_id": "eng-1",
+            "pass": 2,
+            "part": 1,
+            "parts": 1,
+            "data": {
+              "engine_id": "eng-1",
+              "taken_at": "<time>",
+              "engine": null,
+              "sample": null,
+              "channels": [
+                {
+                  "name": "Made-up feed 1",
+                  "enabled": true,
+                  "last_modified": 1765800007000,
+                  "modified_by": 1,
+                  "prune_metadata_days": null,
+                  "prune_content_days": null,
+                  "archive_enabled": false,
+                  "prune_errored_messages": false,
+                  "group_id": null,
+                  "channel_id": "00000001-2222-4333-8444-555555555555"
+                },
+                {
+                  "name": "Made-up feed 2",
+                  "enabled": true,
+                  "last_modified": 1765800009000,
+                  "modified_by": 1,
+                  "prune_metadata_days": null,
+                  "prune_content_days": null,
+                  "archive_enabled": false,
+                  "prune_errored_messages": false,
+                  "group_id": null,
+                  "channel_id": "00000002-2222-4333-8444-555555555555"
+                }
+              ],
+              "details": [
+                {
+                  "revision": 4,
+                  "description": "Made-up feed.",
+                  "next_meta_data_id": 2,
+                  "clear_global_channel_map": true,
+                  "message_storage_mode": "DEVELOPMENT",
+                  "encrypt_attachments": null,
+                  "encrypt_custom_metadata": null,
+                  "encrypt_message_content": null,
+                  "remove_content_on_completion": null,
+                  "remove_only_filtered_on_completion": null,
+                  "remove_attachments_on_completion": null,
+                  "store_attachments": null,
+                  "initial_state": null,
+                  "attachment_type": null,
+                  "channel_id": "00000001-2222-4333-8444-555555555555",
+                  "connectors": [
+                    {
+                      "name": "sourceConnector",
+                      "mode": "SOURCE",
+                      "transport_name": "JavaScript Reader",
+                      "enabled": true,
+                      "wait_for_previous": true,
+                      "response_variable": null,
+                      "respond_after_processing": null,
+                      "process_batch": null,
+                      "first_response": null,
+                      "processing_threads": null,
+                      "queue_buffer_size": null,
+                      "queue_enabled": null,
+                      "send_first": null,
+                      "retry_interval_ms": null,
+                      "regenerate_template": null,
+                      "retry_count": null,
+                      "rotate_queue": null,
+                      "include_filter_transformer": null,
+                      "thread_count": null,
+                      "thread_assignment_variable": null,
+                      "validate_response": null,
+                      "reattach_attachments": null,
+                      "inbound_data_type": "RAW",
+                      "outbound_data_type": "RAW",
+                      "response_inbound_data_type": null,
+                      "response_outbound_data_type": null,
+                      "host": null,
+                      "port": null,
+                      "path": null,
+                      "scheme": null,
+                      "tls": null,
+                      "tls_protocols": null,
+                      "url": null,
+                      "meta_data_id": 0,
+                      "properties": [],
+                      "filter_steps": [],
+                      "transformer_steps": []
+                    },
+                    {
+                      "name": "Script writer",
+                      "mode": "DESTINATION",
+                      "transport_name": "JavaScript Writer",
+                      "enabled": true,
+                      "wait_for_previous": true,
+                      "response_variable": null,
+                      "respond_after_processing": null,
+                      "process_batch": null,
+                      "first_response": null,
+                      "processing_threads": null,
+                      "queue_buffer_size": null,
+                      "queue_enabled": null,
+                      "send_first": null,
+                      "retry_interval_ms": null,
+                      "regenerate_template": null,
+                      "retry_count": null,
+                      "rotate_queue": null,
+                      "include_filter_transformer": null,
+                      "thread_count": null,
+                      "thread_assignment_variable": null,
+                      "validate_response": null,
+                      "reattach_attachments": null,
+                      "inbound_data_type": "RAW",
+                      "outbound_data_type": "RAW",
+                      "response_inbound_data_type": null,
+                      "response_outbound_data_type": null,
+                      "host": null,
+                      "port": null,
+                      "path": null,
+                      "scheme": null,
+                      "tls": null,
+                      "tls_protocols": null,
+                      "url": null,
+                      "meta_data_id": 1,
+                      "properties": [],
+                      "filter_steps": [],
+                      "transformer_steps": []
+                    }
+                  ],
+                  "metadata_columns": []
+                },
+                {
+                  "revision": 2,
+                  "description": "Made-up feed.",
+                  "next_meta_data_id": 2,
+                  "clear_global_channel_map": true,
+                  "message_storage_mode": "DEVELOPMENT",
+                  "encrypt_attachments": null,
+                  "encrypt_custom_metadata": null,
+                  "encrypt_message_content": null,
+                  "remove_content_on_completion": null,
+                  "remove_only_filtered_on_completion": null,
+                  "remove_attachments_on_completion": null,
+                  "store_attachments": null,
+                  "initial_state": null,
+                  "attachment_type": null,
+                  "channel_id": "00000002-2222-4333-8444-555555555555",
+                  "connectors": [
+                    {
+                      "name": "sourceConnector",
+                      "mode": "SOURCE",
+                      "transport_name": "JavaScript Reader",
+                      "enabled": true,
+                      "wait_for_previous": true,
+                      "response_variable": null,
+                      "respond_after_processing": null,
+                      "process_batch": null,
+                      "first_response": null,
+                      "processing_threads": null,
+                      "queue_buffer_size": null,
+                      "queue_enabled": null,
+                      "send_first": null,
+                      "retry_interval_ms": null,
+                      "regenerate_template": null,
+                      "retry_count": null,
+                      "rotate_queue": null,
+                      "include_filter_transformer": null,
+                      "thread_count": null,
+                      "thread_assignment_variable": null,
+                      "validate_response": null,
+                      "reattach_attachments": null,
+                      "inbound_data_type": "RAW",
+                      "outbound_data_type": "RAW",
+                      "response_inbound_data_type": null,
+                      "response_outbound_data_type": null,
+                      "host": null,
+                      "port": null,
+                      "path": null,
+                      "scheme": null,
+                      "tls": null,
+                      "tls_protocols": null,
+                      "url": null,
+                      "meta_data_id": 0,
+                      "properties": [],
+                      "filter_steps": [],
+                      "transformer_steps": []
+                    },
+                    {
+                      "name": "Script writer",
+                      "mode": "DESTINATION",
+                      "transport_name": "JavaScript Writer",
+                      "enabled": true,
+                      "wait_for_previous": true,
+                      "response_variable": null,
+                      "respond_after_processing": null,
+                      "process_batch": null,
+                      "first_response": null,
+                      "processing_threads": null,
+                      "queue_buffer_size": null,
+                      "queue_enabled": null,
+                      "send_first": null,
+                      "retry_interval_ms": null,
+                      "regenerate_template": null,
+                      "retry_count": null,
+                      "rotate_queue": null,
+                      "include_filter_transformer": null,
+                      "thread_count": null,
+                      "thread_assignment_variable": null,
+                      "validate_response": null,
+                      "reattach_attachments": null,
+                      "inbound_data_type": "RAW",
+                      "outbound_data_type": "RAW",
+                      "response_inbound_data_type": null,
+                      "response_outbound_data_type": null,
+                      "host": null,
+                      "port": null,
+                      "path": null,
+                      "scheme": null,
+                      "tls": null,
+                      "tls_protocols": null,
+                      "url": null,
+                      "meta_data_id": 1,
+                      "properties": [],
+                      "filter_steps": [],
+                      "transformer_steps": []
+                    }
+                  ],
+                  "metadata_columns": []
+                }
+              ],
+              "groups": [],
+              "tags": [],
+              "libraries": null,
+              "code_templates": null,
+              "alerts": null
+            }
+          }
+        ],
+        "facts eng-2": [
+          {
+            "engine_id": "eng-2",
+            "pass": 2,
+            "part": 1,
+            "parts": 1,
+            "data": {
+              "engine_id": "eng-2",
+              "taken_at": "<time>",
+              "engine": null,
+              "sample": null,
+              "channels": [
+                {
+                  "name": "Made-up feed 1",
+                  "enabled": true,
+                  "last_modified": 1765800007000,
+                  "modified_by": 1,
+                  "prune_metadata_days": null,
+                  "prune_content_days": null,
+                  "archive_enabled": false,
+                  "prune_errored_messages": false,
+                  "group_id": null,
+                  "channel_id": "00000001-2222-4333-8444-555555555555"
+                },
+                {
+                  "name": "Made-up feed 2",
+                  "enabled": true,
+                  "last_modified": 1765800009000,
+                  "modified_by": 1,
+                  "prune_metadata_days": null,
+                  "prune_content_days": null,
+                  "archive_enabled": false,
+                  "prune_errored_messages": false,
+                  "group_id": null,
+                  "channel_id": "00000002-2222-4333-8444-555555555555"
+                }
+              ],
+              "details": [
+                {
+                  "revision": 4,
+                  "description": "Made-up feed.",
+                  "next_meta_data_id": 2,
+                  "clear_global_channel_map": true,
+                  "message_storage_mode": "DEVELOPMENT",
+                  "encrypt_attachments": null,
+                  "encrypt_custom_metadata": null,
+                  "encrypt_message_content": null,
+                  "remove_content_on_completion": null,
+                  "remove_only_filtered_on_completion": null,
+                  "remove_attachments_on_completion": null,
+                  "store_attachments": null,
+                  "initial_state": null,
+                  "attachment_type": null,
+                  "channel_id": "00000001-2222-4333-8444-555555555555",
+                  "connectors": [
+                    {
+                      "name": "sourceConnector",
+                      "mode": "SOURCE",
+                      "transport_name": "JavaScript Reader",
+                      "enabled": true,
+                      "wait_for_previous": true,
+                      "response_variable": null,
+                      "respond_after_processing": null,
+                      "process_batch": null,
+                      "first_response": null,
+                      "processing_threads": null,
+                      "queue_buffer_size": null,
+                      "queue_enabled": null,
+                      "send_first": null,
+                      "retry_interval_ms": null,
+                      "regenerate_template": null,
+                      "retry_count": null,
+                      "rotate_queue": null,
+                      "include_filter_transformer": null,
+                      "thread_count": null,
+                      "thread_assignment_variable": null,
+                      "validate_response": null,
+                      "reattach_attachments": null,
+                      "inbound_data_type": "RAW",
+                      "outbound_data_type": "RAW",
+                      "response_inbound_data_type": null,
+                      "response_outbound_data_type": null,
+                      "host": null,
+                      "port": null,
+                      "path": null,
+                      "scheme": null,
+                      "tls": null,
+                      "tls_protocols": null,
+                      "url": null,
+                      "meta_data_id": 0,
+                      "properties": [],
+                      "filter_steps": [],
+                      "transformer_steps": []
+                    },
+                    {
+                      "name": "Script writer",
+                      "mode": "DESTINATION",
+                      "transport_name": "JavaScript Writer",
+                      "enabled": true,
+                      "wait_for_previous": true,
+                      "response_variable": null,
+                      "respond_after_processing": null,
+                      "process_batch": null,
+                      "first_response": null,
+                      "processing_threads": null,
+                      "queue_buffer_size": null,
+                      "queue_enabled": null,
+                      "send_first": null,
+                      "retry_interval_ms": null,
+                      "regenerate_template": null,
+                      "retry_count": null,
+                      "rotate_queue": null,
+                      "include_filter_transformer": null,
+                      "thread_count": null,
+                      "thread_assignment_variable": null,
+                      "validate_response": null,
+                      "reattach_attachments": null,
+                      "inbound_data_type": "RAW",
+                      "outbound_data_type": "RAW",
+                      "response_inbound_data_type": null,
+                      "response_outbound_data_type": null,
+                      "host": null,
+                      "port": null,
+                      "path": null,
+                      "scheme": null,
+                      "tls": null,
+                      "tls_protocols": null,
+                      "url": null,
+                      "meta_data_id": 1,
+                      "properties": [],
+                      "filter_steps": [],
+                      "transformer_steps": []
+                    }
+                  ],
+                  "metadata_columns": []
+                },
+                {
+                  "revision": 2,
+                  "description": "Made-up feed.",
+                  "next_meta_data_id": 2,
+                  "clear_global_channel_map": true,
+                  "message_storage_mode": "DEVELOPMENT",
+                  "encrypt_attachments": null,
+                  "encrypt_custom_metadata": null,
+                  "encrypt_message_content": null,
+                  "remove_content_on_completion": null,
+                  "remove_only_filtered_on_completion": null,
+                  "remove_attachments_on_completion": null,
+                  "store_attachments": null,
+                  "initial_state": null,
+                  "attachment_type": null,
+                  "channel_id": "00000002-2222-4333-8444-555555555555",
+                  "connectors": [
+                    {
+                      "name": "sourceConnector",
+                      "mode": "SOURCE",
+                      "transport_name": "JavaScript Reader",
+                      "enabled": true,
+                      "wait_for_previous": true,
+                      "response_variable": null,
+                      "respond_after_processing": null,
+                      "process_batch": null,
+                      "first_response": null,
+                      "processing_threads": null,
+                      "queue_buffer_size": null,
+                      "queue_enabled": null,
+                      "send_first": null,
+                      "retry_interval_ms": null,
+                      "regenerate_template": null,
+                      "retry_count": null,
+                      "rotate_queue": null,
+                      "include_filter_transformer": null,
+                      "thread_count": null,
+                      "thread_assignment_variable": null,
+                      "validate_response": null,
+                      "reattach_attachments": null,
+                      "inbound_data_type": "RAW",
+                      "outbound_data_type": "RAW",
+                      "response_inbound_data_type": null,
+                      "response_outbound_data_type": null,
+                      "host": null,
+                      "port": null,
+                      "path": null,
+                      "scheme": null,
+                      "tls": null,
+                      "tls_protocols": null,
+                      "url": null,
+                      "meta_data_id": 0,
+                      "properties": [],
+                      "filter_steps": [],
+                      "transformer_steps": []
+                    },
+                    {
+                      "name": "Script writer",
+                      "mode": "DESTINATION",
+                      "transport_name": "JavaScript Writer",
+                      "enabled": true,
+                      "wait_for_previous": true,
+                      "response_variable": null,
+                      "respond_after_processing": null,
+                      "process_batch": null,
+                      "first_response": null,
+                      "processing_threads": null,
+                      "queue_buffer_size": null,
+                      "queue_enabled": null,
+                      "send_first": null,
+                      "retry_interval_ms": null,
+                      "regenerate_template": null,
+                      "retry_count": null,
+                      "rotate_queue": null,
+                      "include_filter_transformer": null,
+                      "thread_count": null,
+                      "thread_assignment_variable": null,
+                      "validate_response": null,
+                      "reattach_attachments": null,
+                      "inbound_data_type": "RAW",
+                      "outbound_data_type": "RAW",
+                      "response_inbound_data_type": null,
+                      "response_outbound_data_type": null,
+                      "host": null,
+                      "port": null,
+                      "path": null,
+                      "scheme": null,
+                      "tls": null,
+                      "tls_protocols": null,
+                      "url": null,
+                      "meta_data_id": 1,
+                      "properties": [],
+                      "filter_steps": [],
+                      "transformer_steps": []
+                    }
+                  ],
+                  "metadata_columns": []
+                }
+              ],
+              "groups": [],
+              "tags": [],
+              "libraries": null,
+              "code_templates": null,
+              "alerts": null
+            }
+          }
+        ],
+        "snapshot eng-1": [
+          {
+            "engine_id": "eng-1",
+            "seq": 8,
+            "taken_at": "<time>",
+            "engine": {
+              "reachable": true,
+              "code": "ok",
+              "version": "4.5.2",
+              "checked_at": "<time>"
+            },
+            "channels": [
+              {
+                "channel_id": "00000001-2222-4333-8444-555555555555",
+                "name": "Made-up feed 1",
+                "state": "UNDEPLOYED",
+                "queued": 0,
+                "received": 0,
+                "sent": 0,
+                "error": 0,
+                "filtered": 0,
+                "connectors": []
+              },
+              {
+                "channel_id": "00000002-2222-4333-8444-555555555555",
+                "name": "Made-up feed 2",
+                "state": "STARTED",
+                "queued": 0,
+                "received": 0,
+                "sent": 0,
+                "error": 0,
+                "filtered": 0,
+                "connectors": [
+                  {
+                    "meta_data_id": 0,
+                    "name": "Source",
+                    "state": "STARTED",
+                    "queued": 0
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "snapshot eng-2": [
+          {
+            "engine_id": "eng-2",
+            "seq": 7,
+            "taken_at": "<time>",
+            "engine": {
+              "reachable": true,
+              "code": "ok",
+              "version": "4.5.2",
+              "checked_at": "<time>"
+            },
+            "channels": [
+              {
+                "channel_id": "00000001-2222-4333-8444-555555555555",
+                "name": "Made-up feed 1",
+                "state": "UNDEPLOYED",
+                "queued": 0,
+                "received": 0,
+                "sent": 0,
+                "error": 0,
+                "filtered": 0,
+                "connectors": []
+              },
+              {
+                "channel_id": "00000002-2222-4333-8444-555555555555",
+                "name": "Made-up feed 2",
+                "state": "STARTED",
+                "queued": 0,
+                "received": 0,
+                "sent": 0,
+                "error": 0,
+                "filtered": 0,
+                "connectors": [
+                  {
+                    "meta_data_id": 0,
+                    "name": "Source",
+                    "state": "STARTED",
+                    "queued": 0
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "calls": [
+        "GET /api/alerts",
+        "GET /api/alerts",
+        "GET /api/channelgroups",
+        "GET /api/channelgroups",
+        "GET /api/channels/00000001-2222-4333-8444-555555555555",
+        "GET /api/channels/00000001-2222-4333-8444-555555555555",
+        "GET /api/channels/00000002-2222-4333-8444-555555555555",
+        "GET /api/channels/00000002-2222-4333-8444-555555555555",
+        "GET /api/channels/idsAndNames",
+        "GET /api/channels/idsAndNames",
+        "GET /api/channels/statistics",
+        "GET /api/channels/statistics",
+        "GET /api/channels/statuses",
+        "GET /api/channels/statuses",
+        "GET /api/codeTemplateLibraries",
+        "GET /api/codeTemplateLibraries",
+        "GET /api/extensions/Data%20Pruner/properties",
+        "GET /api/extensions/Data%20Pruner/properties",
+        "GET /api/server/about",
+        "GET /api/server/about",
+        "GET /api/server/channelMetadata",
+        "GET /api/server/channelMetadata",
+        "GET /api/server/channelTags",
+        "GET /api/server/channelTags",
+        "GET /api/system/stats",
+        "GET /api/system/stats",
+        "GET /api/users",
+        "GET /api/users"
+      ],
+      "logs": [
+        "info access.done {\"engine_id\":\"eng-1\",\"users\":null,\"events\":0,\"own_events\":0,\"skipped\":0,\"cursor_sent\":0,\"cursor_reached\":0,\"complete\":false,\"code\":\"users_failed\",\"sent\":true}",
+        "info access.done {\"engine_id\":\"eng-2\",\"users\":null,\"events\":0,\"own_events\":0,\"skipped\":0,\"cursor_sent\":0,\"cursor_reached\":0,\"complete\":false,\"code\":\"users_failed\",\"sent\":true}",
+        "info facts.sent {\"engine_id\":\"eng-1\",\"channels\":2,\"details\":2,\"failed\":0,\"parts\":1}",
+        "info facts.sent {\"engine_id\":\"eng-2\",\"channels\":2,\"details\":2,\"failed\":0,\"parts\":1}",
+        "warn access.failed {\"engine_id\":\"eng-1\",\"step\":\"users\",\"code\":\"not_found\"}",
+        "warn access.failed {\"engine_id\":\"eng-2\",\"step\":\"users\",\"code\":\"not_found\"}"
+      ]
+    },
+    {
+      "name": "a facts pass",
+      "frames": {
+        "facts eng-1": [
+          {
+            "engine_id": "eng-1",
+            "pass": 3,
+            "part": 1,
+            "parts": 1,
+            "data": {
+              "engine_id": "eng-1",
+              "taken_at": "<time>",
+              "engine": null,
+              "sample": null,
+              "channels": [
+                {
+                  "name": "Made-up feed 1",
+                  "enabled": true,
+                  "last_modified": 1765800007000,
+                  "modified_by": 1,
+                  "prune_metadata_days": null,
+                  "prune_content_days": null,
+                  "archive_enabled": false,
+                  "prune_errored_messages": false,
+                  "group_id": null,
+                  "channel_id": "00000001-2222-4333-8444-555555555555"
+                },
+                {
+                  "name": "Made-up feed 2",
+                  "enabled": true,
+                  "last_modified": 1765800012000,
+                  "modified_by": 1,
+                  "prune_metadata_days": null,
+                  "prune_content_days": null,
+                  "archive_enabled": false,
+                  "prune_errored_messages": false,
+                  "group_id": null,
+                  "channel_id": "00000002-2222-4333-8444-555555555555"
+                }
+              ],
+              "details": [
+                {
+                  "revision": 3,
+                  "description": "Made-up feed.",
+                  "next_meta_data_id": 2,
+                  "clear_global_channel_map": true,
+                  "message_storage_mode": "DEVELOPMENT",
+                  "encrypt_attachments": null,
+                  "encrypt_custom_metadata": null,
+                  "encrypt_message_content": null,
+                  "remove_content_on_completion": null,
+                  "remove_only_filtered_on_completion": null,
+                  "remove_attachments_on_completion": null,
+                  "store_attachments": null,
+                  "initial_state": null,
+                  "attachment_type": null,
+                  "channel_id": "00000002-2222-4333-8444-555555555555",
+                  "connectors": [
+                    {
+                      "name": "sourceConnector",
+                      "mode": "SOURCE",
+                      "transport_name": "JavaScript Reader",
+                      "enabled": true,
+                      "wait_for_previous": true,
+                      "response_variable": null,
+                      "respond_after_processing": null,
+                      "process_batch": null,
+                      "first_response": null,
+                      "processing_threads": null,
+                      "queue_buffer_size": null,
+                      "queue_enabled": null,
+                      "send_first": null,
+                      "retry_interval_ms": null,
+                      "regenerate_template": null,
+                      "retry_count": null,
+                      "rotate_queue": null,
+                      "include_filter_transformer": null,
+                      "thread_count": null,
+                      "thread_assignment_variable": null,
+                      "validate_response": null,
+                      "reattach_attachments": null,
+                      "inbound_data_type": "RAW",
+                      "outbound_data_type": "RAW",
+                      "response_inbound_data_type": null,
+                      "response_outbound_data_type": null,
+                      "host": null,
+                      "port": null,
+                      "path": null,
+                      "scheme": null,
+                      "tls": null,
+                      "tls_protocols": null,
+                      "url": null,
+                      "meta_data_id": 0,
+                      "properties": [],
+                      "filter_steps": [],
+                      "transformer_steps": []
+                    },
+                    {
+                      "name": "Script writer",
+                      "mode": "DESTINATION",
+                      "transport_name": "JavaScript Writer",
+                      "enabled": true,
+                      "wait_for_previous": true,
+                      "response_variable": null,
+                      "respond_after_processing": null,
+                      "process_batch": null,
+                      "first_response": null,
+                      "processing_threads": null,
+                      "queue_buffer_size": null,
+                      "queue_enabled": null,
+                      "send_first": null,
+                      "retry_interval_ms": null,
+                      "regenerate_template": null,
+                      "retry_count": null,
+                      "rotate_queue": null,
+                      "include_filter_transformer": null,
+                      "thread_count": null,
+                      "thread_assignment_variable": null,
+                      "validate_response": null,
+                      "reattach_attachments": null,
+                      "inbound_data_type": "RAW",
+                      "outbound_data_type": "RAW",
+                      "response_inbound_data_type": null,
+                      "response_outbound_data_type": null,
+                      "host": null,
+                      "port": null,
+                      "path": null,
+                      "scheme": null,
+                      "tls": null,
+                      "tls_protocols": null,
+                      "url": null,
+                      "meta_data_id": 1,
+                      "properties": [],
+                      "filter_steps": [],
+                      "transformer_steps": []
+                    }
+                  ],
+                  "metadata_columns": []
+                }
+              ],
+              "groups": [],
+              "tags": [],
+              "libraries": null,
+              "code_templates": null,
+              "alerts": null
+            }
+          }
+        ]
+      },
+      "calls": [
+        "GET /api/alerts",
+        "GET /api/channelgroups",
+        "GET /api/channels/00000002-2222-4333-8444-555555555555",
+        "GET /api/channels/idsAndNames",
+        "GET /api/codeTemplateLibraries",
+        "GET /api/server/about",
+        "GET /api/server/channelMetadata",
+        "GET /api/server/channelTags",
+        "GET /api/system/stats"
+      ],
+      "logs": [
+        "info facts.sent {\"engine_id\":\"eng-1\",\"channels\":2,\"details\":1,\"failed\":0,\"parts\":1}"
+      ]
+    },
+    {
+      "name": "backups at level off",
+      "frames": {
+        "result -": [
+          {
+            "command_id": "<id>",
+            "status": "refused",
+            "reason": "agent_control_off",
+            "at": "<time>"
+          },
+          {
+            "command_id": "<id>",
+            "status": "refused",
+            "reason": "agent_control_off",
+            "at": "<time>"
+          },
+          {
+            "command_id": "<id>",
+            "status": "ok",
+            "data": {
+              "kind": "channel",
+              "id": "00000002-2222-4333-8444-555555555555",
+              "revision": 3,
+              "definition": "<definition 1479>"
+            },
+            "at": "<time>"
+          },
+          {
+            "command_id": "<id>",
+            "status": "refused",
+            "reason": "agent_control_off",
+            "at": "<time>"
+          },
+          {
+            "command_id": "<id>",
+            "status": "refused",
+            "reason": "controls_disabled",
+            "at": "<time>"
+          }
+        ]
+      },
+      "calls": ["GET /api/channels/00000002-2222-4333-8444-555555555555"],
+      "logs": [
+        "info command.accepted {\"command_id\":\"<id>\",\"engine_id\":\"eng-1\",\"tool\":\"backup.channel\",\"channel_id\":\"00000002-2222-4333-8444-555555555555\"}",
+        "info command.finished {\"command_id\":\"<id>\",\"status\":\"ok\"}",
+        "warn command.refused {\"command_id\":\"<id>\",\"reason\":\"agent_control_off\"}",
+        "warn command.refused {\"command_id\":\"<id>\",\"reason\":\"agent_control_off\"}",
+        "warn command.refused {\"command_id\":\"<id>\",\"reason\":\"agent_control_off\"}",
+        "warn command.refused {\"command_id\":\"<id>\",\"reason\":\"controls_disabled\"}"
+      ]
+    }
+  ],
+  "files": [
+    "access.json",
+    "chain.pem",
+    "config.json",
+    "gateway.log",
+    "hub-ca.pem",
+    "identity.json",
+    "queue.json",
+    "sealing.key",
+    "seen-commands.json",
+    "tls.crt",
+    "tls.key"
+  ]
+}

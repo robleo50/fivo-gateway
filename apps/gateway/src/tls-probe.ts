@@ -410,6 +410,28 @@ export class TlsProbeSync {
     return result;
   }
 
+  /**
+   * M15 R3 (task 4.6): a full pass of one engine right after an install or roll back of a
+   * certificate, so that the fingerprint its listeners presented before is not kept until
+   * the next daily pass. Outside the hourly limit of `requestFull`, and called from that
+   * one code path only. Nothing runs while the switch is off or before the first inventory
+   * pass. Resolves when the pass has ended; never rejects.
+   */
+  afterRenewal(engineId: string): Promise<void> {
+    const memory = this.#engines.get(engineId);
+    if (!this.#deps.enabled() || memory === undefined || memory.changeKeys === undefined) {
+      return Promise.resolve();
+    }
+    memory.busy = memory.busy
+      .then(() =>
+        memory.changeKeys === undefined
+          ? undefined
+          : this.#run(engineId, memory, memory.changeKeys, [], true),
+      )
+      .catch(() => undefined);
+    return memory.busy;
+  }
+
   /** Resolves when the passes of an engine that are queued now have ended. Tests only. */
   idle(engineId: string): Promise<void> {
     return this.#engines.get(engineId)?.busy ?? Promise.resolve();

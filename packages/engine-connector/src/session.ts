@@ -14,6 +14,7 @@ import {
   systemStatsResponseSchema,
 } from './contract';
 import type { ChannelStatistics, DashboardStatus, SystemStats } from './contract';
+import { channelModifiedTimesOf, channelRevisionOf } from './reads/deployment';
 import {
   INITIAL_STATE_VALUES,
   RuntimeAllowList,
@@ -47,6 +48,70 @@ export interface EngineSessionOptions extends EngineTarget {
   now?: () => number;
   /** M10 AC2a: the sensitive reads this engine's config turns on; none when absent. */
   sensitiveReads?: () => readonly string[];
+  /**
+   * M15 (task 4.1): called once, while the session is made, with the one object that can
+   * send the two certificate store PUTs through this session. Whoever makes the session
+   * hands it to the install and rollback runner and to nobody else. Without this option
+   * nothing can send them: `call` refuses both before any network activity.
+   */
+  storeWriter?: (writer: CertificateStoreWriter) => void;
+}
+
+/** One entry of a store to write. `key` only in the local store. PEM text: never logged. */
+export interface StoreWriteEntry {
+  alias: string;
+  certificate: string;
+  key?: string | undefined;
+}
+
+/**
+ * How a store PUT ended. `written`: the engine answered 204. `not_sent`: refused before any
+ * network activity, or the engine answered 401 (it did not run the call). `rejected`: the
+ * engine answered with any other status but 502, 503 and 504; in every recording such a PUT
+ * left the store as it was, but the caller still reads the store before it decides.
+ * `uncertain`: no answer, a timeout, or a 502, 503 or 504 (a proxy in front of the engine
+ * can answer so while the engine still runs the PUT): the store may have been written, and
+ * may still be written a moment later.
+ * Nothing of the engine's answer is kept: a 500 of the plugin can carry a Java stack trace.
+ */
+export type StoreWriteOutcome = 'written' | 'not_sent' | 'rejected' | 'uncertain';
+
+/**
+ * M15: the only sender of `PUT /api/tlsmanager/localCertificates` and
+ * `/trustedCertificates`. A PUT replaces the whole store, so `entries` is every entry the
+ * store is to hold. Sent once: never again after an answer or a lost one. `channelsInUse` is
+ * never sent.
+ */
+export class CertificateStoreWriter {
+  readonly #send: (spec: RequestSpec) => Promise<StoreWriteOutcome>;
+
+  /** Made by an EngineSession only: `send` holds the session's grant. */
+  constructor(send: (spec: RequestSpec) => Promise<StoreWriteOutcome>) {
+    this.#send = send;
+  }
+
+  put(store: 'local' | 'trusted', entries: readonly StoreWriteEntry[]): Promise<StoreWriteOutcome> {
+    const list =
+      store === 'local'
+        ? {
+            localCertificate: entries.map((one) => ({
+              alias: one.alias,
+              certificate: one.certificate,
+              key: one.key,
+            })),
+          }
+        : {
+            trustedCertificate: entries.map((one) => ({
+              alias: one.alias,
+              certificate: one.certificate,
+            })),
+          };
+    return this.#send({
+      method: 'PUT',
+      path: `/api/tlsmanager/${store === 'local' ? 'localCertificates' : 'trustedCertificates'}`,
+      body: { kind: 'tls-store-json', text: JSON.stringify({ list }) },
+    });
+  }
 }
 
 /** A call that did not give the expected answer. Carries a fixed code, never engine text. */
@@ -83,14 +148,53 @@ export class EngineSession {
   constructor(options: EngineSessionOptions) {
     this.#options = options;
     this.#now = options.now ?? Date.now;
+    const allowList = new RuntimeAllowList(
+      options.sensitiveReads === undefined ? {} : { sensitiveReads: options.sensitiveReads },
+    );
     this.#client = new MirthClient({
       target: options.baseUrl,
       fingerprint: options.fingerprint,
-      allowList: new RuntimeAllowList(
-        options.sensitiveReads === undefined ? {} : { sensitiveReads: options.sensitiveReads },
-      ),
+      allowList,
       ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
     });
+    // M15: the grant is taken here, once, and lives only in the writer's closure. It is
+    // taken also when no writer is asked for, so that nobody can take it later.
+    const grant = allowList.takeStoreWriteGrant();
+    options.storeWriter?.(new CertificateStoreWriter((spec) => this.#writeStore(spec, grant)));
+  }
+
+  /**
+   * One store PUT, sent once. A 401 means the engine did not run it: the session logs in
+   * again and sends it one more time, as `call` does. Never throws.
+   */
+  async #writeStore(spec: RequestSpec, grant: object): Promise<StoreWriteOutcome> {
+    try {
+      // Refused here, before a login, when the request is not exactly a store PUT.
+      this.#client.check(spec, grant);
+      await this.#ensureLogin();
+    } catch {
+      return 'not_sent';
+    }
+    for (let attempt = 1; ; attempt++) {
+      let status: number;
+      try {
+        status = (await this.#client.request(spec, grant)).status;
+      } catch {
+        return 'uncertain';
+      }
+      if (status === 204) return 'written';
+      // A proxy in front of the engine can answer 502, 503 or 504 while the engine still
+      // runs the PUT: the caller watches the store, as after no answer.
+      if (status === 502 || status === 503 || status === 504) return 'uncertain';
+      if (status !== 401) return 'rejected';
+      this.#client.dropSession();
+      if (attempt === 2) return 'not_sent';
+      try {
+        await this.#ensureLogin();
+      } catch {
+        return 'not_sent';
+      }
+    }
   }
 
   get loggedIn(): boolean {
@@ -141,6 +245,10 @@ export class EngineSession {
    * call, so the session logs in once more and sends it once more; a second 401 is an error.
    */
   async call(spec: RequestSpec): Promise<MirthResponse> {
+    // The gate first: a request that is not on the list opens nothing, not even a login.
+    // The two certificate store PUTs are never on it for this method (M15: only the
+    // session's store writer holds their grant).
+    this.#client.check(spec);
     await this.#ensureLogin();
     const first = await this.#client.request(spec);
     if (first.status !== 401) return first;
@@ -206,6 +314,41 @@ export class EngineSession {
     } catch {
       throw new EngineCallError('bad_answer', response.call.id, response.status);
     }
+  }
+
+  /**
+   * M17 F1: every channel's last-modified time, in one light call
+   * (`GET /server/channelMetadata`). Channel id -> epoch ms, or null when the engine gave none.
+   */
+  channelModifiedTimes(): Promise<Map<string, number | null>> {
+    return this.#get('/api/server/channelMetadata', (body) =>
+      channelModifiedTimesOf(body.trim() === '' ? null : JSON.parse(body)),
+    );
+  }
+
+  /**
+   * M17 F1: the saved revision of one channel, read from its definition
+   * (`GET /channels/{id}`), or undefined when the engine has no such channel (404). The
+   * definition is parsed for that one number and dropped here. An answer above `maxBytes`,
+   * or one without a revision, is a `bad_answer`.
+   */
+  async channelRevision(channelId: string, maxBytes: number): Promise<number | undefined> {
+    const response = await this.call({ method: 'GET', path: `/api/channels/${channelId}` });
+    if (response.status === 404) return undefined;
+    if (response.status !== 200) {
+      throw new EngineCallError('unexpected_status', response.call.id, response.status);
+    }
+    let revision: number | undefined;
+    try {
+      if (Buffer.byteLength(response.body, 'utf8') > maxBytes) throw new Error('too large');
+      revision = channelRevisionOf(JSON.parse(response.body));
+    } catch {
+      revision = undefined;
+    }
+    if (revision === undefined) {
+      throw new EngineCallError('bad_answer', response.call.id, response.status);
+    }
+    return revision;
   }
 
   /** Sends one control. Success is the 204 itself; the caller re-reads the status. */

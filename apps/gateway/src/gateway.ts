@@ -2,7 +2,7 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { SessionPool } from '@fivo/engine-connector';
-import type { EngineSessionOptions } from '@fivo/engine-connector';
+import type { CertificateStoreWriter, EngineSessionOptions } from '@fivo/engine-connector';
 import {
   ACCESS_REJECTED,
   CERTIFICATES_REJECTED,
@@ -19,7 +19,7 @@ import { BackupRunner, diskCopyOf } from './backups';
 import { collectHostFacts } from './host';
 import { CertificateSync } from './certificates';
 import type { HostScan } from './certificates';
-import { TlsProbeSync } from './tls-probe';
+import { TlsProbeSync, engineEndpoint } from './tls-probe';
 import { AccessSync } from './access';
 import {
   defaultMirthHomes,
@@ -30,6 +30,7 @@ import {
   scanKeystores,
 } from './keystore-scan';
 import { InventorySync } from './inventory';
+import { DeploymentFacts } from './deployments';
 import {
   RECOVERY_REFUSED_LINE,
   RecoveryRefused,
@@ -45,9 +46,15 @@ import type { QueueLimits } from './queue';
 import { FILES } from './state';
 import { Discoverer } from './discover';
 import type { DiscovererOptions } from './discover';
-import { Updater } from './update';
+import { GuardedUpdate, Updater } from './update';
 import type { UpdaterOptions } from './update';
 import type { Identity, StateDir } from './state';
+import { RenewalRunner } from './renewals';
+import { RenewalStore } from './renewal-store';
+import { CertInstaller } from './cert-install';
+import { probeFingerprint, readInstallChannelFacts, readPluginVersion } from './cert-install-reads';
+import { InstallJournals } from './install-journal';
+import { StoreBackups } from './store-backups';
 
 export interface GatewayOptions {
   state: StateDir;
@@ -64,6 +71,10 @@ export interface GatewayOptions {
     backoffMaxMs?: number;
     heartbeatMs?: number;
     repollMs?: number;
+    /** M15: how often pending renewal pairs past their `keep_until` are deleted. */
+    renewalSweepMs?: number;
+    /** M15 R3: the first wait before an unfinished install is tried again at start. */
+    renewalRecoveryMs?: number;
     webSocketRetryMs?: number;
     /** A refused certificate recovery is tried again after this long. One hour when left out. */
     recoveryRetryMs?: number;
@@ -112,11 +123,26 @@ export class Gateway {
   readonly tlsProbe: TlsProbeSync;
   /** M13 CC4: the engine access pass (users, events from a cursor, pruner settings). */
   readonly access: AccessSync;
+  /** M17 F1: deployments and noticed saves; off unless the signed config says so. */
+  readonly deployments: DeploymentFacts;
   readonly queue: DiskQueue;
   readonly pool = new SessionPool();
   readonly #options: GatewayOptions;
   readonly #identity: Identity;
   readonly #runner: CommandRunner;
+  readonly #renewals: RenewalRunner;
+  /** M15 R3: the install and roll back of a certificate renewal, and what it keeps. */
+  readonly #installer: CertInstaller;
+  readonly #journals: InstallJournals;
+  /** Engine id -> the one sender of the store PUTs of that engine's session. */
+  readonly #storeWriters = new Map<string, CertificateStoreWriter>();
+  /** `gateway.update`, held back while an install or roll back of a certificate is open. */
+  readonly #update: GuardedUpdate;
+  readonly #recoveries = new Set<string>();
+  /** Journals of engines that are not in the config, each logged once. */
+  readonly #orphanJournals = new Set<string>();
+  #stopped = false;
+  #renewalSweep: NodeJS.Timeout | undefined;
   #config: ConfigBody | undefined;
   #settingsWarned = false;
   #status: http.Server | undefined;
@@ -168,6 +194,8 @@ export class Gateway {
       queue: this.queue,
       now: () => this.link.hubNow(),
       log,
+      afterPoll: (id, statuses, tookMs, snapshot) =>
+        this.deployments.observe(id, statuses, tookMs, snapshot),
     });
     this.tlsProbe = new TlsProbeSync({
       send: (payload) => this.link.send('tls_probes', payload),
@@ -207,6 +235,64 @@ export class Gateway {
       certificates: (id, session, channels) => this.certificates.run(id, session, channels),
       tlsProbe: (id, changeKeys, details) => this.tlsProbe.run(id, changeKeys, details),
     });
+    this.deployments = new DeploymentFacts({
+      state,
+      session: (id) => this.pool.get(id),
+      send: (payload) => this.link.send('deployments', payload),
+      now: () => this.link.hubNow(),
+      log,
+      lastRead: (id) => this.inventory.lastRead(id),
+      requestPass: (id) => this.inventory.run(id),
+    });
+    // M15 R2: pending renewal pairs, sealed in the state folder, and the commands on them.
+    const sealedFiles = {
+      state,
+      orgId: identity.org_id,
+      gatewayId: identity.gateway_id,
+      sealingPublicKey: identity.sealing_public_key,
+      sealingPrivateKey: () => state.sealingPrivateKey(),
+    };
+    const pending = new RenewalStore({ ...sealedFiles, now: () => this.link.hubNow() });
+    // M15 R3: the install and the roll back. The store writers come from the sessions
+    // (#applyConfig) and are handed to this runner and to nothing else.
+    this.#journals = new InstallJournals(sealedFiles);
+    this.#installer = new CertInstaller({
+      session: (id) => this.pool.get(id),
+      writer: (id) => this.#storeWriters.get(id),
+      pending,
+      backups: new StoreBackups(sealedFiles),
+      journals: this.#journals,
+      channelFacts: (session, channelId) => {
+        const engineId = [...this.#storeWriters.keys()].find((id) => this.pool.get(id) === session);
+        const baseUrl = this.#config?.engines.find((e) => e.engine_id === engineId)?.base_url;
+        return readInstallChannelFacts(session, channelId, engineEndpoint(baseUrl ?? '')?.host);
+      },
+      pluginVersion: readPluginVersion,
+      probe: probeFingerprint,
+      probeEnabled: () => readScanSettings(state, options.env ?? process.env).tlsProbe,
+      now: () => this.link.hubNow(),
+      log,
+    });
+    this.#renewals = new RenewalRunner({
+      session: (id) => this.pool.get(id),
+      store: pending,
+      now: () => this.link.hubNow(),
+      log,
+      installer: this.#installer,
+      updateOpen: () => this.#update.open,
+      afterRenewal: (id) => void this.#afterRenewal(id),
+    });
+    this.#update = new GuardedUpdate(
+      new Updater({
+        state,
+        version: options.version,
+        log,
+        now: () => this.link.hubNow(),
+        ...(options.env === undefined ? {} : { env: options.env }),
+        ...options.update,
+      }),
+      () => this.#installer.anyBusy(),
+    );
     this.#runner = new CommandRunner({
       orgId: identity.org_id,
       gatewayId: identity.gateway_id,
@@ -221,14 +307,8 @@ export class Gateway {
       readStatus: (id) => this.#readStatus(id),
       afterControl: (id) => void this.poller.poll(id),
       tlsProbe: (ids) => this.tlsProbe.requestFull(ids),
-      update: new Updater({
-        state,
-        version: options.version,
-        log,
-        now: () => this.link.hubNow(),
-        ...(options.env === undefined ? {} : { env: options.env }),
-        ...options.update,
-      }),
+      update: this.#update,
+      engineBusy: (id) => this.#installer.blocksEngine(id),
       discover: new Discoverer({
         orgId: identity.org_id,
         gatewayId: identity.gateway_id,
@@ -238,6 +318,7 @@ export class Gateway {
       }),
       reads: new ReadRunner({ session: (id) => this.pool.get(id), log }),
       backups: new BackupRunner({ session: (id) => this.pool.get(id), log }),
+      renewals: this.#renewals,
       log,
       ...(timing.repollMs === undefined ? {} : { repollMs: timing.repollMs }),
     });
@@ -253,6 +334,14 @@ export class Gateway {
     this.link.start();
     this.#renewal = setInterval(() => void this.#renewIfDue(), 60 * 60_000);
     this.#renewal.unref();
+    // M15: a pending renewal pair is deleted at its `keep_until`, with or without a link:
+    // now (the gateway may have been off for weeks) and every ten minutes.
+    this.#sweepRenewals();
+    this.#renewalSweep = setInterval(
+      () => this.#sweepRenewals(),
+      this.#options.timing?.renewalSweepMs ?? 10 * 60_000,
+    );
+    this.#renewalSweep.unref();
     log.info('gateway.started', {
       version: this.#options.version,
       gateway_id: this.#identity.gateway_id,
@@ -261,10 +350,13 @@ export class Gateway {
 
   /** Stops everything and logs out of every engine. */
   async stop(): Promise<void> {
+    this.#stopped = true;
     clearInterval(this.#renewal);
+    clearInterval(this.#renewalSweep);
     this.poller.stop();
     this.inventory.stop();
     this.access.stop();
+    await this.deployments.stop();
     await this.link.stop();
     await this.pool.close();
     await new Promise<void>((resolve) =>
@@ -304,6 +396,72 @@ export class Gateway {
       queue: { waiting: this.queue.size, dropped: this.queue.dropped },
       config_seq: this.#config?.seq ?? null,
     };
+  }
+
+  /**
+   * M15 R3 (task 4.12): an unfinished journal is rolled back before any command that
+   * changes its engine runs (the runner refuses those while the journal is there), and the
+   * interrupted command is answered. An engine that does not answer yet is tried again with
+   * growing waits. A journal that cannot be read stays and keeps installs refused.
+   */
+  #recoverRenewals(): void {
+    const configured = this.#config?.engines;
+    for (const { engineId } of this.#journals.list()) {
+      if (configured !== undefined && !configured.some((one) => one.engine_id === engineId)) {
+        // An engine this gateway no longer has: the journal is kept, blocks nothing, and is
+        // named once.
+        if (!this.#orphanJournals.has(engineId)) {
+          this.#orphanJournals.add(engineId);
+          this.#options.log.warn('renewal.journal_orphaned', { engine_id: engineId });
+        }
+        continue;
+      }
+      if (this.#recoveries.has(engineId) || this.pool.get(engineId) === undefined) continue;
+      this.#recoveries.add(engineId);
+      void this.#recoverRenewal(engineId).finally(() => this.#recoveries.delete(engineId));
+    }
+  }
+
+  async #recoverRenewal(engineId: string): Promise<void> {
+    let waitMs = this.#options.timing?.renewalRecoveryMs ?? 5_000;
+    while (!this.#stopped) {
+      const found = await this.#installer.recover(engineId).catch(() => 'retry' as const);
+      if (found === undefined || found === 'blocked') return;
+      if (found !== 'retry') {
+        const now = this.link.hubNow();
+        const payload = { command_id: found.commandId, ...found.outcome, at: now };
+        // Into the disk queue first (the start of #sendResult), then the journal goes.
+        void this.#sendResult(makeEnvelope('result', payload, now));
+        this.#renewals.settled(engineId, found.commandId);
+        return;
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, waitMs).unref());
+      waitMs = Math.min(waitMs * 2, 5 * 60_000);
+    }
+  }
+
+  /**
+   * M15 R3 (task 4.6): after an install or roll back, a full TLS probe pass of the engine,
+   * then an inventory pass so that the certificate pass runs. With the tlsProbe switch off
+   * the probe pass does nothing and only the certificate pass runs. A failure here changes
+   * no result.
+   */
+  async #afterRenewal(engineId: string): Promise<void> {
+    try {
+      await this.tlsProbe.afterRenewal(engineId);
+      this.certificates.forget(engineId);
+      await this.inventory.run(engineId);
+    } catch {
+      this.#options.log.warn('renewal.after_pass_failed', { engine_id: engineId });
+    }
+  }
+
+  #sweepRenewals(): void {
+    try {
+      this.#renewals.sweep();
+    } catch {
+      this.#options.log.warn('renewal.sweep_failed');
+    }
   }
 
   async #sendResult(envelope: Envelope<'result'>): Promise<void> {
@@ -371,6 +529,7 @@ export class Gateway {
       this.queue.removeResult(envelope.id);
     }
     await this.poller.drain();
+    this.deployments.linkUp();
     await this.poller.snapshotAll();
     // A new link: the hub may have missed a pass, so every channel is read and sent again.
     // After the snapshots, so the hub knows every channel row the facts refer to.
@@ -444,6 +603,8 @@ export class Gateway {
         baseUrl: engine.base_url,
         fingerprint: engine.fingerprint,
         serverId: engine.server_id,
+        // M15 R3: the session's one store writer, kept for the install runner only.
+        storeWriter: (writer) => void this.#storeWriters.set(engine.engine_id, writer),
         // M10 AC2a: the allow-list asks the current config at every call.
         sensitiveReads: () =>
           this.#config?.engines.find((e) => e.engine_id === engine.engine_id)?.sensitive_reads ??
@@ -464,7 +625,12 @@ export class Gateway {
       });
     }
     await this.pool.configure(sessions);
+    for (const id of [...this.#storeWriters.keys()]) {
+      if (!sessions.has(id)) this.#storeWriters.delete(id);
+    }
+    this.#recoverRenewals();
     this.poller.configure(config.engines);
+    this.deployments.configure(config.engines);
     this.inventory.configure(config.engines);
     this.access.configure(config.engines);
     log.info('config.applied', { seq: config.seq, engines: config.engines.length });

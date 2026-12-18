@@ -300,6 +300,7 @@ Linux and the container: `/var/lib/fivo-gateway`. Windows: `%ProgramData%\Fivo\G
 | `identity.json`                      | `gateway_id`, `org_id`, Fivo address, pinned command key  | 0644 |
 | `config.json`                        | The signed config as it arrived (credentials stay sealed) | 0600 |
 | `queue.json`, `seen-commands.json`   | The queue; command ids seen, to their deadline            | 0600 |
+| `deployments.json`                   | Only with `deployment_facts`: proved revisions, the queue | 0600 |
 | `gateway.log`                        | JSON lines, rotated at 5 MB                               | 0600 |
 | `settings.json`                      | Optional local settings: the keystore scan (see above)    | 0644 |
 

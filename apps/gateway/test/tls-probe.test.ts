@@ -442,6 +442,35 @@ describe('TlsProbeSync', () => {
     connectors: [connector(0, 'TCP Listener', { host: '0.0.0.0', port }), ...more],
   });
 
+  it('M15: after an install or roll back of a certificate the full pass runs at once, outside the hourly limit, and not while the switch is off', async () => {
+    const listener = await plainServer();
+    const { sync, state, passes } = harness();
+    // Before the first inventory pass there is nothing to probe.
+    await sync.afterRenewal('engine-1');
+    expect(passes()).toHaveLength(0);
+    await sync.run('engine-1', new Map([[CH_A, 'rev-1']]), [listenerChannel(listener.port)]);
+    expect(listener.connections).toBe(1);
+
+    // Ten minutes after a full pass a request from the hub is refused; this one runs.
+    state.now += 10 * 60 * 1000;
+    expect(sync.requestFull(['engine-1']).skipped).toEqual([
+      { engine_id: 'engine-1', code: 'rate_limited' },
+    ]);
+    await sync.afterRenewal('engine-1');
+    expect(listener.connections).toBe(2);
+    expect(passes()).toHaveLength(2);
+    expect(passes()[1]).toMatchObject({ full: true, complete: true });
+    // Twice in a row (an install, then its roll back): each one runs.
+    await sync.afterRenewal('engine-1');
+    expect(listener.connections).toBe(3);
+
+    // The tlsProbe switch off: no handshake at all.
+    state.enabled = false;
+    await sync.afterRenewal('engine-1');
+    expect(listener.connections).toBe(3);
+    expect(passes()).toHaveLength(3);
+  });
+
   it('runs the full pass again on request, at most once an hour per engine, and does not double the daily pass', async () => {
     const listener = await plainServer();
     const { sync, state, passes } = harness();

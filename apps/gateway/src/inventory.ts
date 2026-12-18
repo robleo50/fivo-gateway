@@ -119,6 +119,8 @@ interface Memory {
    * a channel whose list metadata gave no flag, so the hub is never left to assume one.
    */
   enabled: Map<string, boolean>;
+  /** M17 F1: channel id -> last-modified time, as the last pass read the list. */
+  modified?: Map<string, number | null>;
   pass: number;
   fullAt: number;
   timer: NodeJS.Timeout | undefined;
@@ -195,6 +197,14 @@ export class InventorySync {
     }
   }
 
+  /**
+   * M17 F1: channel id -> last-modified time, as the last pass of the engine read them from
+   * the list, sent or not. Undefined until a pass has read the list.
+   */
+  lastRead(engineId: string): ReadonlyMap<string, number | null> | undefined {
+    return this.#engines.get(engineId)?.modified;
+  }
+
   runAll(): Promise<void> {
     return Promise.all([...this.#engines.keys()].map((id) => this.run(id))).then(() => undefined);
   }
@@ -222,6 +232,12 @@ export class InventorySync {
     } catch (error) {
       return fail(error);
     }
+    memory.modified = new Map(
+      list.channels.map((channel) => [
+        String(channel.channel_id),
+        typeof channel.last_modified === 'number' ? channel.last_modified : null,
+      ]),
+    );
     const startedAt = now();
     const full = startedAt - memory.fullAt >= FULL_REFRESH_MS;
     const reader = inventoryReader(session, READ_LIMITS, true);

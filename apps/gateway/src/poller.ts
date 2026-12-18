@@ -32,6 +32,8 @@ interface EngineState {
   seq: number;
   timer: NodeJS.Timeout | undefined;
   busy: Promise<void>;
+  /** M17 F1: the statuses of the last poll (undefined: it failed) and how long it took. */
+  last?: { statuses: DashboardStatus[] | undefined; tookMs: number; snapshot: boolean } | undefined;
 }
 
 export interface PollerDeps {
@@ -40,6 +42,16 @@ export interface PollerDeps {
   queue: DiskQueue;
   now: () => number;
   log: Logger;
+  /**
+   * M17 F1: called after each poll, once its own frames went out, with the statuses it read
+   * (undefined when the poll failed) and how long the engine took to answer.
+   */
+  afterPoll?: (
+    engineId: string,
+    statuses: readonly DashboardStatus[] | undefined,
+    tookMs: number,
+    snapshot: boolean,
+  ) => Promise<void>;
 }
 
 export function failureCode(error: unknown): string {
@@ -132,8 +144,17 @@ export class Poller {
     if (state === undefined) return Promise.resolve();
     state.busy = state.busy
       .then(() => this.#poll(engineId, state, snapshot))
+      .then(() => this.#after(engineId, state))
       .catch(() => undefined);
     return state.busy;
+  }
+
+  /** M17 F1: hands the poll that just ended to `afterPoll`, when there is one. */
+  async #after(engineId: string, state: EngineState): Promise<void> {
+    const last = state.last;
+    state.last = undefined;
+    if (last === undefined || this.#deps.afterPoll === undefined) return;
+    await this.#deps.afterPoll(engineId, last.statuses, last.tookMs, last.snapshot);
   }
 
   async #poll(engineId: string, state: EngineState, snapshot: boolean): Promise<void> {
@@ -141,6 +162,8 @@ export class Poller {
     const session = this.#deps.session(engineId);
     let current: Map<string, ChannelState> | undefined;
     let code = 'ok';
+    const began = Date.now();
+    state.last = { statuses: undefined, tookMs: 0, snapshot };
     try {
       if (session === undefined) throw new Error('no session');
       const statuses = await session.channelStatuses();
@@ -153,9 +176,11 @@ export class Poller {
           toChannelState(status, byId.get(status.channelId)),
         ]),
       );
+      state.last.statuses = statuses;
     } catch (error) {
       code = failureCode(error);
     }
+    state.last.tookMs = Date.now() - began;
     const health: EngineHealth = {
       reachable: current !== undefined,
       code,

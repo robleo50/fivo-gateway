@@ -19,7 +19,7 @@ export interface MirthResponse {
 /** The gate every request passes before a connection is opened: an allow-list. */
 export interface RequestGate {
   /** Returns the matching entry, or throws. Never touches the network. */
-  check(request: RequestSpec): AllowedCall;
+  check(request: RequestSpec, grant?: object): AllowedCall;
 }
 
 export interface MirthClientOptions {
@@ -84,6 +84,11 @@ export class MirthClient {
     this.#cookie = undefined;
   }
 
+  /** Asks the gate only: the matching entry, or throws. Opens no connection. */
+  check(spec: RequestSpec, grant?: object): AllowedCall {
+    return this.#allowList.check(spec, grant);
+  }
+
   /** POST /api/users/_login. Keeps the session cookie in memory only. */
   async login(user: string, password: string): Promise<MirthResponse> {
     const form = new URLSearchParams({ username: user, password }).toString();
@@ -109,9 +114,13 @@ export class MirthClient {
     }
   }
 
-  async request(spec: RequestSpec): Promise<MirthResponse> {
+  /**
+   * `grant` is handed to the gate as it is: the runtime allow-list lets the two certificate
+   * store PUTs pass only with its own grant (runtime-allowlist.ts).
+   */
+  async request(spec: RequestSpec, grant?: object): Promise<MirthResponse> {
     // 1. Allow-list, before anything touches the network.
-    const call = this.#allowList.check(spec);
+    const call = this.#allowList.check(spec, grant);
 
     // 2. Pinned connection: refused before a single byte of the request is written.
     const connectStart = performance.now();
@@ -204,4 +213,5 @@ const CONTENT_TYPES = {
   'code-template-json': 'application/json',
   'message-text': 'text/plain',
   'connector-map-xml': 'application/xml',
+  'tls-store-json': 'application/json',
 } as const;

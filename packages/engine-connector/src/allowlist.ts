@@ -9,7 +9,10 @@ export type BodyKind =
   | 'code-template-json'
   | 'message-text'
   // M10 AC6b1: the body of clear statistics, exactly one channel id (runtime-allowlist.ts).
-  | 'connector-map-xml';
+  | 'connector-map-xml'
+  // M15: a whole certificate store of the plugin, for the install and rollback runner only
+  // (runtime-allowlist.ts, STORE_WRITE_CALLS).
+  | 'tls-store-json';
 
 /** One permitted call. `path` may hold the placeholder `{channelId}` (phase B only). */
 export interface AllowedCall {
