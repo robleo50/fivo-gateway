@@ -100,6 +100,17 @@ export { ImportError, readChannelDefinition, runChannelImport } from './import';
 export type { ChannelDefinitionFacts, ChannelDefinitionProblem, ImportErrorCode } from './import';
 export type { CodePiece } from './reads/channel';
 export type { CodeEdit, EditErrorCode } from './edits';
+// M16: one connector's TLS settings of the certificate plugin, in a stored definition.
+export { applyTlsAssignment, planTlsAssignment, readConnectorTls } from './tls-settings';
+export type {
+  ConnectorTls,
+  DormantSetting,
+  TlsAssignment,
+  TlsCheckMode,
+  TlsConnectorType,
+  TlsSettings,
+  TlsSide,
+} from './tls-settings';
 export type { BackupAnswer, BackupLimits } from './reads/backup';
 export {
   COMPARE_LIMITS,

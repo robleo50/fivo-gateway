@@ -313,12 +313,7 @@ export function locateChannelCode(
           : undefined,
     };
   }
-  const { source, destinations } = connectorsOf(channel);
-  // The copy of the source only adds its metaDataId: its properties, filter and transformers
-  // are still the definition's own objects.
-  const connector = [{ ...source, metaDataId: source.metaDataId ?? 0 }, ...destinations].find(
-    (candidate) => int(candidate.metaDataId) === args.meta_data_id,
-  );
+  const connector = connectorOf(channel, args.meta_data_id);
   if (connector === undefined) return undefined;
   if (args.script === 'connector_script') {
     const properties = obj(connector.properties);
@@ -349,6 +344,20 @@ export function locateChannelCode(
           }
         : undefined,
   };
+}
+
+/**
+ * The one locator of a connector by its metaDataId (0 is the source), for code and for the
+ * TLS settings (M16): the first connector of that id. Its `properties`, filter and
+ * transformers are the definition's own objects, so a write to them changes the definition.
+ */
+export function connectorOf(channel: Obj, metaDataId: number | undefined): Obj | undefined {
+  const { source, destinations } = connectorsOf(channel);
+  // The copy of the source only adds its metaDataId: its properties, filter and transformers
+  // are still the definition's own objects.
+  return [{ ...source, metaDataId: source.metaDataId ?? 0 }, ...destinations].find(
+    (candidate) => int(candidate.metaDataId) === metaDataId,
+  );
 }
 
 /** One script a definition holds, addressed as `read.channel_code` addresses it. */

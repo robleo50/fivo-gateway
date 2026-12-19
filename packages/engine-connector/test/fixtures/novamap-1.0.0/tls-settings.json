@@ -1,0 +1,212 @@
+{
+  "_comment": [
+    "Recorded on fivo-test-mirth (Mirth Connect 4.5.2, TLS Manager 1.0.0), 17 Dec 2026, on planted TCP channels that were never deployed. Only the connector's pluginProperties are kept.",
+    "`stored` is what GET /api/channels/{id} gave after PUT /api/channels/{id} with the block written by tls-settings.ts (the switched-off one was changed by hand), and again after a second save."
+  ],
+  "connectors": [
+    {
+      "name": "none",
+      "type": "tcp_listener",
+      "stored": null
+    },
+    {
+      "name": "listener",
+      "type": "tcp_listener",
+      "stored": {
+        "org.openintegrationengine.tlsmanager.shared.properties.TLSConnectorProperties": {
+          "@version": "4.5.2",
+          "isTlsManagerEnabled": true,
+          "trustSystemTruststore": true,
+          "trustedServerCertificates": {
+            "@class": "linked-hash-set"
+          },
+          "crlMode": "HARD_FAIL",
+          "ocspMode": "HARD_FAIL",
+          "subjectDnValidationMode": "NONE",
+          "isUseServerDefaultProtocols": true,
+          "usedProtocols": {
+            "@class": "linked-hash-set"
+          },
+          "isUseServerDefaultCiphers": true,
+          "usedCiphers": {
+            "@class": "linked-hash-set"
+          },
+          "serverCertificateAlias": "fivo-test-m15-a",
+          "clientAuthMode": "NONE",
+          "isHostnameVerificationEnabled": true
+        }
+      }
+    },
+    {
+      "name": "listener mixed case",
+      "type": "tcp_listener",
+      "stored": {
+        "org.openintegrationengine.tlsmanager.shared.properties.TLSConnectorProperties": {
+          "@version": "4.5.2",
+          "isTlsManagerEnabled": true,
+          "trustSystemTruststore": true,
+          "trustedServerCertificates": {
+            "@class": "linked-hash-set"
+          },
+          "crlMode": "HARD_FAIL",
+          "ocspMode": "HARD_FAIL",
+          "subjectDnValidationMode": "NONE",
+          "isUseServerDefaultProtocols": true,
+          "usedProtocols": {
+            "@class": "linked-hash-set"
+          },
+          "isUseServerDefaultCiphers": true,
+          "usedCiphers": {
+            "@class": "linked-hash-set"
+          },
+          "serverCertificateAlias": "FIVO-Test-M15-A",
+          "clientAuthMode": "NONE",
+          "isHostnameVerificationEnabled": true
+        }
+      }
+    },
+    {
+      "name": "listener switched off",
+      "type": "tcp_listener",
+      "stored": {
+        "org.openintegrationengine.tlsmanager.shared.properties.TLSConnectorProperties": {
+          "@version": "4.5.2",
+          "isTlsManagerEnabled": false,
+          "trustSystemTruststore": true,
+          "trustedServerCertificates": {
+            "@class": "linked-hash-set"
+          },
+          "crlMode": "HARD_FAIL",
+          "ocspMode": "HARD_FAIL",
+          "subjectDnValidationMode": "NONE",
+          "isUseServerDefaultProtocols": true,
+          "usedProtocols": {
+            "@class": "linked-hash-set"
+          },
+          "isUseServerDefaultCiphers": true,
+          "usedCiphers": {
+            "@class": "linked-hash-set"
+          },
+          "serverCertificateAlias": "fivo-test-m15-b",
+          "clientAuthMode": "NONE",
+          "isHostnameVerificationEnabled": true
+        }
+      }
+    },
+    {
+      "name": "sender none trusted",
+      "type": "tcp_sender",
+      "stored": {
+        "org.openintegrationengine.tlsmanager.shared.properties.TLSConnectorProperties": {
+          "@version": "4.5.2",
+          "isTlsManagerEnabled": true,
+          "trustSystemTruststore": true,
+          "trustedServerCertificates": {
+            "@class": "linked-hash-set"
+          },
+          "crlMode": "HARD_FAIL",
+          "ocspMode": "HARD_FAIL",
+          "subjectDnValidationMode": "NONE",
+          "isUseServerDefaultProtocols": true,
+          "usedProtocols": {
+            "@class": "linked-hash-set"
+          },
+          "isUseServerDefaultCiphers": true,
+          "usedCiphers": {
+            "@class": "linked-hash-set"
+          },
+          "clientAuthMode": "NONE",
+          "isHostnameVerificationEnabled": true,
+          "clientCertificateAlias": "fivo-test-m15-a"
+        }
+      }
+    },
+    {
+      "name": "sender one trusted",
+      "type": "tcp_sender",
+      "stored": {
+        "org.openintegrationengine.tlsmanager.shared.properties.TLSConnectorProperties": {
+          "@version": "4.5.2",
+          "isTlsManagerEnabled": true,
+          "trustSystemTruststore": false,
+          "trustedServerCertificates": {
+            "@class": "linked-hash-set",
+            "string": "fivo-test-m15-t1"
+          },
+          "crlMode": "DISABLED",
+          "ocspMode": "DISABLED",
+          "subjectDnValidationMode": "NONE",
+          "isUseServerDefaultProtocols": true,
+          "usedProtocols": {
+            "@class": "linked-hash-set"
+          },
+          "isUseServerDefaultCiphers": true,
+          "usedCiphers": {
+            "@class": "linked-hash-set"
+          },
+          "clientAuthMode": "NONE",
+          "isHostnameVerificationEnabled": false
+        }
+      }
+    },
+    {
+      "name": "sender two trusted",
+      "type": "tcp_sender",
+      "stored": {
+        "org.openintegrationengine.tlsmanager.shared.properties.TLSConnectorProperties": {
+          "@version": "4.5.2",
+          "isTlsManagerEnabled": true,
+          "trustSystemTruststore": false,
+          "trustedServerCertificates": {
+            "@class": "linked-hash-set",
+            "string": [
+              "fivo-test-m15-t1",
+              "fivo-test-m15-t2"
+            ]
+          },
+          "crlMode": "DISABLED",
+          "ocspMode": "DISABLED",
+          "subjectDnValidationMode": "NONE",
+          "isUseServerDefaultProtocols": true,
+          "usedProtocols": {
+            "@class": "linked-hash-set"
+          },
+          "isUseServerDefaultCiphers": true,
+          "usedCiphers": {
+            "@class": "linked-hash-set"
+          },
+          "clientAuthMode": "NONE",
+          "isHostnameVerificationEnabled": true
+        }
+      }
+    },
+    {
+      "name": "sender trusts local a",
+      "type": "tcp_sender",
+      "stored": {
+        "org.openintegrationengine.tlsmanager.shared.properties.TLSConnectorProperties": {
+          "@version": "4.5.2",
+          "isTlsManagerEnabled": true,
+          "trustSystemTruststore": false,
+          "trustedServerCertificates": {
+            "@class": "linked-hash-set",
+            "string": "fivo-test-m15-a"
+          },
+          "crlMode": "DISABLED",
+          "ocspMode": "DISABLED",
+          "subjectDnValidationMode": "NONE",
+          "isUseServerDefaultProtocols": true,
+          "usedProtocols": {
+            "@class": "linked-hash-set"
+          },
+          "isUseServerDefaultCiphers": true,
+          "usedCiphers": {
+            "@class": "linked-hash-set"
+          },
+          "clientAuthMode": "NONE",
+          "isHostnameVerificationEnabled": false
+        }
+      }
+    }
+  ]
+}

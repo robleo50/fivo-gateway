@@ -13,7 +13,15 @@ import { channelOf, locateChannelCode, templateCodeSlot } from './reads/channel'
 import { isObj, unwrap } from './reads/mirth-json';
 import type { Obj } from './reads/mirth-json';
 
-export type EditErrorCode = 'bad_definition' | 'edit_target_missing' | 'edit_target_not_code';
+export type EditErrorCode =
+  | 'bad_definition'
+  | 'edit_target_missing'
+  | 'edit_target_not_code'
+  // M16 (tls-settings.ts): one connector's TLS settings.
+  | 'connector_not_found'
+  | 'connector_not_supported'
+  | 'wrong_side'
+  | 'tls_settings_unknown';
 
 /** An edit that could not be written. A fixed code only. */
 export class EditError extends Error {

@@ -16,6 +16,7 @@
  * revision, compare, PUT once with no query, never `override`).
  */
 import { z } from 'zod';
+import { tlsPayloadSchema } from './certificate-assignment';
 import { BACKUP_LIMITS, ROLLBACK_CONFLICT, rollbackArgsSchema } from './engine-backups';
 import { CHANNEL_SCRIPTS } from './engine-reads';
 
@@ -93,11 +94,19 @@ export function checkChannelEdits(edits: readonly ChannelEdit[]): EditsRefusal |
   return checkCodeSizes(edits.map((edit) => edit.code));
 }
 
-/** What is sealed into `commands.arguments.edits` for each tool, and digested for approval. */
+/** The first form of a channel update's sealed payload: targeted code edits. */
+export const channelEditsPayloadSchema = z.strictObject({
+  edits: z.array(channelEditSchema).min(1).max(UPDATE_LIMITS.maxEdits),
+});
+
+/**
+ * What is sealed into `commands.arguments.edits` for each tool, and digested for approval.
+ * A channel's update is one of two strict forms, never both (M16): `{ edits }`, the code
+ * edits of fivo_update_channel, or `{ tls }`, one connector's TLS settings
+ * (certificate-assignment.ts). A payload sealed before M16 is the first form, unchanged.
+ */
 export const updatePayloadSchemas = {
-  'channel.update': z.strictObject({
-    edits: z.array(channelEditSchema).min(1).max(UPDATE_LIMITS.maxEdits),
-  }),
+  'channel.update': z.union([channelEditsPayloadSchema, tlsPayloadSchema]),
   'code_template.update': z.strictObject({ code: z.string().min(1) }),
 } as const;
 
@@ -152,6 +161,11 @@ export const UPDATE_FAILURE_CODES = [
   UPDATE_NOT_SENT,
   'edit_target_missing',
   'edit_target_not_code',
+  // M16: the `{ tls }` form could not be written into the backup's definition.
+  'connector_not_found',
+  'connector_not_supported',
+  'wrong_side',
+  'tls_settings_unknown',
   'definition_too_large',
   'backup_key_missing',
   'backup_unreadable',

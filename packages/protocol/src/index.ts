@@ -68,6 +68,7 @@ export * from './engine-backups';
 // M10 AC6b1: enable, initial state, reprocess and clear statistics (agents only).
 export * from './agent-changes';
 export * from './agent-updates';
+export * from './certificate-assignment';
 export * from './agent-import';
 // ---------------------------------------------------------------------------------------
 // M3 slice 3a: sign-in, sessions, members, facilities.

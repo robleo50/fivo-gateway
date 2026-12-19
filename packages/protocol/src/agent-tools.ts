@@ -192,8 +192,8 @@ not try other tool names.
   person approves the install).
 - Change (tiers 3 and 4, hard confirmation and a reason): fivo_set_channel_enabled,
   fivo_set_initial_state, fivo_update_channel, fivo_update_code_template,
-  fivo_import_channel, fivo_reprocess_message (test engines only), fivo_clear_statistics.
-  fivo_validate_channel checks a change and sends nothing.
+  fivo_assign_certificate, fivo_import_channel, fivo_reprocess_message (test engines only),
+  fivo_clear_statistics. fivo_validate_channel checks a change and sends nothing.
 
 A command passes these checks in order: your organization scope; the engine's agent control
 level; your ceiling; your breaker and rate limit; confirmation (soft: the person's yes, then
