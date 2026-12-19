@@ -44,6 +44,7 @@ describe('agent tools', () => {
       'fivo_list_channel_links',
       'fivo_list_channel_changes',
       'fivo_get_cert_renewal',
+      'fivo_list_channel_contexts',
     ]);
     for (const name of AGENT_TOOL_NAMES) expect(name).toMatch(/^fivo_[a-z]+(_[a-z]+)*$/);
     expect(Object.keys(AgentToolInputSchemas)).toEqual([...AGENT_TOOL_NAMES]);
@@ -196,6 +197,7 @@ describe('agent tools', () => {
       fivo_engine_access_audit: { engineId: ID },
       fivo_list_channel_links: { engineId: ID },
       fivo_list_channel_changes: { engineId: ID },
+      fivo_list_channel_contexts: { engineId: ID },
     };
     for (const name of AGENT_TOOL_NAMES) {
       const schema = AgentToolInputSchemas[name];
@@ -228,6 +230,7 @@ describe('agent tools', () => {
           'fivo_list_channel_links',
           'fivo_list_channel_changes',
           'fivo_get_cert_renewal',
+          'fivo_list_channel_contexts',
         ].includes(name),
       );
       if (isList) {

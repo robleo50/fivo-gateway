@@ -670,7 +670,8 @@ export async function rawPluginStores(
   return { local: await reader.json('tlsLocal'), trusted: await reader.json('tlsTrusted') };
 }
 
-const iso = (ms: number): string => new Date(ms).toISOString();
+/** A time as Mirth's own client writes it, in UTC: Mirth answers 404 to the Z form. */
+const iso = (ms: number): string => new Date(ms).toISOString().replace('Z', '+0000');
 
 async function messageCounts(r: Reader, args: Args) {
   const params = { channelId: String(args.channel_id) };

@@ -36,7 +36,8 @@ const LONG = /^[0-9]{1,18}$/;
 const PAGE = /^(?:[1-9][0-9]?|100)$/;
 /** M13 CC4: an event page is a window of at most 500 event ids. */
 const EVENT_PAGE = /^(?:[1-9][0-9]?|[1-4][0-9]{2}|500)$/;
-const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+/** a time as Mirth's own client writes it, in UTC */
+const MIRTH_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}\+0000$/;
 const STATUS = /^(?:RECEIVED|FILTERED|TRANSFORMED|SENT|QUEUED|ERROR|PENDING)$/;
 
 const opt = (pattern: RegExp): QueryRule => ({ pattern, required: false });
@@ -128,8 +129,8 @@ const CALLS = {
   tlsTrusted: get('read-tls-trusted-certificates', '/tlsmanager/trustedCertificates'),
   messageCount: get('read-message-count', `${CH}/messages/count`, {
     status: opt(STATUS),
-    startDate: opt(ISO),
-    endDate: opt(ISO),
+    startDate: opt(MIRTH_TIME),
+    endDate: opt(MIRTH_TIME),
   }),
   errorMessages: get('read-error-messages', `${CH}/messages`, {
     status: fixed('ERROR'),

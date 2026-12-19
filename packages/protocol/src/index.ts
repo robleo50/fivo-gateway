@@ -54,6 +54,8 @@ export * from './asset-inventory';
 // M17 F2: the links between the channels of one engine, derived when read.
 export * from './channel-links';
 export * from './channel-changes';
+// M17 F10: partners, channel contexts, suggestions and proposals.
+export * from './channel-context';
 // M14 CC8: the evidence pack (the document, its statement, caps and route shapes).
 export * from './evidence-pack';
 export * from './alert-rules';

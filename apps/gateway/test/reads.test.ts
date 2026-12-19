@@ -497,7 +497,9 @@ describe('each read, from fixtures', () => {
     const counts = await read('read.message_counts', { channel_id: CH, from: 1765300000000 });
     expect(counts.data.total).toBe(12);
     expect(Object.keys(counts.data.by_status)).toEqual([...MESSAGE_STATUSES]);
-    expect(counts.calls.map((c) => c.spec.query?.startDate)).toContain('2025-12-09T17:06:40.000Z');
+    expect(counts.calls.map((c) => c.spec.query?.startDate)).toContain(
+      '2025-12-09T17:06:40.000+0000',
+    );
     const errors = (await read('read.error_messages', { channel_id: CH, limit: 5 })).data;
     expect(errors.messages).toEqual([
       {

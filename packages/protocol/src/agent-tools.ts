@@ -1,5 +1,11 @@
 import { z } from 'zod';
 import { ChannelSavedChangeSchema } from './channel-changes';
+import {
+  AgentChannelContextSchema,
+  AgentContextPartnerSchema,
+  CHANNEL_CONTEXT_INCLUDES,
+  CHANNEL_CONTEXT_STATES,
+} from './channel-context';
 import { ACCESS_ACTIONS } from './access';
 import {
   ASSET_CLASSIFICATIONS,
@@ -117,6 +123,8 @@ export const AGENT_TOOL_NAMES = [
   'fivo_list_channel_changes',
   // M15 R4: certificate renewals (openspec change m15-self-signed-cert-renewal).
   'fivo_get_cert_renewal',
+  // M17 F10: what each channel is for (openspec change m17-channel-context).
+  'fivo_list_channel_contexts',
 ] as const;
 export type AgentToolName = (typeof AGENT_TOOL_NAMES)[number];
 
@@ -612,6 +620,18 @@ export const AgentToolInputSchemas = {
     /** One engine; without it, every engine of the organization. */
     engineId: Id.optional(),
     status: z.enum(CERT_RENEWAL_STATUSES).optional(),
+    limit,
+    cursor,
+  }),
+  fivo_list_channel_contexts: z.strictObject({
+    organizationId,
+    engineId: Id,
+    /** Only this channel. */
+    channelRowId: Id.optional(),
+    /** Only channels in this state: confirmed, check_again (confirmed, changed since) or none. */
+    state: z.enum(CHANNEL_CONTEXT_STATES).optional(),
+    /** The list this call pages: the channels (default) or the partners with their codes. */
+    include: z.enum(CHANNEL_CONTEXT_INCLUDES).default('channels'),
     limit,
     cursor,
   }),
@@ -1212,6 +1232,23 @@ export const AgentToolOutputSchemas = {
       timeZone: z.string().max(64),
     }),
     /** Always null for a read by renewalId. */
+    nextCursor: NextCursor,
+  }),
+  /**
+   * M17 F10: what each channel of one engine is for, by channel row id. `confirmed` is what
+   * a person set; `suggestion` is worked out by fixed rules when read and is not a context.
+   * Partners are ids with name and kind (and codes with include partners); never a person's
+   * name or a proposal's rationale.
+   */
+  fivo_list_channel_contexts: z.strictObject({
+    asOf: Time,
+    engineId: Id,
+    include: z.enum(CHANNEL_CONTEXT_INCLUDES),
+    /** Said with every answer: what a suggestion is and that it does not count. */
+    suggestionNote: z.string().max(400),
+    channels: z.array(AgentChannelContextSchema).max(AGENT_READ_LIMITS.maxPageSize),
+    /** include channels: the partners the rows of this page name. include partners: this page. */
+    partners: z.array(AgentContextPartnerSchema).max(AGENT_READ_LIMITS.maxPageSize * 6),
     nextCursor: NextCursor,
   }),
 } as const satisfies Record<AgentToolName, z.ZodType>;
