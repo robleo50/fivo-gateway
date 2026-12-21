@@ -192,6 +192,7 @@ not try other tool names.
   person approves the install).
 - Change (tiers 3 and 4, hard confirmation and a reason): fivo_set_channel_enabled,
   fivo_set_initial_state, fivo_update_channel, fivo_update_code_template,
+  fivo_update_global_scripts, fivo_update_configuration_map,
   fivo_assign_certificate, fivo_import_channel, fivo_reprocess_message (test engines only),
   fivo_clear_statistics. fivo_validate_channel checks a change and sends nothing.
 

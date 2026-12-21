@@ -1,6 +1,7 @@
 /**
  * M10 AC2a: the Mirth calls of the 21 live read tools (docs/design/m10-agent-control.md,
- * section 5), and the part of the gateway allow-list generated from them.
+ * section 5), and the part of the gateway allow-list generated from them. M20 U6 adds the
+ * 22nd, `read.message_list`.
  *
  * `READ_CATALOGUE` names, for each read command, the calls it may make. `readCalls()` is the
  * union of those calls and nothing else: a call that no read command names has no path. Every
@@ -138,6 +139,22 @@ const CALLS = {
     offset: req(/^[0-9]{1,5}$/),
     limit: req(PAGE),
   }),
+  // M20 U6: one page of a channel's messages, content excluded by a fixed value. Only
+  // system-field filters: no text, content, map, error or metadata search key has a rule, so
+  // none can be sent. Same parameter names in Mirth 4.0.1 and 4.5.2
+  // (MessageServletInterface.java at both tags, read 20 Dec 2026). The limit goes up to 101:
+  // the read asks for one more than its page to know whether another page follows.
+  messageList: get('read-message-list', `${CH}/messages`, {
+    status: opt(STATUS),
+    includedMetaDataId: opt(/^[0-9]{1,3}$/),
+    startDate: opt(MIRTH_TIME),
+    endDate: opt(MIRTH_TIME),
+    minMessageId: opt(LONG),
+    maxMessageId: opt(LONG),
+    includeContent: fixed('false'),
+    offset: req(/^[0-9]{1,5}$/),
+    limit: req(/^(?:[1-9][0-9]?|100|101)$/),
+  }),
   globalMap: get('read-global-map', '/extensions/globalmapviewer/maps/global', {}, 'text/plain'),
   channelMap: get(
     'read-channel-map',
@@ -204,6 +221,9 @@ export const READ_CATALOGUE = {
   'read.channel_map': ['channelMap'],
   'read.analyze_channel': ['channel', 'channelStatus', 'channelMetadata', 'messageCount'],
   'read.message_content': ['messageContent'],
+  // M20 U3a: the backup's own GET of the channel, and the engine version. No new path.
+  'read.channel_definition': ['channel', 'serverVersion'],
+  'read.message_list': ['messageList'],
 } as const satisfies Record<string, readonly ReadCallKey[]>;
 
 export type ReadName = keyof typeof READ_CATALOGUE;
@@ -217,6 +237,9 @@ export const READ_NAMES = Object.keys(READ_CATALOGUE) as ReadName[];
 export const BACKUP_CATALOGUE = {
   'backup.channel': ['channel'],
   'backup.code_template': ['codeTemplate'],
+  // M20 U8a: the same GETs as the two reads; the answer is kept whole, values included.
+  'backup.global_scripts': ['globalScripts'],
+  'backup.configuration_map': ['configurationMap'],
 } as const satisfies Record<string, readonly ReadCallKey[]>;
 
 export type BackupName = keyof typeof BACKUP_CATALOGUE;

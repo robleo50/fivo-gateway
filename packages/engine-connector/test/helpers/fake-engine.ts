@@ -41,6 +41,11 @@ export class FakeEngine {
   readonly definitions = new Map<string, { revision: number; body: Record<string, unknown> }>();
   /** M10 AC6b2a: code templates for `GET` and `PUT /api/codeTemplates/{id}` (made up). */
   readonly templates = new Map<string, { revision: number; body: Record<string, unknown> }>();
+  /**
+   * M20 U8a: an engine's global scripts and configuration map for `GET` and `PUT` of
+   * `/api/server/globalScripts` and `/api/server/configurationMap` (made up), as JSON.
+   */
+  readonly settings = new Map<string, unknown>();
   /** Every PUT of a definition: its raw query string and body. */
   readonly puts: { path: string; query: string; contentType: string; body: string }[] = [];
   /** Someone edits the channel right after each read of its definition (revision + 1). */
@@ -274,6 +279,19 @@ export class FakeEngine {
       delete made.revision;
       this.definitions.set(madeId, { revision: 1, body: made });
       return json(200, { boolean: true });
+    }
+    if (path === '/api/server/globalScripts' || path === '/api/server/configurationMap') {
+      if (method === 'GET' && this.settings.has(path)) return json(200, this.settings.get(path));
+      if (method === 'PUT') {
+        this.puts.push({
+          path,
+          query: url.search,
+          contentType: String(request.headers['content-type'] ?? ''),
+          body,
+        });
+        this.settings.set(path, JSON.parse(body) as unknown);
+        return json(204, null);
+      }
     }
     const definitionOf = /^\/api\/(channels|codeTemplates)\/([0-9a-f-]{36})$/.exec(path);
     if (definitionOf !== null && (method === 'GET' || method === 'PUT')) {

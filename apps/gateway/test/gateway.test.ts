@@ -3,6 +3,14 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import {
+  configurationMapSha256,
+  configurationMapViewSha256,
+  globalScriptsSha256,
+  globalScriptsViewSha256,
+  parseConfigurationMap,
+  parseGlobalScripts,
+} from '@fivo/engine-connector';
 import { fromBase64Url, sealCredentials } from '@fivo/protocol';
 import { generateSigningKeyPair } from '@fivo/protocol/signing';
 import { FakeEngine } from '../../../packages/engine-connector/test/helpers/fake-engine';
@@ -1377,5 +1385,206 @@ describe('an agent\u2019s import of a new channel (M10 AC6b2b)', () => {
     });
     expect(await result(other)).toMatchObject({ status: 'failed', reason: 'bad_definition' });
     expect(engine.posts).toHaveLength(1);
+  });
+});
+
+describe('M20 U8a: an engine’s global scripts and configuration map', () => {
+  const SECRET_A = 'made-up-map-secret-7731';
+  const SECRET_B = 'made-up-map-secret-9902';
+  const SCRIPT_PW = 'made-up-script-pw-5510';
+  const MASK = '***masked***';
+  const SCRIPTS = '/api/server/globalScripts';
+  const MAP = '/api/server/configurationMap';
+  const result = (id: string) => hub.waitFor('result', (r) => r.command_id === id);
+  const level = async (agent_control_level: string, controls_enabled = true) =>
+    hub.setConfig([
+      await engineConfig('eng-1', { controls_enabled, agent_control_level }),
+      await engineConfig('eng-2'),
+    ]);
+  const disk = (): string =>
+    fs
+      .readdirSync(state.dir, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => fs.readFileSync(path.join(entry.parentPath, entry.name), 'latin1'))
+      .join('\n');
+  const mapBody = (entries: [string, string, string][]) => ({
+    map: {
+      entry: entries.map(([key, value, comment]) => ({
+        string: key,
+        'com.mirth.connect.util.ConfigurationProperty': { value, comment },
+      })),
+    },
+  });
+  const scriptsBody = (deploy: string) => ({
+    map: {
+      entry: [
+        { string: ['Deploy', deploy] },
+        { string: ['Undeploy', '// undeploy'] },
+        { string: ['Preprocessor', 'return message;'] },
+        { string: ['Postprocessor', 'return;'] },
+      ],
+    },
+  });
+  const seed = () => {
+    engine.settings.set(
+      MAP,
+      mapBody([
+        ['db.url', SECRET_A, 'made up'],
+        ['api.key', SECRET_B, ''],
+      ]),
+    );
+    engine.settings.set(SCRIPTS, scriptsBody(`var password = "${SCRIPT_PW}";`));
+  };
+  const current = () => {
+    const map = parseConfigurationMap(engine.settings.get(MAP));
+    const scripts = parseGlobalScripts(engine.settings.get(SCRIPTS));
+    return {
+      mapSha: configurationMapSha256(map),
+      mapView: configurationMapViewSha256(map),
+      scriptsSha: globalScriptsSha256(scripts),
+      scriptsView: globalScriptsViewSha256(scripts),
+    };
+  };
+
+  it('restores masked values from the engine, writes once, and never lets a value reach a log, the disk or a hub frame', async () => {
+    await running();
+    seed();
+    await level('change');
+    const now = current();
+    const frame = {
+      entries: [
+        { key: 'db.url', value: MASK, comment: 'made up' },
+        { key: 'api.key', value: MASK, comment: 'now with a comment' },
+        { key: 'new.key', value: 'made-up-new-value', comment: '' },
+      ],
+      expected_view_sha256: now.mapView,
+      expected_sha256: now.mapSha,
+    };
+    const id = hub.command('configuration_map.update', 'eng-1', {
+      args: frame,
+      issued_by: 'agent',
+    });
+    const answer = await result(id);
+    expect(answer).toMatchObject({ status: 'ok' });
+    expect(engine.puts.map((p) => [p.path, p.query])).toEqual([[MAP, '']]);
+    const written = parseConfigurationMap(engine.settings.get(MAP));
+    expect(written).toEqual([
+      { key: 'db.url', value: SECRET_A, comment: 'made up' },
+      { key: 'api.key', value: SECRET_B, comment: 'now with a comment' },
+      { key: 'new.key', value: 'made-up-new-value', comment: '' },
+    ]);
+    expect(answer.data).toEqual({ digest: configurationMapViewSha256(written) });
+    // The planted values: only in the engine. Never in a frame the hub sent or received,
+    // a log line or the gateway's disk.
+    for (const secret of [SECRET_A, SECRET_B]) {
+      expect(JSON.stringify(frame)).not.toContain(secret);
+      expect(JSON.stringify(hub.received)).not.toContain(secret);
+      expect(out.join('\n')).not.toContain(secret);
+      expect(disk()).not.toContain(secret);
+    }
+  });
+
+  it('refuses a placeholder on a new or renamed key, and sends nothing', async () => {
+    await running();
+    seed();
+    await level('full');
+    const now = current();
+    for (const key of ['brand.new', 'db.URL']) {
+      const id = hub.command('configuration_map.update', 'eng-1', {
+        args: {
+          entries: [{ key, value: MASK, comment: '' }],
+          expected_view_sha256: now.mapView,
+          expected_sha256: now.mapSha,
+        },
+        issued_by: 'agent',
+      });
+      expect(await result(id), key).toMatchObject({
+        status: 'failed',
+        reason: 'placeholder_unknown',
+      });
+    }
+    expect(engine.puts).toEqual([]);
+    expect(out.join('\n')).not.toContain(SECRET_A);
+  });
+
+  it('refuses with revision_conflict when either digest differs, and sends nothing', async () => {
+    await running();
+    seed();
+    await level('change');
+    const now = current();
+    const scripts = {
+      deploy: '// new deploy',
+      undeploy: '// undeploy',
+      preprocessor: 'return message;',
+      postprocessor: 'return;',
+    };
+    for (const [expected_view_sha256, expected_sha256] of [
+      [now.scriptsView, 'ab'.repeat(32)],
+      ['ab'.repeat(32), now.scriptsSha],
+    ] as const) {
+      const id = hub.command('global_scripts.update', 'eng-1', {
+        args: { scripts, expected_view_sha256, expected_sha256 },
+        issued_by: 'agent',
+      });
+      expect(await result(id)).toMatchObject({ status: 'failed', reason: 'revision_conflict' });
+    }
+    expect(engine.puts).toEqual([]);
+    // With both digests right: one PUT, the masked script kept as the engine has it.
+    const ok = hub.command('global_scripts.update', 'eng-1', {
+      args: {
+        scripts: { ...scripts, deploy: `var password = "${MASK}";` },
+        expected_view_sha256: now.scriptsView,
+        expected_sha256: now.scriptsSha,
+      },
+      issued_by: 'agent',
+    });
+    expect(await result(ok)).toMatchObject({ status: 'ok' });
+    expect(engine.puts.map((p) => p.path)).toEqual([SCRIPTS]);
+    expect(parseGlobalScripts(engine.settings.get(SCRIPTS)).deploy).toContain(SCRIPT_PW);
+    expect(JSON.stringify(hub.received)).not.toContain(SCRIPT_PW);
+    expect(out.join('\n')).not.toContain(SCRIPT_PW);
+  });
+
+  it('refuses an update unless an agent’s at change or full with controls on, and a rollback unless a person’s', async () => {
+    await running();
+    seed();
+    const now = current();
+    const args = { entries: [], expected_view_sha256: now.mapView, expected_sha256: now.mapSha };
+    await level('operate');
+    const below = hub.command('configuration_map.update', 'eng-1', { args, issued_by: 'agent' });
+    expect(await result(below)).toMatchObject({ status: 'refused', reason: 'agent_level' });
+    await level('full', false);
+    const off = hub.command('configuration_map.update', 'eng-1', { args, issued_by: 'agent' });
+    expect(await result(off)).toMatchObject({ status: 'refused', reason: 'controls_disabled' });
+    await level('full');
+    const person = hub.command('configuration_map.update', 'eng-1', { args });
+    expect(await result(person)).toMatchObject({ status: 'refused', reason: 'tool_not_allowed' });
+    const rollbackArgs = { definition: JSON.stringify(mapBody([])), expected_sha256: now.mapSha };
+    const byAgent = hub.command('configuration_map.rollback', 'eng-1', {
+      args: rollbackArgs,
+      issued_by: 'agent',
+    });
+    expect(await result(byAgent)).toMatchObject({ status: 'refused', reason: 'tool_not_allowed' });
+    expect(engine.puts).toEqual([]);
+  });
+
+  it('rolls back a person’s backup exactly, only from the expected digest', async () => {
+    await running();
+    seed();
+    await level('off');
+    const stored = JSON.stringify(mapBody([['db.url', 'made-up-older-value', 'older']]));
+    const stale = hub.command('configuration_map.rollback', 'eng-1', {
+      args: { definition: stored, expected_sha256: 'cd'.repeat(32) },
+    });
+    expect(await result(stale)).toMatchObject({ status: 'failed', reason: 'revision_conflict' });
+    expect(engine.puts).toEqual([]);
+    const id = hub.command('configuration_map.rollback', 'eng-1', {
+      args: { definition: stored, expected_sha256: current().mapSha },
+    });
+    expect(await result(id)).toMatchObject({ status: 'ok' });
+    expect(engine.puts.map((p) => [p.path, p.body])).toEqual([[MAP, stored]]);
+    expect(parseConfigurationMap(engine.settings.get(MAP))).toEqual([
+      { key: 'db.url', value: 'made-up-older-value', comment: 'older' },
+    ]);
   });
 });

@@ -1,0 +1,618 @@
+{
+ "channel": {
+  "@version": "4.0.1",
+  "id": "11111111-2222-4333-8444-555555555555",
+  "nextMetaDataId": 12,
+  "name": "Fake definition channel",
+  "description": "Made up for the definition read. No real names.",
+  "revision": 5,
+  "sourceConnector": {
+   "@version": "4.0.1",
+   "metaDataId": 0,
+   "name": "sourceConnector",
+   "properties": {
+    "@class": "com.mirth.connect.connectors.http.HttpReceiverProperties",
+    "@version": "4.0.1",
+    "pluginProperties": {
+     "com.mirth.connect.plugins.httpauth.basic.BasicHttpAuthProperties": {
+      "@version": "4.0.1",
+      "authType": "BASIC",
+      "realm": "fake",
+      "credentialsMap": {
+       "@class": "linked-hash-map",
+       "entry": [
+        {
+         "string": [
+          "fake-listener-user",
+          "fake-pass-19"
+         ]
+        }
+       ]
+      },
+      "isUseCredentialsVariable": false,
+      "credentialsVariable": ""
+     }
+    },
+    "listenerConnectorProperties": {
+     "@version": "4.0.1",
+     "host": "0.0.0.0",
+     "port": "8081"
+    },
+    "sourceConnectorProperties": {
+     "@version": "4.0.1",
+     "responseVariable": "None",
+     "queueBufferSize": 1000
+    },
+    "contextPath": "/fake"
+   },
+   "transformer": {
+    "@version": "4.0.1",
+    "elements": null,
+    "inboundDataType": "HL7V2",
+    "outboundDataType": "HL7V2",
+    "inboundTemplate": "MSH|^~\\&|FAKE-SAMPLE",
+    "outboundTemplate": ""
+   },
+   "filter": {
+    "@version": "4.0.1",
+    "elements": null
+   },
+   "transportName": "HTTP Listener",
+   "mode": "SOURCE",
+   "enabled": true,
+   "waitForPrevious": true
+  },
+  "destinationConnectors": {
+   "connector": [
+    {
+     "@version": "4.0.1",
+     "metaDataId": 1,
+     "name": "Tcp out",
+     "properties": {
+      "@class": "com.mirth.connect.connectors.tcp.TcpDispatcherProperties",
+      "@version": "4.0.1",
+      "remoteAddress": "tcp.example.test",
+      "remotePort": "6661",
+      "destinationConnectorProperties": {
+       "queueEnabled": false,
+       "retryCount": 0,
+       "retryIntervalMillis": 10000,
+       "threadCount": 1,
+       "rotate": false
+      }
+     },
+     "transformer": {
+      "@version": "4.0.1",
+      "elements": null,
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2",
+      "inboundTemplate": {
+       "@encoding": "base64",
+       "$": "TVNIfEZBS0UtU0FNUExF"
+      },
+      "outboundTemplate": ""
+     },
+     "filter": {
+      "@version": "4.0.1",
+      "elements": null
+     },
+     "transportName": "TCP Sender",
+     "mode": "DESTINATION",
+     "enabled": true,
+     "waitForPrevious": true,
+     "responseTransformer": {
+      "@version": "4.0.1",
+      "elements": null,
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2"
+     }
+    },
+    {
+     "@version": "4.0.1",
+     "metaDataId": 2,
+     "name": "Http out",
+     "properties": {
+      "@class": "com.mirth.connect.connectors.http.HttpDispatcherProperties",
+      "@version": "4.0.1",
+      "host": "https://fake-user:fake-pass-1@partner.example.test:8443/api/results?token=fake-pass-2",
+      "method": "post",
+      "useAuthentication": true,
+      "authenticationType": "Basic",
+      "username": "fake-http-user",
+      "password": "fake-pass-3",
+      "useProxyServer": false,
+      "proxyAddress": "",
+      "proxyPassword": "fake-pass-4",
+      "headers": {
+       "@class": "linked-hash-map",
+       "entry": [
+        {
+         "string": "X-Api-Key",
+         "list": {
+          "@class": "java.util.ArrayList",
+          "string": "fake-pass-5"
+         }
+        },
+        {
+         "string": "Accept",
+         "list": {
+          "@class": "java.util.ArrayList",
+          "string": "application/json"
+         }
+        }
+       ]
+      },
+      "content": "${message.encodedData}",
+      "destinationConnectorProperties": {
+       "queueEnabled": false,
+       "retryCount": 0,
+       "retryIntervalMillis": 10000,
+       "threadCount": 1,
+       "rotate": false
+      }
+     },
+     "transformer": {
+      "@version": "4.0.1",
+      "elements": null,
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2",
+      "inboundTemplate": "MSH|^~\\&|FAKE-SAMPLE",
+      "outboundTemplate": ""
+     },
+     "filter": {
+      "@version": "4.0.1",
+      "elements": null
+     },
+     "transportName": "HTTP Sender",
+     "mode": "DESTINATION",
+     "enabled": true,
+     "waitForPrevious": true,
+     "responseTransformer": {
+      "@version": "4.0.1",
+      "elements": null,
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2"
+     }
+    },
+    {
+     "@version": "4.0.1",
+     "metaDataId": 3,
+     "name": "Db out",
+     "properties": {
+      "@class": "com.mirth.connect.connectors.jdbc.DatabaseDispatcherProperties",
+      "@version": "4.0.1",
+      "driver": "org.postgresql.Driver",
+      "url": "jdbc:postgresql://db.example.test:5432/fake;password=fake-pass-6",
+      "username": "fake-db-user",
+      "password": "fake-pass-7",
+      "query": "INSERT INTO fake_table VALUES (1)",
+      "useScript": false,
+      "destinationConnectorProperties": {
+       "queueEnabled": false,
+       "retryCount": 0,
+       "retryIntervalMillis": 10000,
+       "threadCount": 1,
+       "rotate": false
+      }
+     },
+     "transformer": {
+      "@version": "4.0.1",
+      "elements": null,
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2",
+      "inboundTemplate": "MSH|^~\\&|FAKE-SAMPLE",
+      "outboundTemplate": ""
+     },
+     "filter": {
+      "@version": "4.0.1",
+      "elements": null
+     },
+     "transportName": "Database Writer",
+     "mode": "DESTINATION",
+     "enabled": true,
+     "waitForPrevious": true,
+     "responseTransformer": {
+      "@version": "4.0.1",
+      "elements": null,
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2"
+     }
+    },
+    {
+     "@version": "4.0.1",
+     "metaDataId": 4,
+     "name": "File out",
+     "properties": {
+      "@class": "com.mirth.connect.connectors.file.FileDispatcherProperties",
+      "@version": "4.0.1",
+      "scheme": "SFTP",
+      "schemeProperties": {
+       "@class": "com.mirth.connect.connectors.file.SftpSchemeProperties",
+       "passwordAuth": false,
+       "keyAuth": true,
+       "keyFile": "/opt/fake/key",
+       "passPhrase": "fake-pass-8",
+       "hostKeyChecking": "ask"
+      },
+      "host": "sftp.example.test/out",
+      "outputPattern": "fake.txt",
+      "anonymous": false,
+      "username": "fake-sftp-user",
+      "password": "fake-pass-9",
+      "template": "${message.encodedData}",
+      "destinationConnectorProperties": {
+       "queueEnabled": false,
+       "retryCount": 0,
+       "retryIntervalMillis": 10000,
+       "threadCount": 1,
+       "rotate": false
+      }
+     },
+     "transformer": {
+      "@version": "4.0.1",
+      "elements": null,
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2",
+      "inboundTemplate": "MSH|^~\\&|FAKE-SAMPLE",
+      "outboundTemplate": ""
+     },
+     "filter": {
+      "@version": "4.0.1",
+      "elements": null
+     },
+     "transportName": "File Writer",
+     "mode": "DESTINATION",
+     "enabled": true,
+     "waitForPrevious": true,
+     "responseTransformer": {
+      "@version": "4.0.1",
+      "elements": null,
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2"
+     }
+    },
+    {
+     "@version": "4.0.1",
+     "metaDataId": 5,
+     "name": "Smtp out",
+     "properties": {
+      "@class": "com.mirth.connect.connectors.smtp.SmtpDispatcherProperties",
+      "@version": "4.0.1",
+      "smtpHost": "smtp.example.test",
+      "smtpPort": "587",
+      "encryption": "TLS",
+      "authentication": true,
+      "username": "fake-smtp-user",
+      "password": "fake-pass-10",
+      "to": "fake@example.test",
+      "from": "fivo@example.test",
+      "subject": "Fake",
+      "body": "Fake",
+      "destinationConnectorProperties": {
+       "queueEnabled": false,
+       "retryCount": 0,
+       "retryIntervalMillis": 10000,
+       "threadCount": 1,
+       "rotate": false
+      }
+     },
+     "transformer": {
+      "@version": "4.0.1",
+      "elements": null,
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2",
+      "inboundTemplate": "MSH|^~\\&|FAKE-SAMPLE",
+      "outboundTemplate": ""
+     },
+     "filter": {
+      "@version": "4.0.1",
+      "elements": null
+     },
+     "transportName": "SMTP Sender",
+     "mode": "DESTINATION",
+     "enabled": true,
+     "waitForPrevious": true,
+     "responseTransformer": {
+      "@version": "4.0.1",
+      "elements": null,
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2"
+     }
+    },
+    {
+     "@version": "4.0.1",
+     "metaDataId": 6,
+     "name": "Ws out",
+     "properties": {
+      "@class": "com.mirth.connect.connectors.ws.WebServiceDispatcherProperties",
+      "@version": "4.0.1",
+      "wsdlUrl": "https://ws.example.test/fake?wsdl",
+      "useAuthentication": true,
+      "username": "fake-ws-user",
+      "password": "fake-pass-11",
+      "envelope": "<soap/>",
+      "destinationConnectorProperties": {
+       "queueEnabled": false,
+       "retryCount": 0,
+       "retryIntervalMillis": 10000,
+       "threadCount": 1,
+       "rotate": false
+      }
+     },
+     "transformer": {
+      "@version": "4.0.1",
+      "elements": null,
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2",
+      "inboundTemplate": "MSH|^~\\&|FAKE-SAMPLE",
+      "outboundTemplate": ""
+     },
+     "filter": {
+      "@version": "4.0.1",
+      "elements": null
+     },
+     "transportName": "Web Service Sender",
+     "mode": "DESTINATION",
+     "enabled": true,
+     "waitForPrevious": true,
+     "responseTransformer": {
+      "@version": "4.0.1",
+      "elements": null,
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2"
+     }
+    },
+    {
+     "@version": "4.0.1",
+     "metaDataId": 7,
+     "name": "Dicom out",
+     "properties": {
+      "@class": "com.mirth.connect.connectors.dimse.DICOMDispatcherProperties",
+      "@version": "4.0.1",
+      "host": "pacs.example.test",
+      "port": "104",
+      "username": "fake-dicom-user",
+      "passcode": "fake-pass-12",
+      "tls": "aes",
+      "keyStore": "/opt/fake/ks.jks",
+      "keyStorePW": "fake-pass-13",
+      "keyPW": "fake-pass-14",
+      "trustStore": "/opt/fake/ts.jks",
+      "trustStorePW": "fake-pass-15",
+      "destinationConnectorProperties": {
+       "queueEnabled": false,
+       "retryCount": 0,
+       "retryIntervalMillis": 10000,
+       "threadCount": 1,
+       "rotate": false
+      }
+     },
+     "transformer": {
+      "@version": "4.0.1",
+      "elements": null,
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2",
+      "inboundTemplate": "MSH|^~\\&|FAKE-SAMPLE",
+      "outboundTemplate": ""
+     },
+     "filter": {
+      "@version": "4.0.1",
+      "elements": null
+     },
+     "transportName": "DICOM Sender",
+     "mode": "DESTINATION",
+     "enabled": true,
+     "waitForPrevious": true,
+     "responseTransformer": {
+      "@version": "4.0.1",
+      "elements": null,
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2"
+     }
+    },
+    {
+     "@version": "4.0.1",
+     "metaDataId": 8,
+     "name": "Doc out",
+     "properties": {
+      "@class": "com.mirth.connect.connectors.doc.DocumentDispatcherProperties",
+      "@version": "4.0.1",
+      "host": "/opt/fake/docs",
+      "outputPattern": "fake.pdf",
+      "documentType": "pdf",
+      "encrypt": true,
+      "password": "fake-pass-16",
+      "template": "<html/>",
+      "destinationConnectorProperties": {
+       "queueEnabled": false,
+       "retryCount": 0,
+       "retryIntervalMillis": 10000,
+       "threadCount": 1,
+       "rotate": false
+      }
+     },
+     "transformer": {
+      "@version": "4.0.1",
+      "elements": null,
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2",
+      "inboundTemplate": "MSH|^~\\&|FAKE-SAMPLE",
+      "outboundTemplate": ""
+     },
+     "filter": {
+      "@version": "4.0.1",
+      "elements": null
+     },
+     "transportName": "Document Writer",
+     "mode": "DESTINATION",
+     "enabled": true,
+     "waitForPrevious": true,
+     "responseTransformer": {
+      "@version": "4.0.1",
+      "elements": null,
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2"
+     }
+    },
+    {
+     "@version": "4.0.1",
+     "metaDataId": 9,
+     "name": "Jms out",
+     "properties": {
+      "@class": "com.mirth.connect.connectors.jms.JmsDispatcherProperties",
+      "@version": "4.0.1",
+      "useJndi": false,
+      "connectionFactoryClass": "org.fake.Factory",
+      "username": "fake-jms-user",
+      "password": "fake-pass-17",
+      "destinationName": "fake.queue",
+      "template": "${message.encodedData}",
+      "destinationConnectorProperties": {
+       "queueEnabled": false,
+       "retryCount": 0,
+       "retryIntervalMillis": 10000,
+       "threadCount": 1,
+       "rotate": false
+      }
+     },
+     "transformer": {
+      "@version": "4.0.1",
+      "elements": null,
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2",
+      "inboundTemplate": "MSH|^~\\&|FAKE-SAMPLE",
+      "outboundTemplate": ""
+     },
+     "filter": {
+      "@version": "4.0.1",
+      "elements": null
+     },
+     "transportName": "JMS Sender",
+     "mode": "DESTINATION",
+     "enabled": true,
+     "waitForPrevious": true,
+     "responseTransformer": {
+      "@version": "4.0.1",
+      "elements": null,
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2"
+     }
+    },
+    {
+     "@version": "4.0.1",
+     "metaDataId": 10,
+     "name": "Js out",
+     "properties": {
+      "@class": "com.mirth.connect.connectors.js.JavaScriptDispatcherProperties",
+      "@version": "4.0.1",
+      "script": "var apiKey = 'fake-pass-18';\nreturn;",
+      "destinationConnectorProperties": {
+       "queueEnabled": false,
+       "retryCount": 0,
+       "retryIntervalMillis": 10000,
+       "threadCount": 1,
+       "rotate": false
+      }
+     },
+     "transformer": {
+      "@version": "4.0.1",
+      "elements": null,
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2",
+      "inboundTemplate": "MSH|^~\\&|FAKE-SAMPLE",
+      "outboundTemplate": ""
+     },
+     "filter": {
+      "@version": "4.0.1",
+      "elements": null
+     },
+     "transportName": "JavaScript Writer",
+     "mode": "DESTINATION",
+     "enabled": true,
+     "waitForPrevious": true,
+     "responseTransformer": {
+      "@version": "4.0.1",
+      "elements": null,
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2"
+     }
+    },
+    {
+     "@version": "4.0.1",
+     "metaDataId": 11,
+     "name": "Vm out",
+     "properties": {
+      "@class": "com.mirth.connect.connectors.vm.VmDispatcherProperties",
+      "@version": "4.0.1",
+      "channelId": "22222222-3333-4444-8555-666666666666",
+      "channelTemplate": "${message.encodedData}",
+      "destinationConnectorProperties": {
+       "queueEnabled": false,
+       "retryCount": 0,
+       "retryIntervalMillis": 10000,
+       "threadCount": 1,
+       "rotate": false
+      }
+     },
+     "transformer": {
+      "@version": "4.0.1",
+      "elements": null,
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2",
+      "inboundTemplate": "MSH|^~\\&|FAKE-SAMPLE",
+      "outboundTemplate": ""
+     },
+     "filter": {
+      "@version": "4.0.1",
+      "elements": null
+     },
+     "transportName": "Channel Writer",
+     "mode": "DESTINATION",
+     "enabled": true,
+     "waitForPrevious": true,
+     "responseTransformer": {
+      "@version": "4.0.1",
+      "elements": null,
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2"
+     }
+    }
+   ]
+  },
+  "preprocessingScript": "return message;",
+  "postprocessingScript": "return;",
+  "deployScript": "var password = 'fake-pass-20';\nglobalMap.put('stage', 'one');",
+  "undeployScript": "return;",
+  "properties": {
+   "@version": "4.0.1",
+   "clearGlobalChannelMap": true,
+   "messageStorageMode": "DEVELOPMENT",
+   "initialState": "STARTED",
+   "metaDataColumns": {
+    "metaDataColumn": [
+     {
+      "name": "SOURCE",
+      "type": "STRING",
+      "mappingName": "mirth_source"
+     }
+    ]
+   }
+  },
+  "exportData": {
+   "metadata": {
+    "enabled": true,
+    "lastModified": {
+     "time": 1765300000000,
+     "timezone": "UTC"
+    },
+    "pruningSettings": {
+     "pruneMetaDataDays": 30,
+     "pruneContentDays": 7,
+     "archiveEnabled": false
+    }
+   },
+   "codeTemplateLibraries": null,
+   "channelTags": null
+  }
+ }
+}

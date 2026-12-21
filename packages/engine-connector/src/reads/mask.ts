@@ -45,29 +45,30 @@ export interface Masked {
 }
 
 /** Masks credential-shaped pieces anywhere in a text. */
-export function maskText(input: string): Masked {
+/** `mask` is the word put in place (MASK unless a caller names its own). */
+export function maskText(input: string, mask: string = MASK): Masked {
   let masked = 0;
   const count = (replacement: string) => () => {
     masked++;
     return replacement;
   };
-  let text = input.replace(PEM, count(MASK));
-  text = text.replace(JWT, count(MASK));
+  let text = input.replace(PEM, count(mask));
+  text = text.replace(JWT, count(mask));
   text = text.replace(AUTH_SCHEME, (_all, scheme: string) => {
     masked++;
-    return `${scheme} ${MASK}`;
+    return `${scheme} ${mask}`;
   });
   text = text.replace(URL_USER, (_all, scheme: string) => {
     masked++;
-    return `${scheme}${MASK}@`;
+    return `${scheme}${mask}@`;
   });
   text = text.replace(INLINE_USER, () => {
     masked++;
-    return `:${MASK}@`;
+    return `:${mask}@`;
   });
   text = text.replace(PAIR, (_all, head: string) => {
     masked++;
-    return `${head}${MASK}`;
+    return `${head}${mask}`;
   });
   return { text, masked };
 }
@@ -76,21 +77,21 @@ export function maskText(input: string): Masked {
  * Masks script or template code: every literal after a secret-sounding name on its line,
  * every credential-shaped literal, then `maskText` over the whole.
  */
-export function maskCode(input: string): Masked {
+export function maskCode(input: string, mask: string = MASK): Masked {
   let masked = 0;
   const lines = input.split('\n').map((line) => {
     const nameAt = line.search(SECRET_NAME);
     return line.replace(LITERAL, (literal: string, quote: string, body: string, at: number) => {
-      if (body.length === 0 || body === MASK) return literal;
+      if (body.length === 0 || body === mask) return literal;
       const afterName = nameAt >= 0 && at > nameAt;
       if (afterName || entropyLooksSecret(body)) {
         masked++;
-        return `${quote}${MASK}${quote}`;
+        return `${quote}${mask}${quote}`;
       }
       return literal;
     });
   });
-  const rest = maskText(lines.join('\n'));
+  const rest = maskText(lines.join('\n'), mask);
   return { text: rest.text, masked: masked + rest.masked };
 }
 

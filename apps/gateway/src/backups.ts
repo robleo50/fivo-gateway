@@ -112,10 +112,16 @@ export class BackupRunner {
       const answer = await runBackup(session, command, parsed.data as Record<string, unknown>, {
         maxDefinitionBytes: BACKUP_LIMITS.maxDefinitionBytes,
       });
-      data = { ...answer };
+      // M20 U8a: an engine's kinds name no id of their own; the engine is the target.
+      data = { ...answer, ...(answer.id === '' ? { id: engineId.toLowerCase() } : {}) };
     } catch (error) {
       if (error instanceof ReadError) {
-        const code = error.code === 'not_installed' ? 'engine_error' : error.code;
+        const code =
+          error.code === 'not_installed'
+            ? 'engine_error'
+            : error.code === 'definition_too_large'
+              ? 'answer_too_large'
+              : error.code;
         return this.#failed(command, code);
       }
       if (error instanceof EngineCallError) {

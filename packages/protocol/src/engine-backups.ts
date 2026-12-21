@@ -13,20 +13,41 @@
  */
 import { z } from 'zod';
 
-export const BACKUP_COMMANDS = ['backup.channel', 'backup.code_template'] as const;
+export const BACKUP_COMMANDS = [
+  'backup.channel',
+  'backup.code_template',
+  // M20 U8a: an engine's global scripts and its configuration map, whole (no target id).
+  'backup.global_scripts',
+  'backup.configuration_map',
+] as const;
 export type BackupCommand = (typeof BACKUP_COMMANDS)[number];
 
 export const isBackupCommand = (tool: string): tool is BackupCommand =>
   (BACKUP_COMMANDS as readonly string[]).includes(tool);
 
-/** What a backup holds: a whole channel, or one code template. */
-export const BACKUP_KINDS = ['channel', 'code_template'] as const;
+/**
+ * What a backup holds: a whole channel, one code template, or (M20 U8a) an engine's four
+ * global scripts or its whole configuration map. The last two belong to the engine only:
+ * they have no channel row and no template id (0105).
+ */
+export const BACKUP_KINDS = [
+  'channel',
+  'code_template',
+  'global_scripts',
+  'configuration_map',
+] as const;
 export type BackupKind = (typeof BACKUP_KINDS)[number];
 
+/** M20 U8a: the kinds that belong to the engine itself. */
+export const ENGINE_BACKUP_KINDS = ['global_scripts', 'configuration_map'] as const;
+export type EngineBackupKind = (typeof ENGINE_BACKUP_KINDS)[number];
+export const isEngineBackupKind = (kind: string): kind is EngineBackupKind =>
+  (ENGINE_BACKUP_KINDS as readonly string[]).includes(kind);
+
 export const backupKindOf = (command: BackupCommand): BackupKind =>
-  command === 'backup.channel' ? 'channel' : 'code_template';
+  command.slice('backup.'.length) as BackupKind;
 export const backupCommandOf = (kind: BackupKind): BackupCommand =>
-  kind === 'channel' ? 'backup.channel' : 'backup.code_template';
+  `backup.${kind}` as BackupCommand;
 
 export const BACKUP_LIMITS = {
   /**
@@ -49,6 +70,9 @@ const uuid = z
 export const backupArgsSchemas = {
   'backup.channel': z.strictObject({ channel_id: uuid }),
   'backup.code_template': z.strictObject({ code_template_id: uuid }),
+  // M20 U8a: the engine is the target; the frame names no id.
+  'backup.global_scripts': z.strictObject({}),
+  'backup.configuration_map': z.strictObject({}),
 } as const;
 
 /**
@@ -112,6 +136,38 @@ export type RollbackArgs = z.infer<typeof rollbackArgsSchema>;
  */
 export const ROLLBACK_CONFLICT = 'revision_conflict';
 export const ROLLBACK_CONFLICT_SENTENCE = 'the channel changed while rolling back; try again';
+
+/**
+ * M20 U8a: a person's rollback of an engine's global scripts or configuration map from a
+ * stored backup. The same path as `channel.rollback` (D-81: a person only; D-86): the row
+ * holds `{ backupId, preBackupId, reason }`, the hub opens the backup at dispatch and the
+ * stored text rides only inside the signed frame. These kinds have no revision: the frame
+ * carries `expected_sha256`, the digest (engine-connector engine-settings.ts) of the
+ * person's own backup made just before. Another digest on the engine: nothing is sent.
+ */
+export const ENGINE_ROLLBACK_TOOLS = [
+  'global_scripts.rollback',
+  'configuration_map.rollback',
+] as const;
+export type EngineRollbackTool = (typeof ENGINE_ROLLBACK_TOOLS)[number];
+export const isEngineRollbackTool = (tool: string): tool is EngineRollbackTool =>
+  (ENGINE_ROLLBACK_TOOLS as readonly string[]).includes(tool);
+/** Every rollback: a channel's and the two of an engine. */
+export const isRollbackTool = (tool: string): boolean =>
+  tool === ROLLBACK_TOOL || isEngineRollbackTool(tool);
+export const engineRollbackKindOf = (tool: EngineRollbackTool): EngineBackupKind =>
+  tool === 'global_scripts.rollback' ? 'global_scripts' : 'configuration_map';
+
+const sha256Hex = z.string().regex(/^[0-9a-f]{64}$/);
+
+/** The arguments of a signed engine rollback frame. Strict: anything else is `bad_args`. */
+export const engineRollbackArgsSchema = z.strictObject({
+  /** The stored text, exactly as the engine gave it for the backup (JSON). */
+  definition: z.string().min(2).max(BACKUP_LIMITS.maxDefinitionBytes),
+  /** The digest of the person's backup made just before the rollback. */
+  expected_sha256: sha256Hex,
+});
+export type EngineRollbackArgs = z.infer<typeof engineRollbackArgsSchema>;
 
 /** Why a rollback failed after it was accepted. Fixed codes, never engine text. */
 export const ROLLBACK_FAILURE_CODES = [

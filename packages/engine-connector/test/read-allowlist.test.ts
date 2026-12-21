@@ -83,6 +83,8 @@ describe('read allow-list, generated from the catalogue', () => {
       'update-channel',
       // M10 AC6b2a: the PUT of an agent's code template update.
       'update-code-template',
+      'update-global-scripts',
+      'update-configuration-map',
       'create-channel',
       // M10 AC6b1: an agent's enable, initial state, reprocess and clear statistics.
       'set-channel-enabled',
@@ -170,8 +172,62 @@ describe('read allow-list, generated from the catalogue', () => {
     }
   });
 
-  it('has 21 read commands', () => {
-    expect(Object.keys(READ_CATALOGUE)).toHaveLength(21);
+  it('has 23 read commands (M20 adds read.channel_definition, U3a, and read.message_list, U6)', () => {
+    expect(Object.keys(READ_CATALOGUE)).toHaveLength(23);
+  });
+
+  it('M20 U6: the message list call takes system-field filters only, content always excluded', () => {
+    const path = `/api/channels/${CH}/messages`;
+    const page = { includeContent: 'false', offset: '0', limit: '51' };
+    const ok: Record<string, string>[] = [
+      page,
+      { ...page, status: 'SENT' },
+      { ...page, includedMetaDataId: '2' },
+      { ...page, startDate: '2026-12-01T00:00:00.000+0000' },
+      { ...page, endDate: '2026-12-02T00:00:00.000+0000' },
+      { ...page, minMessageId: '10', maxMessageId: '20' },
+      { ...page, limit: '101', offset: '10000' },
+    ];
+    for (const query of ok) {
+      expect(open.check({ method: 'GET', path, query }).id, JSON.stringify(query)).toBe(
+        'read-message-list',
+      );
+      // Not sensitive: allowed with no sensitive read turned on.
+      expect(closed.check({ method: 'GET', path, query }).id).toBe('read-message-list');
+    }
+    const refused: Record<string, string>[] = [
+      { ...page, includeContent: 'true' },
+      { offset: '0', limit: '51' },
+      { ...page, limit: '0' },
+      { ...page, limit: '102' },
+      { ...page, offset: '100000' },
+      { ...page, status: 'ALL' },
+      { ...page, includedMetaDataId: '1000' },
+      { ...page, startDate: '2026-12-01' },
+      { ...page, startDate: '2026-12-01T00:00:00.000Z' },
+      { ...page, minMessageId: '-1' },
+      // No search key of any kind: text, content, maps, errors, metadata, attachments.
+      { ...page, textSearch: 'x' },
+      { ...page, textSearchRegex: 'false' },
+      { ...page, rawContentSearch: 'x' },
+      { ...page, sentContentSearch: 'x' },
+      { ...page, channelMapContentSearch: 'x' },
+      { ...page, processingErrorContentSearch: 'x' },
+      { ...page, metaDataSearch: 'x' },
+      { ...page, metaDataCaseInsensitiveSearch: 'x' },
+      { ...page, textSearchMetaDataColumn: 'x' },
+      { ...page, attachment: 'true' },
+      { ...page, error: 'true' },
+      { ...page, serverId: 'x' },
+      { ...page, excludedMetaDataId: '1' },
+      { ...page, minOriginalId: '1' },
+      { ...page, minSendAttempts: '1' },
+    ];
+    for (const query of refused) {
+      expect(() => open.check({ method: 'GET', path, query }), JSON.stringify(query)).toThrow(
+        RuntimeAllowListError,
+      );
+    }
   });
 
   it('accepts the sample request of every read call', () => {
@@ -213,7 +269,8 @@ describe('read allow-list, generated from the catalogue', () => {
       {
         method: 'GET',
         path: `/api/channels/${CH}/messages`,
-        query: { status: 'SENT', includeContent: 'false', offset: '0', limit: '20' },
+        // M20 U6: SENT is a valid message list filter now; a status Mirth does not have is not.
+        query: { status: 'ALL', includeContent: 'false', offset: '0', limit: '20' },
       },
       {
         method: 'GET',
@@ -223,7 +280,8 @@ describe('read allow-list, generated from the catalogue', () => {
       {
         method: 'GET',
         path: `/api/channels/${CH}/messages`,
-        query: { status: 'ERROR', includeContent: 'false', offset: '0', limit: '101' },
+        // M20 U6: the message list asks for up to 101 (one more than its page); 102 never.
+        query: { status: 'ERROR', includeContent: 'false', offset: '0', limit: '102' },
       },
       {
         method: 'GET',
@@ -434,6 +492,8 @@ describe('read allow-list, generated from the catalogue', () => {
       // A person's rollback: the one call that changes a definition. No query, so no override.
       'PUT /api/channels/{channelId} {}',
       'PUT /api/codeTemplates/{codeTemplateId} {}',
+      'PUT /api/server/globalScripts {}',
+      'PUT /api/server/configurationMap {}',
       // M10 AC6b2b: an agent's import of a new channel. No query at all.
       'POST /api/channels {}',
       // M10 AC6b1: an agent's tier 3 and 4 changes.

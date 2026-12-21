@@ -858,6 +858,141 @@
         }
       }
     },
+    "read-message-list": {
+      "_note": "M20 U6, made up. Shape of the recorded b20 message search; every value starting FAKE- is planted content, a planted custom metadata value or planted error text, as an engine that ignored includeContent=false might send. None may reach a result, a log line or a hub frame.",
+      "status": 200,
+      "body": {
+        "list": {
+          "message": [
+            {
+              "messageId": 12,
+              "serverId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+              "channelId": "11111111-2222-4333-8444-555555555555",
+              "receivedDate": { "time": 1765390200000, "timezone": "America/New_York" },
+              "processed": true,
+              "attachments": [{ "id": "FAKE-LIST-ATTACHMENT-ID", "content": "RkFLRS1MSVNULUFUVEFDSE1FTlQ=" }],
+              "connectorMessages": {
+                "@class": "linked-hash-map",
+                "entry": [
+                  {
+                    "int": 1,
+                    "connectorMessage": {
+                      "messageId": 12,
+                      "metaDataId": 1,
+                      "channelId": "11111111-2222-4333-8444-555555555555",
+                      "channelName": "Made-up feed",
+                      "connectorName": "To made-up system",
+                      "serverId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+                      "receivedDate": { "time": 1765390200100, "timezone": "America/New_York" },
+                      "status": "SENT",
+                      "errorCode": 0,
+                      "sendAttempts": 1,
+                      "sendDate": { "time": 1765390200200, "timezone": "America/New_York" },
+                      "responseDate": { "time": 1765390200300, "timezone": "America/New_York" },
+                      "encoded": { "contentType": "ENCODED", "content": "FAKE-LIST-ENCODED-CONTENT", "dataType": "RAW" },
+                      "sent": { "contentType": "SENT", "content": "FAKE-LIST-SENT-CONTENT", "dataType": "RAW" },
+                      "response": { "contentType": "RESPONSE", "content": "FAKE-LIST-RESPONSE-CONTENT", "dataType": "RAW" },
+                      "connectorMapContent": { "encrypted": false, "content": { "@class": "map", "entry": { "string": ["k", "FAKE-LIST-CONNECTOR-MAP"] } } },
+                      "metaDataMap": { "entry": [{ "string": ["PATIENT_NAME", "FAKE-LIST-METADATA-NAME"] }, { "string": ["MRN", "FAKE-LIST-METADATA-MRN"] }] },
+                      "chainId": 0,
+                      "orderId": 1
+                    }
+                  },
+                  {
+                    "int": 0,
+                    "connectorMessage": {
+                      "messageId": 12,
+                      "metaDataId": 0,
+                      "channelId": "11111111-2222-4333-8444-555555555555",
+                      "channelName": "Made-up feed",
+                      "connectorName": "Source",
+                      "serverId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+                      "receivedDate": { "time": 1765390200000, "timezone": "America/New_York" },
+                      "status": "TRANSFORMED",
+                      "errorCode": 0,
+                      "sendAttempts": 0,
+                      "raw": { "contentType": "RAW", "content": "FAKE-LIST-RAW-CONTENT", "dataType": "RAW" },
+                      "transformed": { "contentType": "TRANSFORMED", "content": "FAKE-LIST-TRANSFORMED-CONTENT", "dataType": "XML" },
+                      "sourceMapContent": { "encrypted": false, "content": { "@class": "map", "entry": { "string": ["k", "FAKE-LIST-SOURCE-MAP"] } } },
+                      "channelMapContent": { "encrypted": false, "content": { "@class": "map", "entry": { "string": ["k", "FAKE-LIST-CHANNEL-MAP"] } } },
+                      "responseMapContent": { "encrypted": false, "content": "FAKE-LIST-RESPONSE-MAP" },
+                      "metaDataMap": { "entry": { "string": ["SOURCE", "FAKE-LIST-METADATA-SOURCE"] } },
+                      "chainId": 0,
+                      "orderId": 0
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "messageId": 11,
+              "serverId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+              "channelId": "11111111-2222-4333-8444-555555555555",
+              "receivedDate": { "time": 1765390100000, "timezone": "America/New_York" },
+              "processed": true,
+              "connectorMessages": {
+                "@class": "linked-hash-map",
+                "entry": [
+                  {
+                    "int": 0,
+                    "connectorMessage": {
+                      "messageId": 11,
+                      "metaDataId": 0,
+                      "connectorName": "Source",
+                      "receivedDate": { "time": 1765390100000, "timezone": "America/New_York" },
+                      "status": "TRANSFORMED",
+                      "errorCode": 0,
+                      "sendAttempts": 0,
+                      "metaDataMap": null
+                    }
+                  },
+                  {
+                    "int": 1,
+                    "connectorMessage": {
+                      "messageId": 11,
+                      "metaDataId": 1,
+                      "connectorName": "To made-up system",
+                      "receivedDate": { "time": 1765390100100, "timezone": "America/New_York" },
+                      "status": "ERROR",
+                      "errorCode": 5,
+                      "sendAttempts": 3,
+                      "sendDate": { "time": 1765390100400, "timezone": "America/New_York" },
+                      "processingError": "FAKE-LIST-ERROR-TEXT connection refused",
+                      "processingErrorContent": { "encrypted": false, "content": "FAKE-LIST-PROCESSING-ERROR" },
+                      "postProcessorErrorContent": { "encrypted": false, "content": "FAKE-LIST-POSTPROCESSOR-ERROR" },
+                      "responseErrorContent": { "encrypted": false, "content": "FAKE-LIST-RESPONSE-ERROR" },
+                      "responseError": "FAKE-LIST-RESPONSE-ERROR-TEXT",
+                      "metaDataMap": { "entry": { "string": ["SOURCE", "FAKE-LIST-METADATA-VALUE"] } }
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "messageId": 10,
+              "serverId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+              "channelId": "11111111-2222-4333-8444-555555555555",
+              "receivedDate": { "time": 1765390000000, "timezone": "America/New_York" },
+              "processed": false,
+              "connectorMessages": {
+                "@class": "linked-hash-map",
+                "entry": {
+                  "int": 0,
+                  "connectorMessage": {
+                    "messageId": 10,
+                    "metaDataId": 0,
+                    "connectorName": "Source",
+                    "receivedDate": { "time": 1765390000000, "timezone": "America/New_York" },
+                    "status": "FAKE-LIST-STATUS",
+                    "metaDataMap": null
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
     "read-global-map": {
       "status": 200,
       "body": "<map>\n  <entry>\n    <string>lastRun</string>\n    <string>1765400000000</string>\n  </entry>\n  <entry>\n    <string>partnerKey</string>\n    <string>FAKE-MAP-VALUE-SECRET</string>\n  </entry>\n  <entry>\n    <string>ready</string>\n    <boolean>true</boolean>\n  </entry>\n</map>"

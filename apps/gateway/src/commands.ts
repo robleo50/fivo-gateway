@@ -14,6 +14,9 @@ import {
   runChannelImport,
   runChannelRollback,
   runDefinitionUpdate,
+  runSettingsRollback,
+  runSettingsUpdate,
+  SettingsError,
 } from '@fivo/engine-connector';
 import type { UpdateTarget } from '@fivo/engine-connector';
 import type { ControlAction, EngineSession } from '@fivo/engine-connector';
@@ -34,6 +37,10 @@ import {
   ROLLBACK_CONFLICT_SENTENCE,
   ROLLBACK_TOOL,
   rollbackArgsSchema,
+  engineRollbackArgsSchema,
+  engineRollbackKindOf,
+  isEngineRollbackTool,
+  isEngineUpdateTool,
   runTlsProbeArgsSchema,
   HALT_TOOL,
   RUN_TLS_PROBE_TOOL,
@@ -211,6 +218,8 @@ export class CommandRunner {
         outcome = { status: 'ok', data: await this.#deps.readStatus(command.engine_id) };
       } else if (command.tool === ROLLBACK_TOOL) {
         outcome = await this.#rollback(command, command.engine_id);
+      } else if (isEngineRollbackTool(command.tool) || isEngineUpdateTool(command.tool)) {
+        outcome = await this.#settings(command, command.engine_id);
       } else if (isUpdateTool(command.tool)) {
         outcome = await this.#update(command, command.engine_id);
       } else if (command.tool === IMPORT_TOOL) {
@@ -329,6 +338,14 @@ export class CommandRunner {
       if (command.issued_by === 'agent') return refuse('tool_not_allowed');
       if (!engine.controls_enabled) return refuse('controls_disabled');
       if (!rollbackArgsSchema.safeParse(command.args).success) return refuse('bad_args');
+      return { command };
+    }
+    // M20 U8a: a person's rollback of an engine's global scripts or configuration map. The
+    // checks of `channel.rollback`: never an agent's, controls on, strict arguments.
+    if (isEngineRollbackTool(command.tool)) {
+      if (command.issued_by !== undefined) return refuse('tool_not_allowed');
+      if (!engine.controls_enabled) return refuse('controls_disabled');
+      if (!engineRollbackArgsSchema.safeParse(command.args).success) return refuse('bad_args');
       return { command };
     }
     // M10 AC6b2a: an agent's update of a channel's code or of a code template. Never a
@@ -512,6 +529,86 @@ export class CommandRunner {
       return { status: 'failed', reason: UPDATE_CONFLICT };
     }
     return { status: 'ok' };
+  }
+
+  /**
+   * M20 U8a: an agent's write of an engine's global scripts or configuration map, or a
+   * person's rollback of either (engine-connector engine-settings.ts). Mirth keeps no
+   * revision for these: the engine is read first and nothing is sent when its digest is not
+   * the expected one (`failed revision_conflict`). An agent's placeholders are restored from
+   * that read; one the engine has nothing for ends `failed placeholder_unknown`. The PUT is
+   * sent once, never retried. No script, no value and no answer of the engine is logged or
+   * put in the result: the result carries only the new view digest (what the next read shows).
+   */
+  async #settings(
+    command: CommandBody,
+    engineId: string,
+  ): Promise<Omit<Payload<'result'>, 'command_id' | 'at'>> {
+    const { hubNow, log } = this.#deps;
+    const rollback = isEngineRollbackTool(command.tool);
+    // The check again, where the call is made: an update only as an agent's, a rollback
+    // never as one.
+    if (rollback ? command.issued_by !== undefined : command.issued_by !== 'agent') {
+      return { status: 'refused', reason: 'tool_not_allowed' };
+    }
+    const session = this.#deps.session(engineId);
+    if (session === undefined) return { status: 'failed', reason: 'engine_not_ready' };
+    const limits = { maxDefinitionBytes: BACKUP_LIMITS.maxDefinitionBytes };
+    let run: () => Promise<{ updated: boolean; viewSha256?: string }>;
+    if (isEngineRollbackTool(command.tool)) {
+      const args = engineRollbackArgsSchema.safeParse(command.args);
+      if (!args.success) return { status: 'refused', reason: 'bad_args' };
+      const kind = engineRollbackKindOf(command.tool);
+      run = () =>
+        runSettingsRollback(session, kind, args.data.definition, args.data.expected_sha256, limits);
+    } else if (command.tool === 'global_scripts.update') {
+      const args = updateArgsSchemas['global_scripts.update'].safeParse(command.args);
+      if (!args.success) return { status: 'refused', reason: 'bad_args' };
+      run = () =>
+        runSettingsUpdate(
+          session,
+          { kind: 'global_scripts', scripts: args.data.scripts },
+          { sha256: args.data.expected_sha256, viewSha256: args.data.expected_view_sha256 },
+          limits,
+        );
+    } else {
+      const args = updateArgsSchemas['configuration_map.update'].safeParse(command.args);
+      if (!args.success) return { status: 'refused', reason: 'bad_args' };
+      run = () =>
+        runSettingsUpdate(
+          session,
+          { kind: 'configuration_map', entries: args.data.entries },
+          { sha256: args.data.expected_sha256, viewSha256: args.data.expected_view_sha256 },
+          limits,
+        );
+    }
+    if (this.#cancelled.has(command.id)) return { status: 'cancelled' };
+    // Commands that change an engine never run late.
+    if (command.deadline <= hubNow()) return { status: 'refused', reason: 'deadline_passed' };
+    const event = rollback ? 'rollback.failed' : 'update.failed';
+    let answer: { updated: boolean; viewSha256?: string };
+    try {
+      answer = await run();
+    } catch (error) {
+      // A fixed code only: an error here could otherwise carry engine text.
+      const code =
+        error instanceof SettingsError
+          ? error.code === 'bad_definition'
+            ? 'bad_definition'
+            : error.code
+          : 'engine_error';
+      log.warn(event, { command_id: command.id, code });
+      return { status: 'failed', reason: code };
+    } finally {
+      this.#deps.afterControl(engineId);
+    }
+    if (!answer.updated) {
+      log.warn(event, { command_id: command.id, code: UPDATE_CONFLICT });
+      return { status: 'failed', reason: UPDATE_CONFLICT };
+    }
+    return answer.viewSha256 === undefined
+      ? { status: 'ok' }
+      : { status: 'ok', data: { digest: answer.viewSha256 } };
   }
 
   /**

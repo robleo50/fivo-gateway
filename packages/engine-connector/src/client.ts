@@ -211,6 +211,8 @@ const CONTENT_TYPES = {
   'channel-xml': 'application/xml',
   'channel-json': 'application/json',
   'code-template-json': 'application/json',
+  'global-scripts-json': 'application/json',
+  'configuration-map-json': 'application/json',
   'message-text': 'text/plain',
   'connector-map-xml': 'application/xml',
   'tls-store-json': 'application/json',

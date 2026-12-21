@@ -85,6 +85,10 @@ export const UPDATE_CHANNEL_CALL = 'update-channel';
 export const CREATE_CHANNEL_CALL = 'create-channel';
 /** M10 AC6b2a: the one call that changes a code template: an agent's update. */
 export const UPDATE_CODE_TEMPLATE_CALL = 'update-code-template';
+/** M20 U8a: the one call that writes an engine's global scripts. */
+export const UPDATE_GLOBAL_SCRIPTS_CALL = 'update-global-scripts';
+/** M20 U8a: the one call that writes an engine's configuration map. */
+export const UPDATE_CONFIGURATION_MAP_CALL = 'update-configuration-map';
 
 const RUNTIME: readonly AllowedCall[] = [
   entry('login', 'POST', '/api/users/_login', {}, json, 'login-form'),
@@ -120,6 +124,26 @@ const RUNTIME: readonly AllowedCall[] = [
     {},
     json,
     'code-template-json',
+  ),
+  // M20 U8a: an agent's `global_scripts.update` and `configuration_map.update`, and a
+  // person's rollback of either. PUT /server/globalScripts and PUT /server/configurationMap
+  // take no query at all (Mirth 4.5.2 OpenAPI document). JSON body. Sent once, only after the
+  // gateway read the same path and both digests matched (engine-settings.ts).
+  entry(
+    UPDATE_GLOBAL_SCRIPTS_CALL,
+    'PUT',
+    '/api/server/globalScripts',
+    {},
+    json,
+    'global-scripts-json',
+  ),
+  entry(
+    UPDATE_CONFIGURATION_MAP_CALL,
+    'PUT',
+    '/api/server/configurationMap',
+    {},
+    json,
+    'configuration-map-json',
   ),
   // M10 AC6b2b: an agent's `channel.import`, read from the engine's OpenAPI document (Mirth
   // 4.5.2): POST /channels (`createChannel`), which takes no parameter at all: no query, so

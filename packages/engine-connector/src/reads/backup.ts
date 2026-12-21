@@ -7,6 +7,7 @@
  */
 import { BACKUP_CATALOGUE, READ_CALLS } from '../read-calls';
 import type { BackupName } from '../read-calls';
+import { SettingsError, readSettings } from '../engine-settings';
 import { channelOf } from './channel';
 import { int, str, unwrap } from './mirth-json';
 import { ReadError } from './run';
@@ -17,7 +18,8 @@ export interface BackupLimits {
 }
 
 export interface BackupAnswer {
-  kind: 'channel' | 'code_template';
+  kind: 'channel' | 'code_template' | 'global_scripts' | 'configuration_map';
+  /** M20 U8a: empty for an engine's kinds; the gateway puts the engine's id there. */
   id: string;
   revision: number | null;
   definition: string;
@@ -34,6 +36,23 @@ export async function runBackup(
   args: Record<string, unknown>,
   limits: BackupLimits,
 ): Promise<BackupAnswer> {
+  // M20 U8a: an engine's global scripts or configuration map. No id, no revision.
+  if (name === 'backup.global_scripts' || name === 'backup.configuration_map') {
+    const kind = name === 'backup.global_scripts' ? 'global_scripts' : 'configuration_map';
+    try {
+      const definition = await readSettings(transport, kind, limits);
+      return { kind, id: '', revision: null, definition };
+    } catch (error) {
+      if (error instanceof SettingsError) {
+        throw new ReadError(
+          error.code === 'placeholder_unknown' || error.code === 'bad_definition'
+            ? 'bad_answer'
+            : error.code,
+        );
+      }
+      throw error;
+    }
+  }
   const channel = name === 'backup.channel';
   const [key] = BACKUP_CATALOGUE[name];
   const call = READ_CALLS[key];

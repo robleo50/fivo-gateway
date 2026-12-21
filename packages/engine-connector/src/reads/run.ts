@@ -12,6 +12,12 @@ import { READ_CALLS, READ_CATALOGUE } from '../read-calls';
 import type { ReadCallKey, ReadName } from '../read-calls';
 import { channelCode, channelDetails, channelOf, connectorsOf, templateCodeSlot } from './channel';
 import type { ConnectorCounters } from './channel';
+import {
+  configurationMapViewSha256,
+  globalScriptsViewSha256,
+  parseConfigurationMap,
+  parseGlobalScripts,
+} from '../engine-settings';
 import { MASK, codeField, maskText, textField } from './mask';
 import {
   bool,
@@ -30,6 +36,7 @@ import {
 } from './mirth-json';
 import { novamapStore } from './certificates';
 import { ReadError } from './errors';
+import { runChannelDefinitionRead } from './definition';
 import type { ReadErrorCode } from './errors';
 import { INVENTORY_DETAIL_CALLS, INVENTORY_LIST_CALLS } from './inventory';
 import type { FactsReader } from './inventory';
@@ -44,6 +51,8 @@ export interface ReadLimits {
   maxContentChars: number;
   maxAnswerBytes: number;
   maxDefinitionBytes: number;
+  /** M20 U3a: the largest definition `read.channel_definition` returns (the backup limit). */
+  maxDefinitionReadBytes?: number;
 }
 
 export interface ReadTransport {
@@ -400,18 +409,23 @@ const GLOBAL_SCRIPTS: Record<string, 'deploy' | 'undeploy' | 'preprocessor' | 'p
 };
 
 async function globalScripts(r: Reader) {
-  const entries = mapEntries(await r.json('globalScripts'));
+  const body = await r.json('globalScripts');
+  const entries = mapEntries(body);
   const scripts = entries
     .filter((entry) => GLOBAL_SCRIPTS[entry.key] !== undefined)
     .map((entry) => ({
       name: GLOBAL_SCRIPTS[entry.key] as 'deploy' | 'undeploy' | 'preprocessor' | 'postprocessor',
       ...codeField(entry.value, r.limits.maxCodeChars),
     }));
-  return { scripts };
+  // M20 U8a: the digest of what is shown (masked), for a write; none when a script is cut.
+  const cut = scripts.some((script) => script.truncated);
+  return { scripts, digest: cut ? null : globalScriptsViewSha256(parseGlobalScripts(body)) };
 }
 
 async function configurationMap(r: Reader) {
-  const entries = mapEntries(await r.json('configurationMap'));
+  const body = await r.json('configurationMap');
+  const entries = mapEntries(body);
+  let cutComment = false;
   let masked = 0;
   const built = entries.map((entry) => {
     const property = obj(entry.value);
@@ -422,6 +436,12 @@ async function configurationMap(r: Reader) {
         ? textField(property.comment, r.limits.maxTextChars)
         : undefined;
     masked += comment?.masked ?? 0;
+    if (
+      typeof property.comment === 'string' &&
+      maskText(property.comment).text.length > r.limits.maxTextChars
+    ) {
+      cutComment = true;
+    }
     return {
       key: entry.key.slice(0, 255),
       comment: comment?.text ?? null,
@@ -429,7 +449,15 @@ async function configurationMap(r: Reader) {
     };
   });
   const limited = limitItems(built, r.limits.maxItems);
-  return { entries: limited.values, masked, truncated: limited.truncated };
+  // M20 U8a: the digest of what is shown (keys, masked comments, whether a value is set),
+  // for a write; none when the list or a comment or a key is cut. Never over a value.
+  const cut = limited.truncated || cutComment || entries.some((entry) => entry.key.length > 255);
+  return {
+    entries: limited.values,
+    masked,
+    truncated: limited.truncated,
+    digest: cut ? null : configurationMapViewSha256(parseConfigurationMap(body)),
+  };
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -927,6 +955,64 @@ async function messageContent(r: Reader, args: Args) {
 }
 
 /**
+ * M20 U6: one page of a channel's messages, metadata only. The answer is built from the
+ * named fields below and nothing else: content (excluded in the request as well), the map
+ * and error content holders, error texts, attachments and custom metadata values
+ * (`metaDataMap`) are never read. The error flag comes from the error code bits and the
+ * status, never from an error text.
+ */
+async function messageList(r: Reader, args: Args) {
+  const channelId = String(args.channel_id);
+  const limit = Math.min(Math.max(1, int(args.limit) ?? 50), r.limits.maxPage);
+  const offset = Math.max(0, int(args.offset) ?? 0);
+  const query: Record<string, string> = {
+    offset: String(offset),
+    // One more than the page, to know whether another page follows.
+    limit: String(limit + 1),
+  };
+  const status = str(args.status, 16);
+  if (status !== null && STATUSES.includes(status)) query.status = status;
+  const metaDataId = int(args.meta_data_id);
+  if (metaDataId !== null) query.includedMetaDataId = String(metaDataId);
+  const from = typeof args.received_from === 'string' ? Date.parse(args.received_from) : NaN;
+  const to = typeof args.received_to === 'string' ? Date.parse(args.received_to) : NaN;
+  if (Number.isFinite(from)) query.startDate = iso(from);
+  if (Number.isFinite(to)) query.endDate = iso(to);
+  const minId = int(args.min_message_id);
+  const maxId = int(args.max_message_id);
+  if (minId !== null) query.minMessageId = String(minId);
+  if (maxId !== null) query.maxMessageId = String(maxId);
+  const found = items(await r.json('messageList', { channelId }, query), 'message').map(obj);
+  const messages = found.slice(0, limit).map((message) => {
+    const connectors = list(obj(message.connectorMessages).entry)
+      .map((entry) => obj(obj(entry).connectorMessage))
+      .map((connector) => {
+        const state = str(connector.status, 16);
+        const known = state !== null && STATUSES.includes(state) ? state : null;
+        return {
+          meta_data_id: count(connector.metaDataId),
+          connector: str(connector.connectorName),
+          status: known,
+          error: (int(connector.errorCode) ?? 0) > 0 || known === 'ERROR',
+          send_attempts:
+            int(connector.sendAttempts) === null ? null : count(connector.sendAttempts),
+          sent_at: time(connector.sendDate),
+        };
+      })
+      .sort((a, b) => a.meta_data_id - b.meta_data_id)
+      .slice(0, 200);
+    return {
+      message_id: count(message.messageId),
+      server_id: str(message.serverId, 64),
+      received_at: time(message.receivedDate),
+      processed: bool(message.processed),
+      connectors,
+    };
+  });
+  return { messages, limit, offset, hasMore: found.length > limit };
+}
+
+/**
  * A reader for the inventory sync (M11 IS1): the calls of the list read, or the one call of
  * a channel detail read. No other call has a path through it.
  */
@@ -941,6 +1027,24 @@ export function inventoryReader(
 /** M13 CC4: the reader of the access pass: users, events and the pruner's settings only. */
 export function accessReader(transport: ReadTransport, limits: ReadLimits): AccessReader {
   return new Reader(transport, limits, ACCESS_CALLS);
+}
+
+/**
+ * M20 U3a: the whole definition, masked (definition.ts), with the engine's version. The
+ * definition limit is the backup's (`limits.maxDefinitionReadBytes`).
+ */
+async function channelDefinitionRead(
+  transport: ReadTransport,
+  r: Reader,
+  args: Args,
+  limits: ReadLimits,
+): Promise<Record<string, unknown>> {
+  const engineVersion = (await r.text('serverVersion')).trim().slice(0, 64);
+  if (engineVersion === '') throw new ReadError('bad_answer');
+  const answer = await runChannelDefinitionRead(transport, String(args.channel_id), engineVersion, {
+    maxDefinitionBytes: limits.maxDefinitionReadBytes ?? limits.maxDefinitionBytes,
+  });
+  return { ...answer };
 }
 
 /**
@@ -998,5 +1102,9 @@ export async function runRead(
       return analyzeChannel(r, args, now);
     case 'read.message_content':
       return messageContent(r, args);
+    case 'read.channel_definition':
+      return channelDefinitionRead(transport, r, args, limits);
+    case 'read.message_list':
+      return messageList(r, args);
   }
 }

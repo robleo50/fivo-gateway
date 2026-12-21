@@ -63,6 +63,8 @@ export * from './alert-rules';
 export * from './engine-reads';
 // M10 AC2b: the 21 read tools on /mcp (names, inputs, outputs, text, refusals).
 export * from './engine-read-tools';
+// M20 U1: the same reads for signed-in people (route params and answers).
+export * from './people-engine-reads';
 // M10 AC5: backup commands (whole definitions, gateway -> hub only, encrypted at the hub).
 export * from './engine-backups';
 // M10 AC6b1: enable, initial state, reprocess and clear statistics (agents only).

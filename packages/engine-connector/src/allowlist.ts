@@ -7,6 +7,9 @@ export type BodyKind =
   | 'channel-json'
   // M10 AC6b2a: the body of an agent's code template update.
   | 'code-template-json'
+  // M20 U8a: the bodies of an engine's global scripts and configuration map writes.
+  | 'global-scripts-json'
+  | 'configuration-map-json'
   | 'message-text'
   // M10 AC6b1: the body of clear statistics, exactly one channel id (runtime-allowlist.ts).
   | 'connector-map-xml'

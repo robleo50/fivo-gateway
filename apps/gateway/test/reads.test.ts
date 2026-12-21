@@ -1,5 +1,5 @@
 /**
- * M10 AC2a: the 21 live reads on the gateway. Every read runs against a fake engine session
+ * M10 AC2a: the 21 live reads on the gateway (22 with M20 U6's message list). Every read runs against a fake engine session
  * whose answers come from the recorded probe shapes where they exist and from the synthetic
  * fixture otherwise (packages/engine-connector/test/fixtures/reads-4.5.2/synthetic.json).
  * Every call passes the real runtime allow-list. Planted fake secrets (all spelled with
@@ -51,6 +51,8 @@ const RECORDED: Record<string, string> = {
   'read-channel-ids-and-names': 'mirth-4.5.2/phase-b/b03-channel-ids-before.json',
   // The probe's message search (includeContent=false); the error list adds status=ERROR.
   'read-error-messages': 'mirth-4.5.2/phase-b/b20-message-search.json',
+  // M20 U6: the message list is the same search with system-field filters.
+  'read-message-list': 'mirth-4.5.2/phase-b/b20-message-search.json',
 };
 
 function recordedBody(callId: string): string {
@@ -140,6 +142,7 @@ const RUNS: [ReadCommand, Record<string, unknown>][] = [
   ['read.channel_map', { channel_id: CH }],
   ['read.analyze_channel', { channel_id: CH }],
   ['read.message_content', { channel_id: CH, message_id: 9 }],
+  ['read.message_list', { channel_id: CH }],
 ];
 
 async function read(
@@ -156,12 +159,15 @@ async function read(
 }
 
 describe('the read catalogue', () => {
-  it('names the same 21 reads in the protocol and in the connector', () => {
-    expect(READ_COMMANDS).toHaveLength(21);
+  it('names the same 23 reads in the protocol and in the connector', () => {
+    expect(READ_COMMANDS).toHaveLength(23);
     expect([...READ_COMMANDS].sort()).toEqual([...READ_NAMES].sort());
-    expect(ENGINE_READS.map((entry) => entry.tool)).toHaveLength(21);
-    expect(new Set(ENGINE_READS.map((entry) => entry.tool)).size).toBe(21);
-    expect(RUNS.map(([command]) => command).sort()).toEqual([...READ_COMMANDS].sort());
+    expect(ENGINE_READS.map((entry) => entry.tool)).toHaveLength(23);
+    expect(new Set(ENGINE_READS.map((entry) => entry.tool)).size).toBe(23);
+    // M20 U3a: read.channel_definition has its own tests (channel-definition.test.ts).
+    expect([...RUNS.map(([command]) => command), 'read.channel_definition'].sort()).toEqual(
+      [...READ_COMMANDS].sort(),
+    );
   });
 });
 

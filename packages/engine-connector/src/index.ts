@@ -91,10 +91,46 @@ export type { ReadErrorCode, ReadLimits, ReadTransport } from './reads/run';
 export { BACKUP_CATALOGUE } from './read-calls';
 export type { BackupName } from './read-calls';
 export { runBackup } from './reads/backup';
+export {
+  DEFINITION_MASK,
+  DEFINITION_MASKED_PATHS,
+  DEFINITION_MASKING,
+  maskChannelDefinition,
+  runChannelDefinitionRead,
+} from './reads/definition';
+export type { DefinitionReadAnswer, MaskedDefinition } from './reads/definition';
 // M10 AC6a: a person's rollback from a stored backup (the one call that changes a definition).
 export { RollbackError, runChannelRollback, runDefinitionUpdate } from './rollback';
 export type { RollbackAnswer, RollbackErrorCode, UpdateTarget } from './rollback';
 export { EditError, applyChannelEdits, applyTemplateEdit } from './edits';
+// M20 U8a: an engine's global scripts and configuration map.
+export {
+  GLOBAL_SCRIPT_KEYS,
+  SETTINGS_PATHS,
+  SettingsError,
+  configurationMapBody,
+  configurationMapSha256,
+  configurationMapViewSha256,
+  globalScriptsBody,
+  globalScriptsSha256,
+  globalScriptsViewSha256,
+  parseConfigurationMap,
+  parseGlobalScripts,
+  readSettings,
+  restoreConfigurationMap,
+  restoreGlobalScripts,
+  runSettingsRollback,
+  runSettingsUpdate,
+  settingsSha256,
+} from './engine-settings';
+export type {
+  MapEntry,
+  ScriptSet,
+  SettingsErrorCode,
+  SettingsKind,
+  SettingsUpdate,
+  SettingsWriteAnswer,
+} from './engine-settings';
 // M10 AC6b2b: an agent's import of a new channel (the one call that creates a channel).
 export { ImportError, readChannelDefinition, runChannelImport } from './import';
 export type { ChannelDefinitionFacts, ChannelDefinitionProblem, ImportErrorCode } from './import';

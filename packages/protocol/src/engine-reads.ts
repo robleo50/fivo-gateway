@@ -1,5 +1,6 @@
 /**
- * M10 slice AC2a: the 21 live read tools of the agent control note
+ * M10 slice AC2a: the 21 live read tools of the agent control note, and the reads M20 adds
+ * (`read.channel_definition`, U3a; `read.message_list`, U6)
  * (docs/design/m10-agent-control.md, section 5), as read commands on the gateway link.
  *
  * Each MCP tool `fivo_<x>` is one signed command `read.<x>` to the gateway. The gateway reads
@@ -13,6 +14,8 @@
  * D-51; D-11: content is never stored).
  */
 import { z } from 'zod';
+import { BACKUP_LIMITS } from './engine-backups';
+import type { GatewayFeature } from './gateway-labels';
 
 /** Limits the gateway enforces on every read. */
 export const READ_LIMITS = {
@@ -54,6 +57,8 @@ export const READ_FAILURE_CODES = [
   'bad_answer',
   'result_too_large',
   'not_installed',
+  /** M20 U3a: `read.channel_definition` only: the definition is over BACKUP_LIMITS. */
+  'definition_too_large',
 ] as const;
 export type ReadFailureCode = (typeof READ_FAILURE_CODES)[number];
 
@@ -67,6 +72,11 @@ const eventId = z.number().int().min(1).max(2_147_483_647);
 const metaDataId = z.number().int().min(0).max(999);
 /** Up to the end of year 9999, so the ISO date sent to the engine keeps its 4-digit year. */
 const epochMs = z.number().int().min(0).max(253_402_300_799_999);
+/** An ISO 8601 UTC time (`2026-12-20T13:00:00Z`, fractions allowed), from 1970 on. */
+const isoTime = z.iso
+  .datetime()
+  .refine((value) => Date.parse(value) >= 0, { message: 'must be 1970 or later' });
+const messageId = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 
 /** Mirth's message statuses, engine-neutral spelling. */
 export const MESSAGE_STATUSES = [
@@ -162,6 +172,37 @@ export const readArgsSchemas = {
     message_id: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
     meta_data_id: metaDataId.default(0),
   }),
+  'read.channel_definition': z.strictObject({ channel_id: uuid }),
+  /**
+   * M20 U6: one page of a channel's messages, metadata only. Filters are system fields only:
+   * there is no free-text, content or custom metadata search argument of any kind.
+   */
+  'read.message_list': z
+    .strictObject({
+      channel_id: uuid,
+      status: z.enum(MESSAGE_STATUSES).optional(),
+      meta_data_id: metaDataId.optional(),
+      received_from: isoTime.optional(),
+      received_to: isoTime.optional(),
+      min_message_id: messageId.optional(),
+      max_message_id: messageId.optional(),
+      limit: page.default(READ_LIMITS.defaultPage),
+      offset: z.number().int().min(0).max(READ_LIMITS.maxOffset).default(0),
+    })
+    .refine(
+      (args) =>
+        args.received_from === undefined ||
+        args.received_to === undefined ||
+        Date.parse(args.received_from) < Date.parse(args.received_to),
+      { message: 'received_from must be before received_to', path: ['received_from'] },
+    )
+    .refine(
+      (args) =>
+        args.min_message_id === undefined ||
+        args.max_message_id === undefined ||
+        args.min_message_id <= args.max_message_id,
+      { message: 'min_message_id must not be above max_message_id', path: ['min_message_id'] },
+    ),
 } as const;
 
 export type ReadCommand = keyof typeof readArgsSchemas;
@@ -173,6 +214,12 @@ export interface EngineReadEntry {
   command: ReadCommand;
   tier: 0 | 2;
   sensitive?: SensitiveRead;
+  /**
+   * A read added after M10: the gateway feature (GATEWAY_FEATURE_MINIMUMS) whose release
+   * first knows it. The hub refuses the read as `gateway_too_old`, and sends nothing, to a
+   * gateway that reports an older version (or no three-number version).
+   */
+  minGatewayFeature?: GatewayFeature;
 }
 
 export const ENGINE_READS: readonly EngineReadEntry[] = [
@@ -206,6 +253,20 @@ export const ENGINE_READS: readonly EngineReadEntry[] = [
     command: 'read.message_content',
     tier: 2,
     sensitive: 'message_content',
+  },
+  /** M20 U3a: the whole definition, secrets masked on the gateway. Tier 2 like channel code. */
+  {
+    tool: 'fivo_get_channel_definition',
+    command: 'read.channel_definition',
+    tier: 2,
+    minGatewayFeature: 'channel_definition',
+  },
+  // M20 U6: metadata only (system fields), so tier 0 like the message counts.
+  {
+    tool: 'fivo_list_messages',
+    command: 'read.message_list',
+    tier: 0,
+    minGatewayFeature: 'message_list',
   },
 ];
 
@@ -411,6 +472,15 @@ const codeTemplate = z.strictObject({
   ...maskedCode,
 });
 
+/**
+ * M20 U8a: the SHA-256 of what the read shows (masked, never a secret), for the write tools'
+ * `expectedDigest`. Null when the read is cut: a write from a cut read is never offered.
+ */
+const viewDigest = z
+  .string()
+  .regex(/^[0-9a-f]{64}$/)
+  .nullable();
+
 const globalScripts = z.strictObject({
   scripts: list(
     z.strictObject({
@@ -419,6 +489,7 @@ const globalScripts = z.strictObject({
     }),
     4,
   ),
+  digest: viewDigest,
 });
 
 const configurationMap = z.strictObject({
@@ -431,6 +502,7 @@ const configurationMap = z.strictObject({
   ),
   masked: count,
   truncated: z.boolean(),
+  digest: viewDigest,
 });
 
 const engineEvents = z.strictObject({
@@ -644,6 +716,82 @@ const messageContent = z.strictObject({
   ),
 });
 
+/**
+ * M20 U3a: the placeholder the gateway writes in place of every secret value of a channel
+ * definition. Two underscores each side and upper case: no Mirth field takes this as a real
+ * value, so a later save can tell "unchanged" (the placeholder) from "cleared" (empty).
+ */
+export const DEFINITION_MASK = '__FIVO_MASKED__';
+
+/**
+ * The largest `definition` of `read.channel_definition`: the backup limit, so a definition
+ * that can be backed up can be read (engine-backups.ts BACKUP_LIMITS.maxDefinitionBytes).
+ */
+export const DEFINITION_READ_LIMITS = {
+  maxDefinitionBytes: BACKUP_LIMITS.maxDefinitionBytes,
+  /** The serialized result, escaping included. */
+  maxResultBytes: BACKUP_LIMITS.maxResultBytes,
+} as const;
+
+/**
+ * `read.channel_definition`: the channel as the engine answers `GET /api/channels/{id}` (the
+ * same call and form a backup keeps, Mirth's JSON form of its stored channel XML), with every
+ * secret replaced by DEFINITION_MASK on the gateway. `maskedFields` counts the values
+ * replaced; `sizeBytes` is the UTF-8 size of `definition`. The field names are the ones the
+ * M20 plan gave for this answer.
+ */
+const channelDefinition = z.strictObject({
+  definition: z.string().min(2).max(DEFINITION_READ_LIMITS.maxDefinitionBytes),
+  revision: z.number().int().nonnegative(),
+  engineVersion: word,
+  maskedFields: count,
+  sizeBytes: count,
+});
+
+/** The size cap of one read's serialized result. */
+export function readResultLimit(command: ReadCommand): number {
+  return command === 'read.channel_definition'
+    ? DEFINITION_READ_LIMITS.maxResultBytes
+    : READ_LIMITS.maxResultBytes;
+}
+
+/**
+ * M20 U6: the fields kept of one message, and of each of its connectors. System fields only:
+ * never content, never the map or error content, never an error text (the flag only), never
+ * a custom metadata column value (those come only with the content rules of D-155).
+ */
+export const MESSAGE_LIST_FIELDS = {
+  message: ['message_id', 'server_id', 'received_at', 'processed', 'connectors'],
+  connector: ['meta_data_id', 'connector', 'status', 'error', 'send_attempts', 'sent_at'],
+} as const;
+
+const messageList = z.strictObject({
+  messages: list(
+    z.strictObject({
+      message_id: count,
+      server_id: word.nullable(),
+      received_at: time,
+      processed: z.boolean().nullable(),
+      connectors: list(
+        z.strictObject({
+          meta_data_id: count,
+          connector: name.nullable(),
+          status: z.enum(MESSAGE_STATUSES).nullable(),
+          /** True when the engine marks an error on this connector. Never the error text. */
+          error: z.boolean(),
+          send_attempts: count.nullable(),
+          sent_at: time,
+        }),
+        200,
+      ),
+    }),
+    READ_LIMITS.maxPage,
+  ),
+  limit: z.number().int().min(1).max(READ_LIMITS.maxPage),
+  offset: count,
+  hasMore: z.boolean(),
+});
+
 export const readResultSchemas = {
   'read.server_details': serverDetails,
   'read.engine_inventory': inventory,
@@ -666,6 +814,8 @@ export const readResultSchemas = {
   'read.channel_map': mapKeys,
   'read.analyze_channel': analysis,
   'read.message_content': messageContent,
+  'read.channel_definition': channelDefinition,
+  'read.message_list': messageList,
 } as const satisfies Record<ReadCommand, z.ZodType>;
 
 export type ReadResult<T extends ReadCommand> = z.infer<(typeof readResultSchemas)[T]>;

@@ -1,0 +1,66 @@
+{
+ "com.mirth.connect.connectors.tcp.TcpReceiverProperties": {
+  "listenerConnectorProperties": {
+   "host": "0.0.0.0",
+   "port": "6661"
+  }
+ },
+ "com.mirth.connect.connectors.jdbc.DatabaseReceiverProperties": {
+  "driver": "org.postgresql.Driver",
+  "url": "jdbc:postgresql://db.example.test/fake?password=fake-pass-21",
+  "username": "fake-db-user",
+  "password": "fake-pass-22",
+  "select": "SELECT 1"
+ },
+ "com.mirth.connect.connectors.file.FileReceiverProperties": {
+  "scheme": "SFTP",
+  "host": "sftp.example.test/in",
+  "username": "fake-ftp-user",
+  "password": "fake-pass-23",
+  "schemeProperties": {
+   "@class": "com.mirth.connect.connectors.file.SftpSchemeProperties",
+   "passPhrase": "fake-pass-24"
+  }
+ },
+ "com.mirth.connect.connectors.ws.WebServiceReceiverProperties": {
+  "serviceName": "Fake",
+  "pluginProperties": {
+   "com.mirth.connect.plugins.httpauth.digest.DigestHttpAuthProperties": {
+    "credentialsMap": {
+     "@class": "linked-hash-map",
+     "entry": [
+      {
+       "string": [
+        "fake-ws-user",
+        "fake-pass-25"
+       ]
+      }
+     ]
+    }
+   }
+  }
+ },
+ "com.mirth.connect.connectors.dimse.DICOMReceiverProperties": {
+  "listenerConnectorProperties": {
+   "host": "0.0.0.0",
+   "port": "104"
+  },
+  "keyStorePW": "fake-pass-26",
+  "keyPW": "fake-pass-27",
+  "trustStorePW": "fake-pass-28"
+ },
+ "com.mirth.connect.connectors.jms.JmsReceiverProperties": {
+  "username": "fake-jms-user",
+  "password": "fake-pass-29",
+  "destinationName": "fake.queue"
+ },
+ "com.mirth.connect.connectors.js.JavaScriptReceiverProperties": {
+  "script": "var token = \"fake-pass-30\";\nreturn [];",
+  "pollConnectorProperties": {
+   "pollingFrequency": 5000
+  }
+ },
+ "com.mirth.connect.connectors.vm.VmReceiverProperties": {
+  "canBatch": false
+ }
+}

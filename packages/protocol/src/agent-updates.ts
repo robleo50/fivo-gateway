@@ -20,7 +20,13 @@ import { tlsPayloadSchema } from './certificate-assignment';
 import { BACKUP_LIMITS, ROLLBACK_CONFLICT, rollbackArgsSchema } from './engine-backups';
 import { CHANNEL_SCRIPTS } from './engine-reads';
 
-export const UPDATE_TOOLS = ['channel.update', 'code_template.update'] as const;
+export const UPDATE_TOOLS = [
+  'channel.update',
+  'code_template.update',
+  // M20 U8a: an engine's four global scripts, or its whole configuration map.
+  'global_scripts.update',
+  'configuration_map.update',
+] as const;
 export type UpdateTool = (typeof UPDATE_TOOLS)[number];
 
 export const isUpdateTool = (tool: string): tool is UpdateTool =>
@@ -33,6 +39,12 @@ export const UPDATE_LIMITS = {
   maxCodeBytes: 64 * 1024,
   /** All the code of one call, in UTF-8 bytes. */
   maxTotalBytes: 256 * 1024,
+  /** M20 U8a: entries of one configuration map. */
+  maxMapEntries: 2000,
+  /** M20 U8a: one configuration key, in characters. */
+  maxMapKeyChars: 255,
+  /** M20 U8a: one configuration comment, in characters. */
+  maxMapCommentChars: 1024,
 } as const;
 
 /** One edit: where (as `read.channel_code` addresses code) and the script's whole new code. */
@@ -57,6 +69,10 @@ export const EDITS_REFUSALS = {
   edit_duplicate: 'Two edits address the same place.',
   edit_too_large: 'The code of one edit is larger than 64 KiB.',
   edits_too_large: 'The code of the edits together is larger than 256 KiB.',
+  // M20 U8a.
+  map_duplicate_key: 'Two configuration entries have the same key.',
+  map_too_large:
+    'The configuration map is larger than 256 KiB, or one value is larger than 64 KiB.',
 } as const;
 export type EditsRefusal = keyof typeof EDITS_REFUSALS;
 
@@ -94,6 +110,109 @@ export function checkChannelEdits(edits: readonly ChannelEdit[]): EditsRefusal |
   return checkCodeSizes(edits.map((edit) => edit.code));
 }
 
+// ---------------------------------------------------------------------------------------
+// M20 U8a: an engine's global scripts and configuration map (docs: openspec change
+// m20-script-and-map-writes). Agents only, tier 3, hard-confirmed, backup first, exactly as
+// `channel.update`. The agent sends the whole new set, with `expectedDigest`: the `digest`
+// of the read it worked from (fivo_get_global_scripts, fivo_get_configuration_map), a
+// SHA-256 over what that read shows (masked), never over a secret. The sealed payload is
+// opened by the hub at dispatch; the gateway reads the engine again, refuses with
+// UPDATE_CONFLICT when either digest differs (the read's, or the full digest of the backup
+// made just before), restores every placeholder from the engine's current set, writes once
+// and reads again.
+//
+// The placeholder is the read's mask word, `***masked***`. A configuration value is never
+// read out (the read gives only `value_set`), so every value is a secret on this path: an
+// unchanged value is sent as the placeholder, and a placeholder is refused on a key the
+// engine does not have (`placeholder_unknown`). Masked code or a masked comment is kept
+// only when it is exactly what the read showed.
+// ---------------------------------------------------------------------------------------
+
+/** The read's mask word, which the write takes as "keep what the engine has". */
+export const SETTINGS_PLACEHOLDER = '***masked***';
+
+export const GLOBAL_SCRIPT_NAMES = ['deploy', 'undeploy', 'preprocessor', 'postprocessor'] as const;
+export type GlobalScriptName = (typeof GLOBAL_SCRIPT_NAMES)[number];
+
+const sha256Hex = z.string().regex(/^[0-9a-f]{64}$/);
+
+/** The four scripts, each whole (an empty script is allowed: Mirth keeps one). */
+export const globalScriptsSchema = z.strictObject({
+  deploy: z.string(),
+  undeploy: z.string(),
+  preprocessor: z.string(),
+  postprocessor: z.string(),
+});
+export type GlobalScriptsSet = z.infer<typeof globalScriptsSchema>;
+
+/** One configuration entry. The value may be the placeholder: keep the engine's value. */
+export const configurationEntrySchema = z.strictObject({
+  key: z
+    .string()
+    .min(1)
+    .max(UPDATE_LIMITS.maxMapKeyChars)
+    // eslint-disable-next-line no-control-regex
+    .regex(/^[^\u0000-\u001f\u007f]+$/),
+  value: z.string(),
+  comment: z.string().max(UPDATE_LIMITS.maxMapCommentChars),
+});
+export type ConfigurationEntry = z.infer<typeof configurationEntrySchema>;
+
+export const globalScriptsPayloadSchema = z.strictObject({
+  expectedDigest: sha256Hex,
+  scripts: globalScriptsSchema,
+});
+export const configurationMapPayloadSchema = z.strictObject({
+  expectedDigest: sha256Hex,
+  entries: z.array(configurationEntrySchema).max(UPDATE_LIMITS.maxMapEntries),
+});
+
+/** Sizes of the four scripts: each at most 64 KiB, together at most 256 KiB. */
+export const checkGlobalScripts = (scripts: GlobalScriptsSet): EditsRefusal | undefined =>
+  checkCodeSizes(GLOBAL_SCRIPT_NAMES.map((name) => scripts[name]));
+
+/** Keys once each; each value at most 64 KiB; keys, values and comments together 256 KiB. */
+export function checkConfigurationMap(
+  entries: readonly ConfigurationEntry[],
+): EditsRefusal | undefined {
+  const seen = new Set<string>();
+  let total = 0;
+  for (const entry of entries) {
+    if (seen.has(entry.key)) return 'map_duplicate_key';
+    seen.add(entry.key);
+    const value = bytes(entry.value);
+    if (value > UPDATE_LIMITS.maxCodeBytes) return 'map_too_large';
+    total += value + bytes(entry.key) + bytes(entry.comment);
+  }
+  return total > UPDATE_LIMITS.maxTotalBytes ? 'map_too_large' : undefined;
+}
+
+/** The canonical text of a global scripts update: fixed key order. */
+export const canonicalGlobalScripts = (expectedDigest: string, scripts: GlobalScriptsSet): string =>
+  JSON.stringify({
+    expectedDigest,
+    scripts: Object.fromEntries(GLOBAL_SCRIPT_NAMES.map((name) => [name, scripts[name]])),
+  });
+
+/**
+ * The canonical text of a configuration map update: entries sorted by key, fixed key order.
+ * The engine keeps no order of its own that Fivo promises to keep.
+ */
+export function canonicalConfigurationMap(
+  expectedDigest: string,
+  entries: readonly ConfigurationEntry[],
+): string {
+  const sorted = [...entries].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  return JSON.stringify({
+    expectedDigest,
+    entries: sorted.map((entry) => ({
+      key: entry.key,
+      value: entry.value,
+      comment: entry.comment,
+    })),
+  });
+}
+
 /** The first form of a channel update's sealed payload: targeted code edits. */
 export const channelEditsPayloadSchema = z.strictObject({
   edits: z.array(channelEditSchema).min(1).max(UPDATE_LIMITS.maxEdits),
@@ -108,6 +227,8 @@ export const channelEditsPayloadSchema = z.strictObject({
 export const updatePayloadSchemas = {
   'channel.update': z.union([channelEditsPayloadSchema, tlsPayloadSchema]),
   'code_template.update': z.strictObject({ code: z.string().min(1) }),
+  'global_scripts.update': globalScriptsPayloadSchema,
+  'configuration_map.update': configurationMapPayloadSchema,
 } as const;
 
 /**
@@ -147,7 +268,35 @@ export const updateArgsSchemas = {
     definition: z.string().min(2).max(BACKUP_LIMITS.maxDefinitionBytes),
     expected_revision: z.number().int().min(0),
   }),
+  /**
+   * M20 U8a. The agent's new set as it sent it (placeholders included: the gateway restores
+   * them from the engine), the read's digest it worked from, and the full digest of the
+   * backup made just before. Never a value the engine holds.
+   */
+  'global_scripts.update': z.strictObject({
+    scripts: globalScriptsSchema,
+    expected_view_sha256: sha256Hex,
+    expected_sha256: sha256Hex,
+  }),
+  'configuration_map.update': z.strictObject({
+    entries: z.array(configurationEntrySchema).max(UPDATE_LIMITS.maxMapEntries),
+    expected_view_sha256: sha256Hex,
+    expected_sha256: sha256Hex,
+  }),
 } as const;
+
+/** M20 U8a: the two update tools whose target is the engine itself (no row, no template). */
+export const ENGINE_UPDATE_TOOLS = ['global_scripts.update', 'configuration_map.update'] as const;
+export type EngineUpdateTool = (typeof ENGINE_UPDATE_TOOLS)[number];
+export const isEngineUpdateTool = (tool: string): tool is EngineUpdateTool =>
+  (ENGINE_UPDATE_TOOLS as readonly string[]).includes(tool);
+export const engineUpdateKindOf = (
+  tool: EngineUpdateTool,
+): 'global_scripts' | 'configuration_map' =>
+  tool === 'global_scripts.update' ? 'global_scripts' : 'configuration_map';
+
+/** M20 U8a: a placeholder the engine has nothing for (a new or renamed key). */
+export const PLACEHOLDER_UNKNOWN = 'placeholder_unknown';
 
 /** The hub could not build the frame: nothing was sent. */
 export const UPDATE_NOT_SENT = 'update_not_sent';
@@ -176,5 +325,7 @@ export const UPDATE_FAILURE_CODES = [
   'bad_answer',
   'answer_too_large',
   'bad_definition',
+  // M20 U8a.
+  'placeholder_unknown',
   UPDATE_CONFLICT,
 ] as const;

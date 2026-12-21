@@ -63,6 +63,8 @@ describe('runtime allow-list', () => {
       // M10 AC6a: the PUT of a person's rollback.
       'update-channel',
       'update-code-template',
+      'update-global-scripts',
+      'update-configuration-map',
       'create-channel',
       // M10 AC6b1: an agent's enable, initial state, reprocess and clear statistics.
       'set-channel-enabled',

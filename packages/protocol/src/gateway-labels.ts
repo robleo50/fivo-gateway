@@ -30,13 +30,25 @@ export const GATEWAY_FEATURE_MINIMUMS = [
    * has. Below it no renewal is opened and no certificate command is sent to the gateway.
    */
   { feature: 'cert_renewal', version: '0.1.18' },
+  /**
+   * Knows the read `read.message_list` (M20 U6): gateway-v0.1.21, the release the M20 gate 1
+   * merge publishes (set by task 4.1 of openspec/changes/m20-channel-definition-read). Below
+   * it the hub refuses the read as `gateway_too_old`.
+   */
+  { feature: 'message_list', version: '0.1.21' },
+  /**
+   * Answers `read.channel_definition` (M20 U3a): the same release, gateway-v0.1.21. Below it
+   * the hub refuses the read as `gateway_too_old`.
+   */
+  { feature: 'channel_definition', version: '0.1.21' },
 ] as const satisfies readonly { feature: string; version: string }[];
 
 /**
  * Features whose minimum is a placeholder until their release is published. They are in
  * the list above, so the hub can ask for them by name, but they are kept out of the
- * `below_minimum` label: a version no gateway has would label every linked gateway.
- * Empty since task 6.8 of M15 set the real version of `cert_renewal`.
+ * `below_minimum` label: a version no gateway has would label every linked gateway. Empty
+ * since M20 gate 1, whose merge publishes gateway-v0.1.21 with `message_list` and
+ * `channel_definition`.
  */
 export const GATEWAY_FEATURES_NOT_RELEASED: readonly string[] = [];
 

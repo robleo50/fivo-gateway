@@ -124,7 +124,14 @@ export async function runDefinitionUpdate(
       : await runBackup(transport, 'backup.code_template', { code_template_id: id }, limits));
   } catch (error) {
     if (error instanceof ReadError) {
-      throw new RollbackError(error.code === 'not_installed' ? 'engine_error' : error.code);
+      // runBackup never throws definition_too_large (only the definition read does).
+      throw new RollbackError(
+        error.code === 'not_installed'
+          ? 'engine_error'
+          : error.code === 'definition_too_large'
+            ? 'answer_too_large'
+            : error.code,
+      );
     }
     throw error;
   }

@@ -59,6 +59,9 @@ export const AGENT_TOOL_TIERS: Readonly<Record<string, number>> = {
   // M10 AC6b2a (0049's tier 3 branches for a channel's and a code template's update).
   'channel.update': 3,
   'code_template.update': 3,
+  // M20 U8a (0105's tier 3 branches: the engine's global scripts and configuration map).
+  'global_scripts.update': 3,
+  'configuration_map.update': 3,
   // M10 AC6b2b (0049's tier 3 branch for a new channel: no channel row, no backup).
   'channel.import': 3,
 };

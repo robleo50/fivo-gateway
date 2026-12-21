@@ -11,15 +11,18 @@
  * The answer is built on the gateway from named fields with secrets masked
  * (@fivo/engine-connector reads), then checked against the strict result schema and the size
  * limit. Only the command id, the read, the status and a fixed code are logged: never an
- * answer, never an argument value.
+ * answer, never an argument value. One exception (M20 U3a): a `read.channel_definition` that
+ * succeeded logs the channel id, the revision, the size and the masked-field count.
  */
 import { EngineCallError, ReadError, runRead } from '@fivo/engine-connector';
 import type { EngineSession } from '@fivo/engine-connector';
 import {
   AGENT_CONTROL_LEVELS,
+  DEFINITION_READ_LIMITS,
   READ_LIMITS,
   readArgsSchemas,
   readEntry,
+  readResultLimit,
   readResultSchemas,
 } from '@fivo/protocol';
 import type {
@@ -85,7 +88,7 @@ export class ReadRunner {
         session,
         command,
         parsed.data as Record<string, unknown>,
-        READ_LIMITS,
+        { ...READ_LIMITS, maxDefinitionReadBytes: DEFINITION_READ_LIMITS.maxDefinitionBytes },
         this.#deps.now ?? Date.now,
       );
     } catch (error) {
@@ -99,8 +102,17 @@ export class ReadRunner {
     const checked = readResultSchemas[command].safeParse(built);
     if (!checked.success) return this.#failed(command, 'bad_answer');
     const data = checked.data as Record<string, unknown>;
-    if (Buffer.byteLength(JSON.stringify(data), 'utf8') > READ_LIMITS.maxResultBytes) {
+    if (Buffer.byteLength(JSON.stringify(data), 'utf8') > readResultLimit(command)) {
       return this.#failed(command, 'result_too_large');
+    }
+    if (command === 'read.channel_definition') {
+      // M20 U3a: the channel id, revision, size and count only; never the definition.
+      this.#deps.log.info('read.channel_definition', {
+        channel_id: String((parsed.data as { channel_id?: unknown }).channel_id),
+        revision: Number(data.revision),
+        size_bytes: Number(data.sizeBytes),
+        masked_fields: Number(data.maskedFields),
+      });
     }
     return { status: 'ok', data };
   }
