@@ -7,6 +7,7 @@ import {
   runChannelImport,
 } from '../src/index';
 import type { RequestSpec } from '../src/index';
+import { noSuchChannel } from '../src/import';
 import { definitionXmlToJson } from '../src/reads/definition-xml';
 import { channelAnswer } from './helpers/definition-xml';
 
@@ -119,8 +120,21 @@ describe('runChannelImport', () => {
     );
   });
 
-  it('posts nothing when the engine answers anything but 404 for the id', async () => {
-    for (const status of [200, 204, 401, 500]) {
+  // Carried from #319: Mirth 4.5.2 answers 204 with no body for an id it does not have, and the
+  // guard took only a 404, so every import on a real 4.5.2 ended `channel_exists`.
+  it('takes Mirth 4.5.2’s empty 204 for an unknown id as "no such channel" and posts once', async () => {
+    const t = transport(204, yes);
+    await expect(runChannelImport(t as never, ID, text())).resolves.toEqual({ created: true });
+    expect(t.calls.map((c) => c.method)).toEqual(['GET', 'POST', 'GET']);
+    // A 204 that carries anything is not that answer.
+    expect(noSuchChannel({ status: 204, body: '' })).toBe(true);
+    expect(noSuchChannel({ status: 404, body: 'x' })).toBe(true);
+    expect(noSuchChannel({ status: 204, body: '<channel/>' })).toBe(false);
+    expect(noSuchChannel({ status: 200, body: '' })).toBe(false);
+  });
+
+  it('posts nothing when the engine answers anything else for the id', async () => {
+    for (const status of [200, 401, 500]) {
       const t = transport(status, yes);
       const error = await runChannelImport(t as never, ID, text()).catch((e: unknown) => e);
       expect(error, String(status)).toBeInstanceOf(ImportError);

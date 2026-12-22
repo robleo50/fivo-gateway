@@ -5,9 +5,9 @@
  * `POST /api/channels` with no query and the definition as XML (M20,
  * writes/definition-write.ts), as the engine's OpenAPI
  * document (Mirth 4.5.2, `createChannel`) describes it: no parameter at all, the Channel as
- * the body, a boolean as the answer. The GET must answer 404: the engine has no channel with
- * that id. Any other answer ends `channel_exists` and nothing is posted, so an import can
- * never overwrite a channel. The POST is sent once and never retried. Nothing here deploys
+ * the body, a boolean as the answer. The GET must say that the engine has no channel with that
+ * id (`noSuchChannel`). Any other answer ends `channel_exists` and nothing is posted, so an
+ * import can never overwrite a channel. The POST is sent once and never retried. Nothing here deploys
  * or starts the channel. M20: after a POST the engine took, the channel is read once and
  * compared with what was sent; a difference ends `stored_differs`, and nothing is written again.
  *
@@ -26,6 +26,7 @@ import { fetchChannelDefinition } from './reads/definition-read';
 import {
   DefinitionWriteError,
   definitionWriteXml,
+  engineClock,
   sendDefinition,
   storedDiffers,
 } from './writes/definition-write';
@@ -91,8 +92,18 @@ export class ImportError extends Error {
   }
 }
 
+/**
+ * True when the answer of `GET /api/channels/{id}` says the engine has no such channel: 404,
+ * or 204 with no body. Mirth 4.5.2 answers the second for an id it does not have (its servlet
+ * returns null, seen on two 4.5.2 engines in M20's XML writes); taking only a 404 made every
+ * import on a real 4.5.2 end `channel_exists`. A channel that exists always answers 200 with
+ * its definition, so a 204 with anything in it, a 200 and every error are not "none".
+ */
+export const noSuchChannel = (answer: { status: number; body: string }): boolean =>
+  answer.status === 404 || (answer.status === 204 && answer.body.trim() === '');
+
 /** Mirth answers the create with a boolean: `{"boolean":true}` as JSON (M1 probe), or bare. */
-function createdOf(body: string): boolean | undefined {
+export function createdOf(body: string): boolean | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(body.trim());
@@ -113,11 +124,12 @@ function createdOf(body: string): boolean | undefined {
  * answered the POST with `false`. Throws ImportError.
  */
 export async function runChannelImport(
-  transport: ReadTransport,
+  engine: ReadTransport,
   channelId: string,
   definition: string,
   maxBytes: number = IMPORT_MAX_DEFINITION_BYTES,
 ): Promise<{ created: boolean }> {
+  const transport = engineClock(engine);
   const id = channelId.toLowerCase();
   const facts = readChannelDefinition(definition);
   // A definition for another id, one that is not a channel, or one that holds the mask word
@@ -143,18 +155,19 @@ export async function runChannelImport(
   } catch (error) {
     refused(error);
   }
-  // New only: the engine must say it has no channel with this id. Anything but a 404 (a
-  // channel, an error, an answer that is not understood) posts nothing.
+  // New only: the engine must say it has no channel with this id. Anything else (a channel,
+  // an error, an answer that is not understood) posts nothing.
   const [key] = BACKUP_CATALOGUE['backup.channel'];
   const read = await transport.call({
     method: 'GET',
     path: READ_CALLS[key].path.replace('{channelId}', id),
   });
-  if (read.status !== 404) throw new ImportError('channel_exists');
+  if (!noSuchChannel(read)) throw new ImportError('channel_exists');
 
   // No query: the engine's document offers none for this call. Sent once.
   const response = await sendDefinition(transport, { call: 'create-channel' }, definition, {
     maxBytes,
+    modifiedAt: transport.now(),
   }).catch(refused);
   if (response.status !== 200) throw new ImportError('engine_error');
   const created = createdOf(response.body);

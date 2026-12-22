@@ -152,9 +152,15 @@ export const ENGINE_ROLLBACK_TOOLS = [
 export type EngineRollbackTool = (typeof ENGINE_ROLLBACK_TOOLS)[number];
 export const isEngineRollbackTool = (tool: string): tool is EngineRollbackTool =>
   (ENGINE_ROLLBACK_TOOLS as readonly string[]).includes(tool);
-/** Every rollback: a channel's and the two of an engine. */
+/**
+ * M20 U8b: a person's rollback of one code template from a stored backup. A template has a
+ * revision, so its frame is a channel rollback's, with the template's id in place of the
+ * channel's: `expected_revision` is the revision of the person's own backup made just before.
+ */
+export const CODE_TEMPLATE_ROLLBACK_TOOL = 'code_template.rollback';
+/** Every rollback: a channel's, a code template's and the two of an engine. */
 export const isRollbackTool = (tool: string): boolean =>
-  tool === ROLLBACK_TOOL || isEngineRollbackTool(tool);
+  tool === ROLLBACK_TOOL || tool === CODE_TEMPLATE_ROLLBACK_TOOL || isEngineRollbackTool(tool);
 export const engineRollbackKindOf = (tool: EngineRollbackTool): EngineBackupKind =>
   tool === 'global_scripts.rollback' ? 'global_scripts' : 'configuration_map';
 
@@ -168,6 +174,13 @@ export const engineRollbackArgsSchema = z.strictObject({
   expected_sha256: sha256Hex,
 });
 export type EngineRollbackArgs = z.infer<typeof engineRollbackArgsSchema>;
+
+/** The arguments of the signed `code_template.rollback` frame. Strict. */
+export const codeTemplateRollbackArgsSchema = z.strictObject({
+  code_template_id: uuid,
+  definition: z.string().min(2).max(BACKUP_LIMITS.maxDefinitionBytes),
+  expected_revision: z.number().int().min(0),
+});
 
 /** Why a rollback failed after it was accepted. Fixed codes, never engine text. */
 export const ROLLBACK_FAILURE_CODES = [
@@ -198,6 +211,8 @@ export interface ChannelBackupItem {
   createdBy: { type: 'user' | 'agent' | 'system'; id: string; name?: string };
   /** Present on a person's backup when the server found the name (M11 IS2, F2). */
   reason: string | null;
+  /** M20 U8b: on a code template's backup only: which template, and its name when known. */
+  codeTemplate?: { id: string; name: string | null };
 }
 export interface ChannelBackupsResponse {
   backups: ChannelBackupItem[];

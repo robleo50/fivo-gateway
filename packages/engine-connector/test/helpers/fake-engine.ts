@@ -80,10 +80,21 @@ export class FakeEngine {
   readonly posts: { path: string; query: string; contentType: string; body: string }[] = [];
   /** Answer every import with this status instead of Mirth's boolean. */
   postStatus: number | undefined;
+  /** M20 U5c: the answer of an import is lost: stored, and the connection is cut. */
+  dropPostAnswer = false;
+  /** What `GET /api/channels/{id}` answers for an id it does not have: a real 4.5.2 says 204. */
+  noChannelStatus: 404 | 204 = 404;
   /** Answer every read of a definition with this status (an engine in trouble). */
   getStatus: number | undefined;
   /** Answer every PUT with this status instead of Mirth's boolean. */
   putStatus: number | undefined;
+  /**
+   * M20 U8b: what the engine stores of a PUT's text (a JVM on windows-1252, say). It answers
+   * success all the same; only a read back shows it.
+   */
+  storeAs: ((text: string) => string) | undefined;
+  /** M20 U8b: the answer of a PUT is lost: stored, and the connection is cut. */
+  dropPutAnswer = false;
   /**
    * M15: answers of an extension the fake has no model of (the certificate plugin's two
    * stores): GET path -> the JSON body. Made-up data only.
@@ -99,6 +110,27 @@ export class FakeEngine {
   /** Hold each login this long, to prove logins are not sent in parallel. */
   loginDelayMs = 0;
   #session = 0;
+  #raw: Buffer = Buffer.alloc(0);
+  /**
+   * M20 U7b: every message write and count call: method, path, raw query string, content type
+   * and the body as text and as the bytes that arrived (hex). Made-up data only.
+   */
+  readonly messageWrites: {
+    method: string;
+    path: string;
+    query: string;
+    contentType: string;
+    body: string;
+    bodyHex: string;
+  }[] = [];
+  /** What `GET .../messages/count` answers. */
+  messageCount = 0;
+  /** A deployed channel's destinations, as its status names them. */
+  destinations: { metaDataId: number; name: string }[] = [];
+  /** Answer every message write with this status instead of Mirth's. */
+  messageWriteStatus: number | undefined;
+  /** Never answer a message write (a lost answer). */
+  messageWriteHangs = false;
   #pending = new Map<string, { reads: number; state: string | undefined }>();
   readonly #server: https.Server;
 
@@ -108,7 +140,10 @@ export class FakeEngine {
       (request, response) => {
         const chunks: Buffer[] = [];
         request.on('data', (chunk: Buffer) => chunks.push(chunk));
-        request.on('end', () => this.#handle(request, Buffer.concat(chunks).toString(), response));
+        request.on('end', () => {
+          this.#raw = Buffer.concat(chunks);
+          this.#handle(request, this.#raw.toString(), response);
+        });
       },
     );
   }
@@ -166,7 +201,19 @@ export class FakeEngine {
       deployedRevisionDelta: 0,
       deployedDate: { time: 1234567890123, timezone: 'Made/Up' },
       childStatuses: {
-        dashboardStatus: { ...base, name: 'Source', statusType: 'SOURCE_CONNECTOR', metaDataId: 0 },
+        // As Mirth's JSON does: one child is an object, several are a list.
+        dashboardStatus:
+          this.destinations.length === 0
+            ? { ...base, name: 'Source', statusType: 'SOURCE_CONNECTOR', metaDataId: 0 }
+            : [
+                { ...base, name: 'Source', statusType: 'SOURCE_CONNECTOR', metaDataId: 0 },
+                ...this.destinations.map((one) => ({
+                  ...base,
+                  name: one.name,
+                  statusType: 'DESTINATION_CONNECTOR',
+                  metaDataId: one.metaDataId,
+                })),
+              ],
       },
     };
   }
@@ -243,6 +290,35 @@ export class FakeEngine {
       }));
       return json(200, { list: collapse('channelStatistics', list) });
     }
+    // M20 U7b: the message writes and the count (MessageServletInterface, Mirth 4.5.2).
+    const messages =
+      /^\/api\/channels\/([0-9a-f-]{36})\/messages(?:\/(\d+|count|_reprocess|_removeAll))?(\/_reprocess)?$/.exec(
+        path,
+      );
+    if (messages !== null && (method !== 'GET' || messages[2] === 'count')) {
+      this.messageWrites.push({
+        method,
+        path,
+        query: url.search,
+        contentType: String(request.headers['content-type'] ?? ''),
+        body,
+        bodyHex: this.#raw.toString('hex'),
+      });
+      if (method === 'GET') return json(200, { long: this.messageCount });
+      if (this.messageWriteHangs) return;
+      if (this.messageWriteStatus !== undefined) {
+        return json(this.messageWriteStatus, { status: String(this.messageWriteStatus) });
+      }
+      // The send answers the new message's id with 201 (recorded: b17-send-message-1.json).
+      if (method === 'POST' && messages[2] === undefined) return json(201, { long: 77 });
+      if (messages[2] === '_removeAll') this.messageCount = 0;
+      // Reprocess of one message: the change handler below answers it (and records it too).
+      if (messages[3] === undefined) {
+        response.writeHead(204);
+        response.end();
+        return;
+      }
+    }
     // M10 AC6b1: the four change calls. 204 like every void call of Mirth 4.5.2.
     const change =
       method === 'POST'
@@ -275,6 +351,13 @@ export class FakeEngine {
       response.writeHead(204).end();
       return;
     }
+    // M20 U5c: the ids and names of every channel, deployed or not.
+    if (method === 'GET' && path === '/api/channels/idsAndNames') {
+      const names = new Map([...this.channels].map(([id, channel]) => [id, channel.name]));
+      for (const [id, held] of this.definitions) names.set(id, String(held.body.name ?? ''));
+      const entries = [...names].map((pair) => ({ string: pair }));
+      return json(200, { map: entries.length === 0 ? null : collapse('entry', entries) });
+    }
     // M10 AC6b2b: the create of a channel. As Mirth 4.5.2: a boolean; false when it has the id.
     if (method === 'POST' && path === '/api/channels') {
       this.posts.push({
@@ -286,7 +369,10 @@ export class FakeEngine {
       if (this.postStatus !== undefined) return json(this.postStatus, { status: 'made-up' });
       let sent: { channel?: Record<string, unknown> } & Record<string, unknown>;
       try {
-        sent = sentDefinition(body, String(request.headers['content-type'] ?? '')) as typeof sent;
+        sent = sentDefinition(
+          this.storeAs?.(body) ?? body,
+          String(request.headers['content-type'] ?? ''),
+        ) as typeof sent;
       } catch {
         return json(400, { status: '400' });
       }
@@ -296,6 +382,7 @@ export class FakeEngine {
       delete made.id;
       delete made.revision;
       this.definitions.set(madeId, { revision: 1, body: made });
+      if (this.dropPostAnswer) return void request.socket.destroy();
       return json(200, { boolean: true });
     }
     if (path === '/api/server/globalScripts' || path === '/api/server/configurationMap') {
@@ -315,10 +402,15 @@ export class FakeEngine {
           contentType: String(request.headers['content-type'] ?? ''),
           body,
         });
+        if (this.putStatus !== undefined) return json(this.putStatus, { status: 'made-up' });
         this.settings.set(
           path,
-          sentDefinition(body, String(request.headers['content-type'] ?? '')),
+          sentDefinition(
+            this.storeAs?.(body) ?? body,
+            String(request.headers['content-type'] ?? ''),
+          ),
         );
+        if (this.dropPutAnswer) return void request.socket.destroy();
         return json(204, null);
       }
     }
@@ -340,7 +432,13 @@ export class FakeEngine {
           return;
         }
       }
-      if (held === undefined) return json(404, { status: '404' });
+      if (held === undefined) {
+        if (method === 'GET' && kind === 'channel' && this.noChannelStatus === 204) {
+          response.writeHead(204).end();
+          return;
+        }
+        return json(404, { status: '404' });
+      }
       if (method === 'GET') {
         const answer = { [kind]: { ...held.body, id: channelId, revision: held.revision } };
         if (this.editAfterRead) held.revision++;
@@ -362,7 +460,10 @@ export class FakeEngine {
       // As Mirth 4.5.2 without `override`: a stale revision is not written; the answer is false.
       let sent: Record<string, ({ revision?: unknown } & Record<string, unknown>) | undefined>;
       try {
-        sent = sentDefinition(body, String(request.headers['content-type'] ?? '')) as typeof sent;
+        sent = sentDefinition(
+          this.storeAs?.(body) ?? body,
+          String(request.headers['content-type'] ?? ''),
+        ) as typeof sent;
       } catch {
         return json(400, { status: '400' });
       }
@@ -372,6 +473,7 @@ export class FakeEngine {
       delete rest.id;
       delete rest.revision;
       store.set(channelId, { revision: held.revision + 1, body: rest });
+      if (this.dropPutAnswer) return void request.socket.destroy();
       return json(200, { boolean: true });
     }
     const match =

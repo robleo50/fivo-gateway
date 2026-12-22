@@ -306,6 +306,15 @@ describe('read allow-list, generated from the catalogue', () => {
     for (const call of readCalls()) {
       const request = sample(call);
       for (const method of methods) {
+        // M20 U7b put one of these on the list on purpose: DELETE of a message's path is a
+        // person's "remove one message", where content is on (message-writes.test.ts).
+        if (method === 'DELETE' && call.id === 'read-message-content') {
+          expect(open.check({ ...request, method }).id).toBe('messages-remove-one');
+          expect(() => new RuntimeAllowList().check({ ...request, method })).toThrow(
+            RuntimeAllowListError,
+          );
+          continue;
+        }
         expect(() => open.check({ ...request, method }), `${method} ${call.id}`).toThrow(
           RuntimeAllowListError,
         );

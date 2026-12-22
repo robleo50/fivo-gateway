@@ -72,7 +72,13 @@ const CONTENT_CALLS: readonly ReadCallKey[] = [
 
 export interface ReadTransport {
   /** `malformedText`: an XML answer that was not UTF-8 (client.ts); its `body` is empty. */
-  call(spec: RequestSpec): Promise<{ status: number; body: string; malformedText?: boolean }>;
+  call(spec: RequestSpec): Promise<{
+    status: number;
+    body: string;
+    malformedText?: boolean;
+    /** Only `Date` is read here: the engine's own clock (writes/definition-write.ts). */
+    headers?: { date?: string | undefined };
+  }>;
 }
 
 export { ReadError };

@@ -139,7 +139,9 @@ function close(frame: Frame): string {
 }
 
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-const byteLength = (text: string): number => Buffer.byteLength(text, 'utf8');
+// Not Buffer: the web app runs this too (definition-text.ts).
+const encoder = new TextEncoder();
+const byteLength = (text: string): number => encoder.encode(text).byteLength;
 
 /**
  * Converts one definition. `xml` is the engine's answer: text, or its bytes (which must be

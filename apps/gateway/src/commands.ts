@@ -9,9 +9,11 @@
  */
 import type { KeyObject } from 'node:crypto';
 import {
+  ChannelCreateError,
   ChannelSaveError,
   ImportError,
   RollbackError,
+  runChannelCreate,
   runChannelSave,
   runChannelImport,
   runChannelRollback,
@@ -27,7 +29,10 @@ import {
   BACKUP_LIMITS,
   BACKUP_FIRST_TOOLS,
   CHANNEL_SAVE_TOOL,
+  channelCreateArgsSchema,
   channelSaveArgsSchema,
+  CODE_TEMPLATE_ROLLBACK_TOOL,
+  codeTemplateRollbackArgsSchema,
   REVISION_MOVED,
   SECRET_DESTINATION_CHANGED,
   SECRET_ROUTE_MAX_CONNECTORS,
@@ -60,6 +65,7 @@ import {
   isBackupCommand,
   isCertificateToolName,
   isGatewayToolName,
+  isMessageWriteCommand,
   isReadCommand,
 } from '@fivo/protocol';
 import type {
@@ -75,6 +81,7 @@ import type {
 import { openSigned } from '@fivo/protocol/signing';
 import type { Logger } from './log';
 import type { BackupRunner } from './backups';
+import type { MessageWriteRunner } from './message-writes';
 import type { ReadRunner } from './reads';
 import type { RenewalRunner } from './renewals';
 import { FILES } from './state';
@@ -139,6 +146,8 @@ export interface RunnerDeps {
   tlsProbe?: (engineIds: string[]) => Record<string, unknown>;
   /** M10 AC2a: the live read commands (`read.*`). Without it they are not on the allowlist. */
   reads?: ReadRunner;
+  /** M20 U7b: a person's message writes (`messages.*`). Without it they are not on the allowlist. */
+  messageWrites?: MessageWriteRunner;
   /** M10 AC5: the backup commands (`backup.*`). Without it they are not on the allowlist. */
   backups?: BackupRunner;
   /**
@@ -222,6 +231,17 @@ export class CommandRunner {
         outcome = await this.#deps.backups.run(command.engine_id, command.tool, command.args);
       } else if (isReadCommand(command.tool) && this.#deps.reads !== undefined) {
         outcome = await this.#deps.reads.run(command.engine_id, command.tool, command.args);
+      } else if (isMessageWriteCommand(command.tool) && this.#deps.messageWrites !== undefined) {
+        // Commands that change an engine never run late.
+        outcome =
+          command.deadline <= hubNow()
+            ? { status: 'refused', reason: 'deadline_passed' }
+            : await this.#deps.messageWrites.run(
+                command.engine_id,
+                command.tool,
+                command.args,
+                command.id,
+              );
       } else if (command.tool === 'engine.read_status') {
         outcome = { status: 'ok', data: await this.#deps.readStatus(command.engine_id) };
       } else if (command.tool === ROLLBACK_TOOL) {
@@ -230,8 +250,10 @@ export class CommandRunner {
         outcome = await this.#settings(command, command.engine_id);
       } else if (command.tool === CHANNEL_SAVE_TOOL && command.issued_by === undefined) {
         outcome = await this.#save(command, command.engine_id);
-      } else if (isUpdateTool(command.tool)) {
+      } else if (isUpdateTool(command.tool) || command.tool === CODE_TEMPLATE_ROLLBACK_TOOL) {
         outcome = await this.#update(command, command.engine_id);
+      } else if (command.tool === IMPORT_TOOL && command.issued_by === undefined) {
+        outcome = await this.#create(command, command.engine_id);
       } else if (command.tool === IMPORT_TOOL) {
         outcome = await this.#import(command, command.engine_id);
       } else if (isChangeTool(command.tool)) {
@@ -342,6 +364,18 @@ export class CommandRunner {
     if (command.tool !== 'engine.read_status' && deps.engineBusy?.(engine.engine_id) === true) {
       return refuse('renewal_running');
     }
+    // M20 U7b: a person's message write. Its own checks: never an agent's or the system's,
+    // controls on, message content on, strict arguments (message-writes.ts).
+    if (isMessageWriteCommand(command.tool)) {
+      if (deps.messageWrites === undefined) return refuse('tool_not_allowed');
+      const refused = deps.messageWrites.check(
+        engine,
+        command.tool,
+        command.args,
+        command.issued_by,
+      );
+      return refused === undefined ? { command } : refuse(refused);
+    }
     // M10 AC6a: a person's rollback from a stored backup. Never an agent's (D-81), whatever
     // the engine's level; only where controls are on; the frame's arguments are strict.
     if (command.tool === ROLLBACK_TOOL) {
@@ -358,6 +392,15 @@ export class CommandRunner {
       if (!engineRollbackArgsSchema.safeParse(command.args).success) return refuse('bad_args');
       return { command };
     }
+    // M20 U8b: a person's rollback of one code template: the same checks.
+    if (command.tool === CODE_TEMPLATE_ROLLBACK_TOOL) {
+      if (command.issued_by !== undefined) return refuse('tool_not_allowed');
+      if (!engine.controls_enabled) return refuse('controls_disabled');
+      if (!codeTemplateRollbackArgsSchema.safeParse(command.args).success) {
+        return refuse('bad_args');
+      }
+      return { command };
+    }
     // M20 U5a: a person's save of a channel from the editor: `channel.update` with no issuer
     // marker. Only where controls are on (a person needs no agent level), and only as the
     // save's own strict frame (`restore_masks: true`): the frame of an agent's update, which
@@ -367,14 +410,21 @@ export class CommandRunner {
       if (!channelSaveArgsSchema.safeParse(command.args).success) return refuse('bad_args');
       return { command };
     }
-    // M10 AC6b2a: an agent's update of a channel's code or of a code template. Never a
-    // person's (a person's save of a channel is the branch above): only a command marked as an agent's, only
-    // where controls are on, only at or under the engine's level in the signed config (tier
-    // 3: change or full), and the frame's arguments are strict (a rollback's frame).
+    // M10 AC6b2a: an agent's update of a channel's code, of a code template or (M20 U8a) of
+    // the engine's scripts or map: only where controls are on, only at or under the engine's
+    // level in the signed config (tier 3: change or full), and the frame's arguments are
+    // strict (a rollback's frame). M20 U8b: the last three also from a person, saved from
+    // the engine's own tabs: controls on, no agent level, the same strict frame. A person's
+    // save of a channel is the branch above and never gets here.
     if (isUpdateTool(command.tool)) {
-      if (command.issued_by !== 'agent') return refuse('tool_not_allowed');
+      if (command.issued_by !== 'agent' && command.issued_by !== undefined) {
+        return refuse('tool_not_allowed');
+      }
       if (!engine.controls_enabled) return refuse('controls_disabled');
-      if (!engineLevelAllows(engine.agent_control_level, command.tool)) {
+      if (
+        command.issued_by === 'agent' &&
+        !engineLevelAllows(engine.agent_control_level, command.tool)
+      ) {
         return refuse('agent_level');
       }
       if (!updateArgsSchemas[command.tool].safeParse(command.args).success) {
@@ -382,8 +432,17 @@ export class CommandRunner {
       }
       return { command };
     }
+    // M20 U5c: a person's create of a channel (new, a clone, an import): `channel.import` with
+    // no issuer marker. Only where controls are on (a person needs no agent level), and only as
+    // the create's own strict frame (`stopped: true`): an agent's frame is never taken from a
+    // person, nor a person's from an agent.
+    if (command.tool === IMPORT_TOOL && command.issued_by === undefined) {
+      if (!engine.controls_enabled) return refuse('controls_disabled');
+      if (!channelCreateArgsSchema.safeParse(command.args).success) return refuse('bad_args');
+      return { command };
+    }
     // M10 AC6b2b: an agent's import of a new channel. The checks of an update: never a
-    // person's, only where controls are on, only at or under the engine's level in the signed
+    // person's (the branch above), only where controls are on, only at or under the engine's level in the signed
     // config (tier 3: change or full), and the frame's arguments are strict.
     if (command.tool === IMPORT_TOOL) {
       if (command.issued_by !== 'agent') return refuse('tool_not_allowed');
@@ -473,8 +532,9 @@ export class CommandRunner {
       // A fixed code only: an error here could otherwise carry engine text.
       const code = error instanceof RollbackError ? error.code : 'engine_error';
       log.warn('rollback.failed', { command_id: command.id, code });
-      // M20: `forbidden_character` and `stored_differs` travel as the nearest wire code.
-      return { status: 'failed', reason: wireFailureCode(code) };
+      // A person's only, so the exact code: the screen says that nothing was changed only when
+      // nothing was sent (`stored_differs` and `save_unverified` say the engine may have).
+      return { status: 'failed', reason: code };
     } finally {
       this.#deps.afterControl(engineId);
     }
@@ -497,12 +557,24 @@ export class CommandRunner {
    * `override`), never retried. That, and an engine that did not take the definition, end
    * `failed revision_conflict`. The definition is in the signed frame only: it is never
    * logged, never in a result, never on disk.
+   *
+   * M20 U8b: also a person's save of a code template and their rollback of one: the same
+   * frame and runner. Only a person's result carries the exact code (`stored_differs`,
+   * `save_unverified`, `forbidden_character`).
    */
   async #update(
     command: CommandBody,
     engineId: string,
   ): Promise<Omit<Payload<'result'>, 'command_id' | 'at'>> {
-    if (command.issued_by !== 'agent') return { status: 'refused', reason: 'tool_not_allowed' };
+    const person = command.issued_by === undefined;
+    const rollback = command.tool === CODE_TEMPLATE_ROLLBACK_TOOL;
+    if (
+      person
+        ? !rollback && command.tool !== 'code_template.update'
+        : rollback || command.issued_by !== 'agent'
+    ) {
+      return { status: 'refused', reason: 'tool_not_allowed' };
+    }
     const { hubNow, log } = this.#deps;
     const session = this.#deps.session(engineId);
     if (session === undefined) return { status: 'failed', reason: 'engine_not_ready' };
@@ -515,7 +587,10 @@ export class CommandRunner {
       target = { kind: 'channel', id: args.data.channel_id };
       ({ definition, expected_revision: expectedRevision } = args.data);
     } else {
-      const args = updateArgsSchemas['code_template.update'].safeParse(command.args);
+      const schema = rollback
+        ? codeTemplateRollbackArgsSchema
+        : updateArgsSchemas['code_template.update'];
+      const args = schema.safeParse(command.args);
       if (!args.success) return { status: 'refused', reason: 'bad_args' };
       target = { kind: 'code_template', id: args.data.code_template_id };
       ({ definition, expected_revision: expectedRevision } = args.data);
@@ -536,7 +611,7 @@ export class CommandRunner {
       // A fixed code only: an error here could otherwise carry engine text.
       const code = error instanceof RollbackError ? error.code : 'engine_error';
       log.warn('update.failed', { command_id: command.id, code });
-      return { status: 'failed', reason: wireFailureCode(code) };
+      return { status: 'failed', reason: person ? code : wireFailureCode(code) };
     } finally {
       this.#deps.afterControl(engineId);
     }
@@ -616,8 +691,8 @@ export class CommandRunner {
   }
 
   /**
-   * M20 U8a: an agent's write of an engine's global scripts or configuration map, or a
-   * person's rollback of either (engine-connector engine-settings.ts). Mirth keeps no
+   * M20 U8a: an agent's (M20 U8b: or a person's) write of an engine's global scripts or
+   * configuration map, or a person's rollback of either (engine-connector engine-settings.ts). Mirth keeps no
    * revision for these: the engine is read first and nothing is sent when its digest is not
    * the expected one (`failed revision_conflict`). An agent's placeholders are restored from
    * that read; one the engine has nothing for ends `failed placeholder_unknown`. The PUT is
@@ -630,9 +705,10 @@ export class CommandRunner {
   ): Promise<Omit<Payload<'result'>, 'command_id' | 'at'>> {
     const { hubNow, log } = this.#deps;
     const rollback = isEngineRollbackTool(command.tool);
-    // The check again, where the call is made: an update only as an agent's, a rollback
-    // never as one.
-    if (rollback ? command.issued_by !== undefined : command.issued_by !== 'agent') {
+    // The check again, where the call is made: a rollback never as an agent's, nothing as
+    // the system's.
+    const person = command.issued_by === undefined;
+    if (!person && (rollback || command.issued_by !== 'agent')) {
       return { status: 'refused', reason: 'tool_not_allowed' };
     }
     const session = this.#deps.session(engineId);
@@ -682,7 +758,7 @@ export class CommandRunner {
             : error.code
           : 'engine_error';
       log.warn(event, { command_id: command.id, code });
-      return { status: 'failed', reason: wireFailureCode(code) };
+      return { status: 'failed', reason: person ? code : wireFailureCode(code) };
     } finally {
       this.#deps.afterControl(engineId);
     }
@@ -697,7 +773,7 @@ export class CommandRunner {
 
   /**
    * An agent's import of a new channel (M10 AC6b2b). The channel's id is read first (the
-   * backup's GET): only a 404 lets the one POST go, so an import can never overwrite a
+   * backup's GET): only "no such channel" (404, or Mirth 4.5.2's empty 204) lets the one POST go, so an import can never overwrite a
    * channel; any other answer ends `failed channel_exists` and nothing is posted. The POST
    * has no query and is sent once, never retried. Nothing here deploys or starts the channel.
    * The definition is in the signed frame only: it is never logged, never in a result, never
@@ -732,6 +808,65 @@ export class CommandRunner {
       return { status: 'failed', reason: IMPORT_NOT_TAKEN };
     }
     return { status: 'ok' };
+  }
+
+  /**
+   * M20 U5c: a person's create of a channel (engine-connector channel-create.ts). The engine's
+   * list must have neither the id nor the name; the definition must be disabled and stopped; a
+   * clone's masked values are filled from the source channel here. One POST, never retried;
+   * nothing is deployed or started. The definition is never logged, in a result or on disk:
+   * the result says whether the engine shows the channel enabled, and a count.
+   */
+  async #create(
+    command: CommandBody,
+    engineId: string,
+  ): Promise<Omit<Payload<'result'>, 'command_id' | 'at'>> {
+    // The check again, where the call is made: never an agent's, never the sync's.
+    if (command.issued_by !== undefined) return { status: 'refused', reason: 'tool_not_allowed' };
+    const { hubNow, log } = this.#deps;
+    const session = this.#deps.session(engineId);
+    if (session === undefined) return { status: 'failed', reason: 'engine_not_ready' };
+    const args = channelCreateArgsSchema.safeParse(command.args);
+    if (!args.success) return { status: 'refused', reason: 'bad_args' };
+    if (this.#cancelled.has(command.id)) return { status: 'cancelled' };
+    // Commands that change an engine never run late.
+    if (command.deadline <= hubNow()) return { status: 'refused', reason: 'deadline_passed' };
+    const from = args.data.restore_from;
+    try {
+      const made = await runChannelCreate(
+        session,
+        {
+          channelId: args.data.channel_id,
+          name: args.data.name,
+          definition: args.data.definition,
+          ...(from === undefined
+            ? {}
+            : {
+                restoreFrom: {
+                  channelId: from.channel_id,
+                  expectedRevision: from.expected_revision,
+                },
+              }),
+        },
+        { maxDefinitionBytes: BACKUP_LIMITS.maxDefinitionBytes },
+      );
+      return { status: 'ok', data: { enabled: made.enabled, filled: made.filled } };
+    } catch (error) {
+      // A fixed code only: an error here could otherwise carry engine text. What is not a
+      // create's own error was thrown before the POST (the runner wraps everything after).
+      const code = error instanceof ChannelCreateError ? error.code : 'engine_error';
+      log.warn('create.failed', { command_id: command.id, code });
+      if (error instanceof ChannelCreateError && code === SECRET_DESTINATION_CHANGED) {
+        return {
+          status: 'failed',
+          reason: code,
+          data: { connectors: error.connectors.slice(0, SECRET_ROUTE_MAX_CONNECTORS) },
+        };
+      }
+      return { status: 'failed', reason: code };
+    } finally {
+      this.#deps.afterControl(engineId);
+    }
   }
 
   /**

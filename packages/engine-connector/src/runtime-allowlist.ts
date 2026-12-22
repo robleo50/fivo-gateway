@@ -1,4 +1,5 @@
 import type { AllowedCall, RequestSpec } from './allowlist';
+import { matchMessageWriteCall } from './message-write-calls';
 import { matchReadCall } from './read-calls';
 
 /**
@@ -348,6 +349,11 @@ export class RuntimeAllowList {
       }
       return write.call;
     }
+    // M20 U7b: a message write (a person's, content switch on). Its own strict rules; a
+    // request with a repeated query key can pass nowhere else.
+    const messageWrite = matchMessageWriteCall(request, this.#sensitiveReads());
+    if (messageWrite !== undefined) return messageWrite;
+    if (request.queryList !== undefined) throw new RuntimeAllowListError(request.method);
     const index = RUNTIME.findIndex((call, at) => {
       const matched = PATTERNS[at]?.exec(request.path) ?? null;
       return (

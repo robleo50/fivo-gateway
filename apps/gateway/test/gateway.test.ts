@@ -720,18 +720,21 @@ describe('a person’s rollback and backup (M10 AC6a)', () => {
     expect(line).toContain('"code":"revision_conflict"');
     expect(line).toContain('the channel changed while rolling back; try again');
     expect(disk()).not.toContain(PLANTED);
-    // A 409 from the engine is the same conflict; any other status is engine_error.
+    // A 409 from the engine is the same conflict; another 4xx is engine_error; a 5xx after the
+    // definition was sent does not say whether it was taken.
     engine.editAfterRead = false;
     engine.putStatus = 409;
     expect(await result(rollback(stored(3)))).toMatchObject({
       status: 'failed',
       reason: 'revision_conflict',
     });
-    engine.putStatus = 500;
-    expect(await result(rollback(stored(3)))).toMatchObject({
-      status: 'failed',
-      reason: 'engine_error',
-    });
+    for (const [status, reason] of [
+      [400, 'engine_error'],
+      [500, 'save_unverified'],
+    ] as const) {
+      engine.putStatus = status;
+      expect(await result(rollback(stored(3)))).toMatchObject({ status: 'failed', reason });
+    }
     expect(disk()).not.toContain(PLANTED);
   });
 
@@ -1198,14 +1201,17 @@ describe('an agent\u2019s update of a channel\u2019s code and of a code template
     seed();
     for (const [tool, frame] of UPDATES) {
       await level('full');
-      // A person has no path to an agent's update. Since M20 U5a a person's `channel.update`
-      // is the editor's save, taken only as its own strict frame (`restore_masks`): the frame
-      // of an agent's update, which is written as it is, is never taken from a person.
-      const person = hub.command(tool, 'eng-1', { args: frame() });
-      expect(await result(person), tool).toMatchObject({
-        status: 'refused',
-        reason: tool === 'channel.update' ? 'bad_args' : 'tool_not_allowed',
-      });
+      // Since M20 U5a a person's `channel.update` is the editor's save, taken only as its own
+      // strict frame (`restore_masks`): the frame of an agent's update, which is written as it
+      // is, is never taken from a person. A person's `code_template.update` (M20 U8b) is the
+      // agent's own frame: its tests are with the engine tabs' saves below.
+      if (tool === 'channel.update') {
+        const person = hub.command(tool, 'eng-1', { args: frame() });
+        expect(await result(person), tool).toMatchObject({
+          status: 'refused',
+          reason: 'bad_args',
+        });
+      }
       // And the save's frame is never taken from an agent.
       if (tool === 'channel.update') {
         const agent = hub.command(tool, 'eng-1', {
@@ -1449,11 +1455,13 @@ describe('an agent\u2019s import of a new channel (M10 AC6b2b)', () => {
   it('refuses it unless an agent\u2019s, with controls on, at level change or full, with a strict frame', async () => {
     await running();
     await level('full');
-    // A person has no path to an import.
+    // An agent's frame in a person's name is not a person's create (M20 U5c): never taken.
     const person = hub.command('channel.import', 'eng-1', { args: frame() });
-    expect(await result(person)).toMatchObject({ status: 'refused', reason: 'tool_not_allowed' });
+    expect(await result(person)).toMatchObject({ status: 'refused', reason: 'bad_args' });
     for (const args of [
       {},
+      // A person's create frame from an agent.
+      { ...frame(), name: 'made-up import', stopped: true },
       { ...frame(), override: true },
       { ...frame(), expected_revision: 1 },
       { ...frame(), definition: '' },
@@ -1470,6 +1478,54 @@ describe('an agent\u2019s import of a new channel (M10 AC6b2b)', () => {
     const off = hub.command('channel.import', 'eng-1', { args: frame(), issued_by: 'agent' });
     expect(await result(off)).toMatchObject({ status: 'refused', reason: 'controls_disabled' });
     expect(engine.posts).toEqual([]);
+  });
+
+  it('M20 U5c: a person’s create, with controls on at any agent level, stopped and disabled only', async () => {
+    await running();
+    const made = (over: object = {}) => ({
+      ...(JSON.parse(definitionOf(NEW)) as { channel: object }).channel,
+      properties: { initialState: 'STOPPED' },
+      exportData: { metadata: { enabled: false } },
+      ...over,
+    });
+    const create = (channel: object, over: object = {}) => ({
+      channel_id: NEW,
+      name: 'made-up import',
+      definition: JSON.stringify({ channel }),
+      stopped: true,
+      ...over,
+    });
+    await level('off', false);
+    const off = hub.command('channel.import', 'eng-1', { args: create(made()) });
+    expect(await result(off)).toMatchObject({ status: 'refused', reason: 'controls_disabled' });
+    await level('off');
+    const loose = hub.command('channel.import', 'eng-1', {
+      args: create(made(), { override: true }),
+    });
+    expect(await result(loose)).toMatchObject({ status: 'refused', reason: 'bad_args' });
+    for (const wrong of [
+      { properties: { initialState: 'STARTED' } },
+      { exportData: { metadata: { enabled: true } } },
+      { id: A },
+    ]) {
+      const bad = hub.command('channel.import', 'eng-1', { args: create(made(wrong)) });
+      expect(await result(bad)).toMatchObject({ status: 'failed', reason: 'bad_definition' });
+    }
+    expect(engine.posts).toEqual([]);
+    const from = engine.requests.length;
+    // As a real 4.5.2 answers for an id it does not have.
+    engine.noChannelStatus = 204;
+    const good = hub.command('channel.import', 'eng-1', { args: create(made()) });
+    const answer = await result(good);
+    expect(answer).toMatchObject({ status: 'ok', data: { enabled: false, filled: 0 } });
+    expect(JSON.stringify(answer)).not.toContain(MARKER);
+    expect(engine.posts).toHaveLength(1);
+    expect(
+      engine.requests.slice(from).filter((r) => /\/_(deploy|start|redeploy)/.test(r.path)),
+    ).toEqual([]);
+    const again = hub.command('channel.import', 'eng-1', { args: create(made()) });
+    expect(await result(again)).toMatchObject({ status: 'failed', reason: 'channel_exists' });
+    expect(engine.posts).toHaveLength(1);
   });
 
   it('reads the id, gets a 404, then posts once with no query; nothing is deployed', async () => {
@@ -1507,7 +1563,7 @@ describe('an agent\u2019s import of a new channel (M10 AC6b2b)', () => {
     expect(engine.definitions.get(NEW)?.body).toMatchObject({ name: 'made-up import' });
   });
 
-  it('an id the engine has is channel_exists and nothing is posted; so is any answer but 404', async () => {
+  it('an id the engine has is channel_exists and nothing is posted; so is any answer but "no such channel"', async () => {
     await running();
     await level('change');
     engine.definitions.set(A, { revision: 3, body: { name: 'made up', sourceConnector: {} } });
@@ -1700,6 +1756,144 @@ describe('M20 U8a: an engine’s global scripts and configuration map', () => {
     expect(out.join('\n')).not.toContain(SCRIPT_PW);
   });
 
+  // M20 U8b: the same three updates from a person, saved from the engine's own tabs.
+  const TEMPLATE = '33333333-2222-4333-8444-555555555555';
+  const templateArgs = (code: string, expected_revision = 5) => ({
+    code_template_id: TEMPLATE,
+    definition: JSON.stringify({ codeTemplate: { id: TEMPLATE, properties: { code } } }),
+    expected_revision,
+  });
+  const seedTemplate = () =>
+    engine.templates.set(TEMPLATE, { revision: 5, body: { properties: { code: '// old' } } });
+  const mapArgs = (value: string) => {
+    const now = current();
+    return {
+      entries: [
+        { key: 'db.url', value: MASK, comment: 'made up' },
+        { key: 'api.key', value, comment: '' },
+      ],
+      expected_view_sha256: now.mapView,
+      expected_sha256: now.mapSha,
+    };
+  };
+  const scriptsArgs = (deploy: string) => {
+    const now = current();
+    return {
+      scripts: {
+        deploy,
+        undeploy: '// undeploy',
+        preprocessor: 'return message;',
+        postprocessor: 'return;',
+      },
+      expected_view_sha256: now.scriptsView,
+      expected_sha256: now.scriptsSha,
+    };
+  };
+
+  it('a person’s three updates: with controls on whatever the agent level, one XML PUT each, never the system’s', async () => {
+    await running();
+    seed();
+    seedTemplate();
+    const frames = [
+      ['code_template.update', () => templateArgs('// new')],
+      ['global_scripts.update', () => scriptsArgs('// new deploy')],
+      ['configuration_map.update', () => mapArgs('made-up-typed-value')],
+    ] as const;
+    await level('off');
+    for (const [tool, args] of frames) {
+      const system = hub.command(tool, 'eng-1', { args: args(), issued_by: 'system' });
+      expect(await result(system), tool).toMatchObject({
+        status: 'refused',
+        reason: 'tool_not_allowed',
+      });
+      const strict = hub.command(tool, 'eng-1', { args: { ...args(), override: true } });
+      expect(await result(strict), tool).toMatchObject({ status: 'refused', reason: 'bad_args' });
+    }
+    await level('off', false);
+    for (const [tool, args] of frames) {
+      const off = hub.command(tool, 'eng-1', { args: args() });
+      expect(await result(off), tool).toMatchObject({
+        status: 'refused',
+        reason: 'controls_disabled',
+      });
+    }
+    expect(engine.puts).toEqual([]);
+    await level('off');
+    for (const [tool, args] of frames) {
+      const saved = hub.command(tool, 'eng-1', { args: args() });
+      expect(await result(saved), tool).toMatchObject({ status: 'ok' });
+    }
+    expect(engine.puts.map((put) => [put.path, put.query, put.contentType.split(';')[0]])).toEqual([
+      [`/api/codeTemplates/${TEMPLATE}`, '', 'application/xml'],
+      [SCRIPTS, '', 'application/xml'],
+      [MAP, '', 'application/xml'],
+    ]);
+    expect(parseConfigurationMap(engine.settings.get(MAP))).toEqual([
+      { key: 'db.url', value: SECRET_A, comment: 'made up' },
+      { key: 'api.key', value: 'made-up-typed-value', comment: '' },
+    ]);
+    // The typed value is in the frame and the engine: no log line, no file, no answer.
+    expect(out.join('\n')).not.toContain('made-up-typed-value');
+    expect(disk()).not.toContain('made-up-typed-value');
+    expect(JSON.stringify(hub.received)).not.toContain('made-up-typed-value');
+  });
+
+  it('a person reads the exact code of a failed save, an agent the nearest wire code; a lost answer is never "refused"', async () => {
+    await running();
+    const make = [
+      ['code_template.update', () => templateArgs('// new \u2713 \u00e9')],
+      ['global_scripts.update', () => scriptsArgs('// new \u2713 \u00e9')],
+      ['configuration_map.update', () => mapArgs('made-up \u2713 \u00e9')],
+    ] as const;
+    await level('full');
+    const reasons = async (issued_by?: 'agent') => {
+      const found: unknown[] = [];
+      for (const [tool, args] of make) {
+        seed();
+        seedTemplate();
+        const id = hub.command(tool, 'eng-1', {
+          args: args(),
+          ...(issued_by === undefined ? {} : { issued_by }),
+        });
+        found.push((await result(id)).reason);
+      }
+      return found;
+    };
+    // The engine stores `?` for each character outside ASCII and answers success.
+    // eslint-disable-next-line no-control-regex
+    engine.storeAs = (text) => text.replace(/[^\u0000-\u007f]/gu, '?');
+    expect(await reasons()).toEqual(['stored_differs', 'stored_differs', 'stored_differs']);
+    expect(await reasons('agent')).toEqual(['bad_answer', 'bad_answer', 'bad_answer']);
+    engine.storeAs = undefined;
+    // The engine answers 500: it may have stored it.
+    engine.putStatus = 500;
+    expect(await reasons()).toEqual(['save_unverified', 'save_unverified', 'save_unverified']);
+    expect(await reasons('agent')).toEqual(['engine_error', 'engine_error', 'engine_error']);
+    // A plain refusal: nothing was stored.
+    engine.putStatus = 400;
+    expect(await reasons()).toEqual(['engine_error', 'engine_error', 'engine_error']);
+  });
+
+  it('a person’s save of a code template that moved sends nothing; the rollback is a person’s only', async () => {
+    await running();
+    seedTemplate();
+    await level('full');
+    const moved = hub.command('code_template.update', 'eng-1', { args: templateArgs('// x', 4) });
+    expect(await result(moved)).toMatchObject({ status: 'failed', reason: 'revision_conflict' });
+    const byAgent = hub.command('code_template.rollback', 'eng-1', {
+      args: templateArgs('// back'),
+      issued_by: 'agent',
+    });
+    expect(await result(byAgent)).toMatchObject({ status: 'refused', reason: 'tool_not_allowed' });
+    expect(engine.puts).toEqual([]);
+    const back = hub.command('code_template.rollback', 'eng-1', { args: templateArgs('// back') });
+    expect(await result(back)).toMatchObject({ status: 'ok' });
+    expect(engine.templates.get(TEMPLATE)).toMatchObject({
+      revision: 6,
+      body: { properties: { code: '// back' } },
+    });
+  });
+
   it('refuses an update unless an agent’s at change or full with controls on, and a rollback unless a person’s', async () => {
     await running();
     seed();
@@ -1712,8 +1906,6 @@ describe('M20 U8a: an engine’s global scripts and configuration map', () => {
     const off = hub.command('configuration_map.update', 'eng-1', { args, issued_by: 'agent' });
     expect(await result(off)).toMatchObject({ status: 'refused', reason: 'controls_disabled' });
     await level('full');
-    const person = hub.command('configuration_map.update', 'eng-1', { args });
-    expect(await result(person)).toMatchObject({ status: 'refused', reason: 'tool_not_allowed' });
     const rollbackArgs = { definition: JSON.stringify(mapBody([])), expected_sha256: now.mapSha };
     const byAgent = hub.command('configuration_map.rollback', 'eng-1', {
       args: rollbackArgs,

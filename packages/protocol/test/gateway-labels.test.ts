@@ -66,33 +66,17 @@ describe('gateway feature minimums', () => {
       version: '0.1.21',
     });
     expect(gatewayFeatureMinimum('channel_definition')).toBe('0.1.21');
-    expect(GATEWAY_FEATURE_MINIMUMS).toHaveLength(12);
+    expect(GATEWAY_FEATURE_MINIMUMS).toHaveLength(15);
     // Task 4.1 of m20-channel-definition-read: released, so both are in the label and a
-    // linked gateway below 0.1.21 is labelled `below_minimum`. message_content (M20 U7a) and
-    // channel_save (M20 U5a) have no release number yet, so they stay out of the label.
-    expect(GATEWAY_FEATURES_NOT_RELEASED).toEqual(['message_content', 'channel_save']);
-    expect(GATEWAY_LABEL_MINIMUMS).toEqual([
-      ...GATEWAY_FEATURE_MINIMUMS.slice(0, 9),
-      GATEWAY_FEATURE_MINIMUMS[10],
-    ]);
+    // linked gateway below 0.1.21 is labelled `below_minimum`. So is every feature since the
+    // third M20 gate.
+    expect(GATEWAY_FEATURES_NOT_RELEASED).toEqual([]);
+    expect(GATEWAY_LABEL_MINIMUMS).toEqual([...GATEWAY_FEATURE_MINIMUMS]);
     expect(gatewayVersionAtLeast('0.1.20', gatewayFeatureMinimum('message_list'))).toBe(false);
     expect(gatewayVersionAtLeast('0.1.21', gatewayFeatureMinimum('message_list'))).toBe(true);
   });
 
-  it('message_content (M20 U7a) is a version no gateway has, listed as not released until its gate', () => {
-    expect(GATEWAY_FEATURE_MINIMUMS[9]).toEqual({ feature: 'message_content', version: '999.0.0' });
-    const minimum = gatewayFeatureMinimum('message_content');
-    // No gateway there is, nor the next releases, has it.
-    for (const version of ['0.1.21', '0.1.22', '0.1.23', '0.2.0', '1.0.0', '99.99.99']) {
-      expect(gatewayVersionAtLeast(version, minimum), version).toBe(false);
-    }
-    expect(GATEWAY_FEATURES_NOT_RELEASED).toContain('message_content');
-    expect(GATEWAY_LABEL_MINIMUMS.map((entry) => entry.feature)).not.toContain('message_content');
-    // The placeholder never labels a linked gateway `below_minimum`.
-    expect(highestGatewayMinimum()).toBe('0.1.23');
-  });
-
-  it('lifecycle_events (M20) is gateway-v0.1.23, released at M20 gate 2 and the highest of the label', () => {
+  it('lifecycle_events (M20) is gateway-v0.1.23, released at M20 gate 2', () => {
     expect(GATEWAY_FEATURE_MINIMUMS[10]).toEqual({
       feature: 'lifecycle_events',
       version: '0.1.23',
@@ -107,18 +91,25 @@ describe('gateway feature minimums', () => {
     for (const version of ['0.1.23', 'gateway-v0.1.23', '0.2.0']) {
       expect(gatewayVersionAtLeast(version, gatewayFeatureMinimum('lifecycle_events'))).toBe(true);
     }
-    expect(highestGatewayMinimum()).toBe('0.1.23');
   });
 
-  it('channel_save (M20 U5a) is a version no gateway has, kept out of the label until its gate', () => {
-    expect(gatewayFeatureMinimum('channel_save')).toBe('999.0.0');
-    expect(GATEWAY_FEATURES_NOT_RELEASED).toContain('channel_save');
-    expect(GATEWAY_LABEL_MINIMUMS.map(({ feature }) => feature)).not.toContain('channel_save');
-    // 0.1.22 is released without it: a save sent there would not restore masked passwords.
-    for (const version of ['0.1.21', '0.1.22', '0.1.23', '1.0.0']) {
-      expect(gatewayVersionAtLeast(version, gatewayFeatureMinimum('channel_save'))).toBe(false);
+  it.each([
+    'message_content',
+    'channel_save',
+    'message_writes',
+    'engine_tab_save',
+    'channel_create',
+  ] as const)('%s is gateway-v0.1.27, released at M20 gate 3 and in the label', (feature) => {
+    expect(gatewayFeatureMinimum(feature)).toBe('0.1.27');
+    expect(GATEWAY_LABEL_MINIMUMS.map((entry) => entry.feature)).toContain(feature);
+    // 0.1.26 is released without them: a save sent there would not restore masked passwords.
+    for (const version of ['0.1.21', '0.1.25', '0.1.26', 'test-1', undefined]) {
+      expect(gatewayVersionAtLeast(version, gatewayFeatureMinimum(feature))).toBe(false);
     }
-    expect(highestGatewayMinimum()).toBe('0.1.23');
+    for (const version of ['0.1.27', 'gateway-v0.1.27', '0.2.0']) {
+      expect(gatewayVersionAtLeast(version, gatewayFeatureMinimum(feature))).toBe(true);
+    }
+    expect(highestGatewayMinimum()).toBe('0.1.27');
   });
 
   it('SYSTEM_ISSUER_MIN_GATEWAY_VERSION is read from the list', () => {
@@ -127,7 +118,7 @@ describe('gateway feature minimums', () => {
   });
 
   it('the highest minimum is by version, not by position', () => {
-    expect(highestGatewayMinimum()).toBe('0.1.23');
+    expect(highestGatewayMinimum()).toBe('0.1.27');
     const of = (...versions: string[]) =>
       highestGatewayMinimum(versions.map((version, n) => ({ feature: `made_up_${n}`, version })));
     expect(of('0.1.6', '0.2.0', '0.1.10')).toBe('0.2.0');

@@ -14,6 +14,7 @@ import {
 import type { AnyEnvelope, ConfigBody, Envelope } from '@fivo/protocol';
 import { importSigningPublicKey, openSigned } from '@fivo/protocol/signing';
 import { CommandRunner } from './commands';
+import { MessageWriteRunner } from './message-writes';
 import { ReadRunner } from './reads';
 import { BackupRunner, diskCopyOf } from './backups';
 import { collectHostFacts } from './host';
@@ -321,6 +322,7 @@ export class Gateway {
         ...options.discover,
       }),
       reads: new ReadRunner({ session: (id) => this.pool.get(id), log }),
+      messageWrites: new MessageWriteRunner({ session: (id) => this.pool.get(id), log }),
       backups: new BackupRunner({ session: (id) => this.pool.get(id), log }),
       renewals: this.#renewals,
       log,

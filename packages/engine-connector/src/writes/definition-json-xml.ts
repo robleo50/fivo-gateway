@@ -285,7 +285,22 @@ function writeElement(name: string, node: Node, depth: number, out: string[]): v
   }
 }
 
-const byteLength = (text: string): number => Buffer.byteLength(text, 'utf8');
+// Not Buffer: the web app runs this too (definition-text.ts).
+const encoder = new TextEncoder();
+const byteLength = (text: string): number => encoder.encode(text).byteLength;
+
+type ObjectNode = Extract<Node, { kind: 'object' }>;
+const childOf = (node: Node | undefined, name: string): ObjectNode | undefined => {
+  const child =
+    node?.kind === 'object' ? node.entries.find(([key]) => key === name)?.[1] : undefined;
+  return child?.kind === 'object' ? child : undefined;
+};
+/** Sets one child, in the place it had, or last. */
+function setChild(node: ObjectNode, name: string, value: Node): void {
+  const at = node.entries.findIndex(([key]) => key === name);
+  if (at === -1) node.entries.push([name, value]);
+  else node.entries[at] = [name, value];
+}
 
 export interface DefinitionJsonOptions {
   /** The root elements the definition may have. Not given: any one root. */
@@ -297,6 +312,11 @@ export interface DefinitionJsonOptions {
   bare?: boolean;
   /** Written as the root element's `revision`, in place of the one the text holds. */
   revision?: number;
+  /**
+   * A channel: written as `exportData.metadata.lastModified` (milliseconds), in place of the
+   * one the text holds. Only where the definition has that metadata.
+   */
+  modifiedAt?: number;
 }
 
 /**
@@ -311,7 +331,7 @@ export function definitionJsonToXml(
   if (byteLength(json) > maxBytes) throw new DefinitionJsonError('too_large');
   const document = new JsonReader(json).document();
   if (document.kind !== 'object') return bad();
-  const { roots, revision } = options;
+  const { roots, revision, modifiedAt } = options;
   let name: string;
   let content: Node;
   const [first, ...more] = document.entries;
@@ -331,10 +351,20 @@ export function definitionJsonToXml(
   }
   if (revision !== undefined) {
     if (content.kind !== 'object' || !Number.isSafeInteger(revision) || revision < 0) return bad();
-    const node: Node = { kind: 'word', text: String(revision) };
-    const at = content.entries.findIndex(([key]) => key === 'revision');
-    if (at === -1) content.entries.push(['revision', node]);
-    else content.entries[at] = ['revision', node];
+    setChild(content, 'revision', { kind: 'word', text: String(revision) });
+  }
+  if (modifiedAt !== undefined) {
+    if (!Number.isSafeInteger(modifiedAt) || modifiedAt < 0) return bad();
+    const metadata = childOf(childOf(content, 'exportData'), 'metadata');
+    if (metadata !== undefined) {
+      setChild(metadata, 'lastModified', {
+        kind: 'object',
+        entries: [
+          ['time', { kind: 'word', text: String(modifiedAt) }],
+          ['timezone', { kind: 'text', text: 'UTC' }],
+        ],
+      });
+    }
   }
   const out: string[] = [];
   writeElement(name, content, 1, out);

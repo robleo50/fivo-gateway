@@ -74,8 +74,12 @@ export * from './engine-backups';
 export * from './agent-changes';
 export * from './agent-updates';
 export * from './channel-save';
+export * from './message-writes';
+export * from './engine-tab-save';
 export * from './certificate-assignment';
 export * from './agent-import';
+// M20 U5c: a person creates a channel (new, clone, import) and exports one.
+export * from './channel-create';
 // ---------------------------------------------------------------------------------------
 // M3 slice 3a: sign-in, sessions, members, facilities.
 // ---------------------------------------------------------------------------------------
@@ -191,6 +195,13 @@ export const FRESH_CHECK_ACTIONS = [
   'message_open',
   'content_viewer_name',
   'content_switch_on',
+  // M20: a person's own writes to an engine, one per kind of write. The same change as an
+  // agent's tier 3 or 4 change, so the same check.
+  'channel_save',
+  'channel_create',
+  'engine_tab_save',
+  'definition_rollback',
+  'message_write',
 ] as const;
 export type FreshCheckAction = (typeof FRESH_CHECK_ACTIONS)[number];
 

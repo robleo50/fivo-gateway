@@ -43,15 +43,13 @@ export const GATEWAY_FEATURE_MINIMUMS = [
   { feature: 'channel_definition', version: '0.1.21' },
   /**
    * Answers `read.message_content` and `read.message_attachment` in their M20 U7a form, and
-   * the content search fields of `read.message_list` (D-178). The release number is not known
-   * while U7a is built (the release step tags the next patch on `main`), so, as `cert_renewal`
-   * was until task 6.8 of M15, this is a version no gateway has: the hub puts
-   * `message_content` into no gateway's config, and no content read, attachment read or
-   * content search is sent to any gateway. The gate that publishes this code sets the real
-   * number and takes the feature out of GATEWAY_FEATURES_NOT_RELEASED. The plain list keeps
+   * the content search fields of `read.message_list` (D-178). gateway-v0.1.27, the
+   * release the third M20 gate publishes: below it the hub puts `message_content` into no
+   * gateway's config and sends no content read, attachment read or content search.
+   * The plain list keeps
    * working on 0.1.21.
    */
-  { feature: 'message_content', version: '999.0.0' },
+  { feature: 'message_content', version: '0.1.27' },
   /**
    * Knows the config switch `lifecycle_events` and sends `lifecycle` in the access pass (M20,
    * m20-engine-lifecycle): gateway-v0.1.23, the release the M20 gate 2 merge publishes (set by
@@ -61,21 +59,37 @@ export const GATEWAY_FEATURE_MINIMUMS = [
   { feature: 'lifecycle_events', version: '0.1.23' },
   /**
    * Takes a person's save of a channel (M20 U5a): `channel.update` with `restore_masks`,
-   * the mask restore on the gateway. A placeholder no gateway has until the release that
-   * carries it is published and the gate sets its number: a gateway without it does not know
-   * `restore_masks`, so below it no save is issued (`gateway_too_old`).
+   * the mask restore on the gateway: gateway-v0.1.27, M20 gate 3. A gateway without it does
+   * not know `restore_masks`, so below it no save is issued (`gateway_too_old`).
    */
-  { feature: 'channel_save', version: '999.0.0' },
+  { feature: 'channel_save', version: '0.1.27' },
+  /**
+   * Knows the message writes of M20 U7b (`messages.*`: plan, reprocess, remove, remove all,
+   * send): gateway-v0.1.27, M20 gate 3. Below it no message write is sent (`gateway_too_old`).
+   */
+  { feature: 'message_writes', version: '0.1.27' },
+  /**
+   * Takes a person's save of a code template, the global scripts and the configuration map,
+   * and a person's rollback of a code template (M20 U8b). A gateway without it refuses those
+   * commands from a person (`tool_not_allowed`), and one before the XML writes would damage
+   * characters outside ASCII. gateway-v0.1.27, M20 gate 3.
+   */
+  { feature: 'engine_tab_save', version: '0.1.27' },
+  /**
+   * Takes a person's create of a channel (M20 U5c): `channel.import` with `stopped: true`, a
+   * clone's masked values filled on the gateway. A gateway without it refuses the command from
+   * a person (`tool_not_allowed`). gateway-v0.1.27, M20 gate 3.
+   */
+  { feature: 'channel_create', version: '0.1.27' },
 ] as const satisfies readonly { feature: string; version: string }[];
 
 /**
  * Features whose minimum is a placeholder until their release is published. They are in
  * the list above, so the hub can ask for them by name, but they are kept out of the
- * `below_minimum` label: a version no gateway has would label every linked gateway.
- * `message_content` (M20 U7a) stays here until the gate that publishes its release sets the
- * real number above.
+ * `below_minimum` label: a version no gateway has would label every linked gateway. Empty since
+ * the third M20 gate.
  */
-export const GATEWAY_FEATURES_NOT_RELEASED: readonly string[] = ['message_content', 'channel_save'];
+export const GATEWAY_FEATURES_NOT_RELEASED: readonly string[] = [];
 
 /** The minimums the `below_minimum` label is computed from: the released features. */
 export const GATEWAY_LABEL_MINIMUMS: readonly { feature: string; version: string }[] =

@@ -186,6 +186,13 @@ export type {
 // M10 AC6b2b: an agent's import of a new channel (the one call that creates a channel).
 export { ImportError, readChannelDefinition, runChannelImport } from './import';
 export type { ChannelDefinitionFacts, ChannelDefinitionProblem, ImportErrorCode } from './import';
+// M20 U5c: a person's create of a channel (new, clone, import) through the same call.
+export { ChannelCreateError, runChannelCreate } from './channel-create';
+export type {
+  ChannelCreateAnswer,
+  ChannelCreateErrorCode,
+  ChannelCreateInput,
+} from './channel-create';
 export type { CodePiece } from './reads/channel';
 export type { CodeEdit, EditErrorCode } from './edits';
 // M16: one connector's TLS settings of the certificate plugin, in a stored definition.
@@ -264,3 +271,16 @@ export type {
   MirthDate,
   SystemStats,
 } from './contract';
+export { matchMessageWriteCall, messageWriteCalls } from './message-write-calls';
+export {
+  channelDestinations,
+  countMessages,
+  messageFilterQuery,
+  removeAll,
+  removeFiltered,
+  removeOne,
+  reprocessFiltered,
+  reprocessOne,
+  sendMessage,
+} from './message-writes';
+export type { MessageFilterArgs } from './message-writes';

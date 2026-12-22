@@ -100,6 +100,38 @@ export interface DefinitionWriteOptions {
   maxBytes: number;
   /** Written as the definition's `revision` in place of the one the text holds. */
   revision?: number;
+  /** A channel's last modified time: `EngineClock.now()`. Undefined: left as it is. */
+  modifiedAt?: number | undefined;
+}
+
+/** A transport that remembers the engine's own time, from the `Date` of its last answer. */
+export interface EngineClock extends ReadTransport {
+  now(): number | undefined;
+}
+
+/**
+ * Mirth and OIE never set a channel's last modified time: they store the one the client sends,
+ * as their own administrator does (DefaultChannelController.updateChannel, 4.5.2 and OIE
+ * 4.7.0). A channel without one is refused at random at its next save, because the engine then
+ * compares "now" with a "now" taken a moment later; and one whose time does not move with a
+ * save hides that save from a person who has the channel open in another administrator, and
+ * from the inventory sync (D-108). So every channel write carries the time.
+ *
+ * It is the engine's time, not the gateway's: the engine refuses a save whose channel was
+ * modified "later than now", so a gateway whose clock is ahead would block the next save.
+ * The `Date` header is cut to the second, so it is never ahead.
+ */
+export function engineClock(transport: ReadTransport): EngineClock {
+  let now: number | undefined;
+  return {
+    call: async (spec) => {
+      const answer = await transport.call(spec);
+      const time = Date.parse(answer.headers?.date ?? '');
+      if (Number.isFinite(time) && time > 0) now = time;
+      return answer;
+    },
+    now: () => now,
+  };
 }
 
 export interface DefinitionWriteAnswer {
@@ -127,6 +159,7 @@ export function definitionWriteXml(
       roots: spec.roots,
       bare: spec.bare,
       ...(options.revision === undefined ? {} : { revision: options.revision }),
+      ...(options.modifiedAt === undefined ? {} : { modifiedAt: options.modifiedAt }),
     });
   } catch (error) {
     throw new DefinitionWriteError(
@@ -245,11 +278,20 @@ export function storedDiffers(
  *   forbidden_character  ->  bad_definition  (the definition cannot be written; nothing sent)
  *   stored_differs       ->  bad_answer      (the engine's state after the write is not what
  *                                             was expected)
+ *   save_unverified      ->  engine_error    (M20 U8b: what the engine holds is not known)
+ *
+ * An agent's results only. A person's save and rollback of an engine tab (M20 U8b) carry the
+ * exact code: the screen says "not saved" only when nothing was written.
  */
 export function wireFailureCode<T extends string>(
   code: T,
-): Exclude<T, 'forbidden_character' | 'stored_differs'> | 'bad_definition' | 'bad_answer' {
+):
+  | Exclude<T, 'forbidden_character' | 'stored_differs' | 'save_unverified'>
+  | 'bad_definition'
+  | 'bad_answer'
+  | 'engine_error' {
   if (code === 'forbidden_character') return 'bad_definition';
   if (code === 'stored_differs') return 'bad_answer';
-  return code as Exclude<T, 'forbidden_character' | 'stored_differs'>;
+  if (code === 'save_unverified') return 'engine_error';
+  return code as Exclude<T, 'forbidden_character' | 'stored_differs' | 'save_unverified'>;
 }

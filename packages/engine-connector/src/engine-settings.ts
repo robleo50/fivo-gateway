@@ -69,7 +69,9 @@ export type SettingsErrorCode =
   /** M20: a script, a value or a comment holds a character XML 1.0 forbids. Nothing was sent. */
   | 'forbidden_character'
   /** M20: the engine took the write, and the read after it shows something else. */
-  | 'stored_differs';
+  | 'stored_differs'
+  /** M20 U8b: the write was sent and what the engine holds now could not be checked. */
+  | 'save_unverified';
 
 /** A fixed code only: never engine text, never a script or a value. */
 export class SettingsError extends Error {
@@ -271,8 +273,13 @@ async function put(
   // No query: nothing but the body is sent, as XML. Sent once, never retried.
   const response = await sendDefinition(transport, { call: WRITE_CALLS[kind] }, body, {
     maxBytes: limits.maxDefinitionBytes,
-  }).catch(refused);
+  }).catch((error: unknown) => {
+    if (error instanceof DefinitionWriteError) return refused(error);
+    // Sent, and no answer came: the engine may have taken it. Never sent again.
+    throw new SettingsError('save_unverified');
+  });
   if (response.status === 404) throw new SettingsError('not_found');
+  if (response.status >= 500) throw new SettingsError('save_unverified');
   if (response.status !== 204 && response.status !== 200) throw new SettingsError('engine_error');
   // What was sent, as a read gives it back (the same converter as the read after the write).
   return response.sent;
@@ -288,7 +295,9 @@ async function readBack(
   sent: string,
   limits: SettingsLimits,
 ): Promise<string> {
-  const after = await readSettings(transport, kind, limits);
+  const after = await readSettings(transport, kind, limits).catch((): never => {
+    throw new SettingsError('save_unverified');
+  });
   if (settingsDigest(kind, after) !== settingsDigest(kind, sent)) {
     throw new SettingsError('stored_differs');
   }

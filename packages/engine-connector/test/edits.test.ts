@@ -218,8 +218,12 @@ describe('runDefinitionUpdate for a code template', () => {
     expect((await run(transport(5, { status: 409, body: 'made-up engine text' }), 5)).updated).toBe(
       false,
     );
+    // M20 U8b: after a 5xx the engine may have stored it: never "nothing was saved".
     await expect(
       run(transport(5, { status: 500, body: 'made-up engine text' }), 5),
+    ).rejects.toThrow(/^rollback: save_unverified$/);
+    await expect(
+      run(transport(5, { status: 400, body: 'made-up engine text' }), 5),
     ).rejects.toThrow(/^rollback: engine_error$/);
   });
 

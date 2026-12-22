@@ -207,25 +207,32 @@ describe.each(['4.0.1', '4.5.2'])('the JSON round trip of a save, Mirth %s', (ve
     expect(numbersKept('{"a":[1,2.50]}')).toBe(false);
   });
 
-  it('an engine’s error answer that quotes the definition reaches no error', async () => {
-    const held = JSON.stringify(fixture);
-    const error = await runChannelSave(
-      {
-        async call(spec: RequestSpec) {
-          if (spec.method === 'GET') return { status: 200, body: xmlOfText(held) };
-          // A made-up rejection that quotes what was sent, secrets and all.
-          return { status: 500, body: `rejected: ${(spec.body as { text: string }).text}` };
+  it.each([
+    // Refused: nothing was saved. A 5xx after the definition was sent says nothing of the kind.
+    [400, 'engine_error'],
+    [500, 'save_unverified'],
+  ])(
+    'an engine’s error answer %i that quotes the definition reaches no error',
+    async (status, code) => {
+      const held = JSON.stringify(fixture);
+      const error = await runChannelSave(
+        {
+          async call(spec: RequestSpec) {
+            if (spec.method === 'GET') return { status: 200, body: xmlOfText(held) };
+            // A made-up rejection that quotes what was sent, secrets and all.
+            return { status, body: `rejected: ${(spec.body as { text: string }).text}` };
+          },
         },
-      },
-      CHANNEL_ID,
-      edit(held, (channel) => (channel.description = 'Made-up new description')),
-      LIMITS,
-      fixture.channel.revision,
-    ).catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(ChannelSaveError);
-    expect((error as ChannelSaveError).code).toBe('engine_error');
-    const shown = `${(error as Error).message}${String((error as Error).stack)}${JSON.stringify(error)}`;
-    expect(shown).not.toMatch(/fake-pass-\d+/);
-    expect(shown).not.toContain('rejected');
-  });
+        CHANNEL_ID,
+        edit(held, (channel) => (channel.description = 'Made-up new description')),
+        LIMITS,
+        fixture.channel.revision,
+      ).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ChannelSaveError);
+      expect((error as ChannelSaveError).code).toBe(code);
+      const shown = `${(error as Error).message}${String((error as Error).stack)}${JSON.stringify(error)}`;
+      expect(shown).not.toMatch(/fake-pass-\d+/);
+      expect(shown).not.toContain('rejected');
+    },
+  );
 });

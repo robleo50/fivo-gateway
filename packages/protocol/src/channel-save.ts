@@ -77,13 +77,15 @@ export const STORED_DIFFERS_SENTENCE =
   'on the engine, and roll back from the backup taken before the save if it is wrong.';
 
 /**
- * M20: the engine took the save, and the read after it failed, so it could not be checked.
- * Never answered as saved.
+ * M20: the save was sent, and its answer was lost or not understood, or the read after it
+ * failed: what the engine holds is not known. Never answered as saved, nor as "nothing was
+ * saved".
  */
 export const SAVE_UNVERIFIED = 'save_unverified';
 export const SAVE_UNVERIFIED_SENTENCE =
-  'The engine took the save, but the channel could not be read back to check it. Check the ' +
-  'channel on the engine; the backup taken before the save is there to roll back from.';
+  'It is not known whether the engine took the save: its answer was lost or could not be ' +
+  'checked. Check the channel on the engine; the backup taken before the save is there to ' +
+  'roll back from.';
 
 /** The most connectors a `secret_destination_changed` answer names. */
 export const SECRET_ROUTE_MAX_CONNECTORS = 50;

@@ -22,6 +22,7 @@ import {
   runBackup,
   runChannelImport,
   runChannelRollback,
+  runChannelSave,
   runDefinitionUpdate,
   runSettingsRollback,
   runSettingsUpdate,
@@ -420,6 +421,48 @@ describe('the read back after a write', () => {
     expect(JSON.parse(after.definition).channel.description).toBe(TEXT);
   });
 
+  it('a channel write carries the last modified time by the engine’s own clock', async () => {
+    const DATE = 'Tue, 22 Dec 2026 14:00:07 GMT';
+    const at = async (headers: { date: string } | undefined) => {
+      const e = engine(channel('before'));
+      const clocked = {
+        call: async (spec: RequestSpec) => ({
+          ...(await e.call(spec)),
+          ...(headers === undefined ? {} : { headers }),
+        }),
+      };
+      await runChannelRollback(clocked, ID, channel(TEXT, 1), LIMITS, 4);
+      return e.writes()[0]?.body?.text ?? '';
+    };
+    expect(await at({ date: DATE })).toContain(
+      `<lastModified><time>${Date.parse(DATE)}</time><timezone>UTC</timezone></lastModified>`,
+    );
+    // Without the header nothing is made up: the time of the definition stays.
+    expect(await at(undefined)).toContain('<lastModified><time>1</time>');
+    expect(await at({ date: 'made-up text' })).toContain('<lastModified><time>1</time>');
+  });
+
+  it('a save or rollback whose answer is lost or a 5xx is not known, never refused', async () => {
+    const answers: [string, () => Promise<{ status: number; body: string }>][] = [
+      ['save_unverified', () => Promise.reject(new Error('made-up lost connection'))],
+      ['save_unverified', () => Promise.resolve({ status: 503, body: '' })],
+      // The control: the engine's own refusal.
+      ['engine_error', () => Promise.resolve({ status: 400, body: '' })],
+    ];
+    for (const [code, answer] of answers) {
+      const lost = () => {
+        const e = engine(channel('before'));
+        return { call: (spec: RequestSpec) => (spec.method === 'GET' ? e.call(spec) : answer()) };
+      };
+      await expect(
+        runChannelRollback(lost(), ID, channel(TEXT, 1), LIMITS, 4),
+      ).rejects.toMatchObject({ code });
+      await expect(runChannelSave(lost(), ID, channel(TEXT, 4), LIMITS, 4)).rejects.toMatchObject({
+        code,
+      });
+    }
+  });
+
   it('a rollback the engine stored differently ends stored_differs, and nothing is written again', async () => {
     const e = engine(channel('before'), damaged);
     const error = await runChannelRollback(e, ID, channel(TEXT, 1), LIMITS, 4).catch(
@@ -552,6 +595,8 @@ describe('the read back after a write', () => {
   it('the two new codes travel as the nearest code the wire protocol has', () => {
     expect(wireFailureCode('stored_differs')).toBe('bad_answer');
     expect(wireFailureCode('forbidden_character')).toBe('bad_definition');
+    // M20 U8b: only a person's save reads "not known whether it was saved".
+    expect(wireFailureCode('save_unverified')).toBe('engine_error');
     for (const code of [
       'engine_error',
       'not_found',
@@ -615,7 +660,22 @@ describe('no source file sends a definition as JSON', () => {
       .map(relative)
       .filter((file) => !KNOWN_JSON_WRITERS.includes(file))
       .sort();
-    expect(senders).toEqual(['client.ts', 'probe.ts', 'session.ts', 'writes/definition-write.ts']);
+    // M20 U7b: message-writes.ts sends a person's message as text (`message-text-utf8`), to
+    // `/messages` and nowhere else: not a definition.
+    expect(senders).toEqual([
+      'client.ts',
+      'message-writes.ts',
+      'probe.ts',
+      'session.ts',
+      'writes/definition-write.ts',
+    ]);
+    expect(
+      [
+        ...readFileSync(path.join(SRC, 'message-writes.ts'), 'utf8').matchAll(
+          /body:\s*\{\s*kind:\s*'([a-z0-9-]+)'/g,
+        ),
+      ].map((match) => match[1]),
+    ).toEqual(['message-text-utf8']);
     for (const file of ['client.ts', 'session.ts']) {
       const kinds = [
         ...readFileSync(path.join(SRC, file), 'utf8').matchAll(/body:\s*\{\s*kind:\s*'([a-z-]+)'/g),

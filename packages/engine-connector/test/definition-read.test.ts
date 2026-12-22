@@ -278,8 +278,12 @@ describe('every reader goes through the one helper', () => {
     expect(builders).toEqual([
       // The M1 probe's gate: it fills its own channel id into its patterns, and has no such GET.
       'packages/engine-connector/src/allowlist.ts',
+      // M20 U5c: a person's create: whether the new id is free, and the read back (the helper).
+      'packages/engine-connector/src/channel-create.ts',
       // The import's check that the engine has no such channel: the status only, 404 or not.
       'packages/engine-connector/src/import.ts',
+      // M20 U7b: the message write gate's patterns. No request is built there and none is a GET.
+      'packages/engine-connector/src/message-write-calls.ts',
       // The helper itself (reads/definition-read.ts) takes the call by its key now, with the
       // other definition reads, so it has no channel path of its own to find here.
       'packages/engine-connector/src/read-calls.ts',
@@ -299,13 +303,13 @@ describe('every reader goes through the one helper', () => {
       .map(relative)
       .sort();
     expect(literal).toEqual(['packages/engine-connector/src/probe.ts']);
-    // The import reads nothing of the answer but its status.
+    // The import reads nothing of the answer but whether it says "no such channel".
     const importSource = readFileSync(
       path.join(root, 'packages', 'engine-connector', 'src', 'import.ts'),
       'utf8',
     );
     expect(importSource).toMatch(
-      /if \(read\.status !== 404\) throw new ImportError\('channel_exists'\)/,
+      /if \(!noSuchChannel\(read\)\) throw new ImportError\('channel_exists'\)/,
     );
     expect(importSource).not.toMatch(/read\.body/);
     // The session's revision read is the helper's.

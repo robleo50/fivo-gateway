@@ -151,7 +151,11 @@ export class MirthClient {
       headers['Content-Type'] = CONTENT_TYPES[spec.body.kind];
       headers['Content-Length'] = String(payload.length);
     }
-    const query = new URLSearchParams(spec.query ?? {}).toString();
+    const params = new URLSearchParams(spec.query ?? {});
+    for (const [key, values] of Object.entries(spec.queryList ?? {})) {
+      for (const value of values) params.append(key, value);
+    }
+    const query = params.toString();
     const path = query === '' ? spec.path : `${spec.path}?${query}`;
 
     const sendStart = performance.now();
@@ -222,6 +226,7 @@ const CONTENT_TYPES = {
   'global-scripts-xml': 'application/xml',
   'configuration-map-xml': 'application/xml',
   'message-text': 'text/plain',
+  'message-text-utf8': 'text/plain; charset=UTF-8',
   'connector-map-xml': 'application/xml',
   'tls-store-json': 'application/json',
 } as const;

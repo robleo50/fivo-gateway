@@ -25,6 +25,7 @@ import type { ReadTransport } from './reads/run';
 import {
   DefinitionWriteError,
   definitionWriteXml,
+  engineClock,
   sendDefinition,
   storedDiffers,
 } from './writes/definition-write';
@@ -39,7 +40,9 @@ export type RollbackErrorCode =
   /** M20: the definition holds a character XML 1.0 forbids. Nothing was sent. */
   | 'forbidden_character'
   /** M20: the engine took the write, and the read after it shows another definition. */
-  | 'stored_differs';
+  | 'stored_differs'
+  /** M20 U8b: the write was sent and what the engine holds now could not be checked. */
+  | 'save_unverified';
 
 /** A rollback that could not be sent or whose answer is not understood. A fixed code only. */
 export class RollbackError extends Error {
@@ -115,12 +118,13 @@ export interface UpdateTarget {
  * again, to see that the engine stored what was sent.
  */
 export async function runDefinitionUpdate(
-  transport: ReadTransport,
+  engine: ReadTransport,
   target: UpdateTarget,
   definition: string,
   limits: BackupLimits,
   expectedRevision: number,
 ): Promise<RollbackAnswer> {
+  const transport = engineClock(engine);
   const id = target.id.toLowerCase();
   const isChannel = target.kind === 'channel';
   let stored: unknown;
@@ -181,15 +185,24 @@ export async function runDefinitionUpdate(
   const response = await sendDefinition(transport, { call, id }, definition, {
     maxBytes,
     revision,
-  }).catch(refused);
+    ...(isChannel ? { modifiedAt: transport.now() } : {}),
+  }).catch((error: unknown) => {
+    if (error instanceof DefinitionWriteError) return refused(error);
+    // Sent, and no answer came: the engine may have taken it. Never sent again.
+    throw new RollbackError('save_unverified');
+  });
   if (response.status === 409) return { updated: false, revision };
   if (response.status === 404) throw new RollbackError('not_found');
+  if (response.status >= 500) throw new RollbackError('save_unverified');
   if (response.status !== 200) throw new RollbackError('engine_error');
   const updated = updatedOf(response.body);
-  if (updated === undefined) throw new RollbackError('bad_answer');
+  // An answer that is not understood says nothing about what the engine did.
+  if (updated === undefined) throw new RollbackError('save_unverified');
   if (!updated) return { updated, revision };
   // M20: what the engine holds now must be what was sent. Never written again.
-  const after = await read();
+  const after = await read().catch((): never => {
+    throw new RollbackError('save_unverified');
+  });
   if (storedDiffers(isChannel ? 'channel' : 'code_template', response.sent, after.definition)) {
     throw new RollbackError('stored_differs');
   }

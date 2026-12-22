@@ -185,10 +185,14 @@ const CALLS = {
   prunerStatus: get('read-pruner-status', '/extensions/datapruner/status'),
   tlsLocal: get('read-tls-local-certificates', '/tlsmanager/localCertificates'),
   tlsTrusted: get('read-tls-trusted-certificates', '/tlsmanager/trustedCertificates'),
+  // M20 U7b: and the list's other system-field keys, for the count a bulk write confirms.
   messageCount: get('read-message-count', `${CH}/messages/count`, {
     status: opt(STATUS),
+    includedMetaDataId: opt(/^[0-9]{1,10}$/),
     startDate: opt(MIRTH_TIME),
     endDate: opt(MIRTH_TIME),
+    minMessageId: opt(LONG),
+    maxMessageId: opt(LONG),
   }),
   errorMessages: get('read-error-messages', `${CH}/messages`, {
     status: fixed('ERROR'),

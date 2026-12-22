@@ -11,6 +11,8 @@ export type BodyKind =
   | 'global-scripts-xml'
   | 'configuration-map-xml'
   | 'message-text'
+  // M20 U7b: a person's sent message, as UTF-8 with the charset named (message-writes.ts).
+  | 'message-text-utf8'
   // M10 AC6b1: the body of clear statistics, exactly one channel id (runtime-allowlist.ts).
   | 'connector-map-xml'
   // M15: a whole certificate store of the plugin, for the install and rollback runner only
@@ -35,6 +37,11 @@ export interface RequestSpec {
   method: Method;
   path: string;
   query?: Readonly<Record<string, string>>;
+  /**
+   * M20 U7b: one query key sent once per value (a destination list). Only the message write
+   * calls have a rule for it (message-writes.ts); every other gate refuses a request with one.
+   */
+  queryList?: Readonly<Record<string, readonly string[]>>;
   body?: { kind: Exclude<BodyKind, 'none'>; text: string };
 }
 
@@ -156,6 +163,10 @@ export class AllowList {
 
   /** Returns the matching entry, or throws. Never touches the network. */
   check(request: RequestSpec): AllowedCall {
+    // M20 U7b: a repeated query key belongs to the gateway's message writes only.
+    if (request.queryList !== undefined) {
+      throw new AllowListError(this.phase, request.method, request.path);
+    }
     const query = request.query ?? NO_QUERY;
     this.#refuseForeignIds(request, query);
     const bodyKind: BodyKind = request.body?.kind ?? 'none';
