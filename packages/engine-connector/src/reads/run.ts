@@ -43,6 +43,7 @@ import type { ReadErrorCode } from './errors';
 import { INVENTORY_DETAIL_CALLS, INVENTORY_LIST_CALLS } from './inventory';
 import type { FactsReader } from './inventory';
 import { ACCESS_CALLS } from './access';
+import { parseXStreamMap } from './xstream-map';
 import type { AccessReader } from './access';
 
 export interface ReadLimits {
@@ -803,16 +804,6 @@ async function errorMessages(r: Reader, args: Args) {
   };
 }
 
-function valueType(value: string): 'empty' | 'number' | 'boolean' | 'json' | 'xml' | 'text' {
-  const text = value.trim();
-  if (text === '') return 'empty';
-  if (/^-?\d+(?:\.\d+)?$/.test(text)) return 'number';
-  if (text === 'true' || text === 'false') return 'boolean';
-  if (/^[[{]/.test(text)) return 'json';
-  if (text.startsWith('<')) return 'xml';
-  return 'text';
-}
-
 /** A run of five or more digits in a map key: a record number, an account, a date. */
 const DIGIT_RUN = /\d{5,}/g;
 
@@ -825,32 +816,16 @@ export function maskMapKey(key: string): string {
   return maskText(key).text.replace(DIGIT_RUN, MASK).slice(0, 255);
 }
 
-/** The map viewer answers text: JSON, or an XStream XML map. Keys and value types only. */
+/**
+ * M22 O1: the map viewer is asked for XML (application/xml) and answers an XStream map; the
+ * reader is strict (xstream-map.ts) and an answer it cannot read is `bad_answer`, never an
+ * empty map. Keys (masked), value types and lengths only: no value leaves the gateway.
+ */
 function mapKeys(body: string, channelId: string | null, max: number) {
-  let pairs: { key: string; value: string }[] = [];
-  const trimmed = body.trim();
-  if (trimmed.startsWith('{')) {
-    try {
-      pairs = mapEntries(JSON.parse(trimmed)).map((entry) => ({
-        key: entry.key,
-        value: typeof entry.value === 'string' ? entry.value : JSON.stringify(entry.value ?? ''),
-      }));
-    } catch {
-      throw new ReadError('bad_answer');
-    }
-  } else if (trimmed.startsWith('<')) {
-    const entry =
-      /<entry>\s*<string>([\s\S]*?)<\/string>\s*(?:<string>([\s\S]*?)<\/string>|<[^>]+\/>|<([a-z-]+)>([\s\S]*?)<\/\3>)?\s*<\/entry>/g;
-    for (const found of trimmed.matchAll(entry)) {
-      pairs.push({ key: found[1] ?? '', value: found[2] ?? found[4] ?? '' });
-    }
-  } else if (trimmed !== '') {
-    throw new ReadError('bad_answer');
-  }
-  const keys = pairs.map(({ key, value }) => ({
+  const keys = parseXStreamMap(body).map(({ key, valueType, length }) => ({
     key: maskMapKey(key),
-    value_type: valueType(value),
-    length: value.length,
+    value_type: valueType,
+    length,
   }));
   const limited = limitItems(keys, max);
   return { channel_id: channelId, keys: limited.values, truncated: limited.truncated };

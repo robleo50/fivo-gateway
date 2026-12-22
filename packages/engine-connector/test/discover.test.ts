@@ -13,6 +13,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   DISCOVER_FAILURES,
   DiscoverError,
+  MirthClient,
+  RuntimeAllowList,
   discoverEngine,
   readPeerFingerprint,
 } from '../src/index';
@@ -76,13 +78,74 @@ describe('discoverEngine', () => {
       fingerprint: fake.fingerprint.toUpperCase(),
       serverId: fake.serverId,
       version: '4.5.2',
+      // M22 O1: this fake lists no connectors (404): no evidence either way.
+      family: 'unclear',
     });
     expect(fake.requests.map((r) => `${r.method} ${r.path}`)).toEqual([
       'POST /api/users/_login',
       'GET /api/server/id',
       'GET /api/server/version',
+      'GET /api/extensions/connectors',
       'POST /api/users/_logout',
     ]);
+  });
+
+  it('M22 O1: the family comes from the connectors, never from the name or the version', async () => {
+    const cases: [FakeMirthOptions, string][] = [
+      [{ connectorUrls: ['https://openintegrationengine.org'], version: '4.7.0' }, 'oie'],
+      [{ connectorUrls: ['http://www.mirthcorp.com'], version: '4.5.2' }, 'mirth'],
+      // A server named OIE whose connectors are Mirth's stays Mirth, and the reverse.
+      [{ connectorUrls: ['http://www.mirthcorp.com'], serverName: 'OIE' }, 'mirth'],
+      [{ connectorUrls: ['https://openintegrationengine.org'], serverName: 'Mirth' }, 'oie'],
+      // A version number OIE uses says nothing on its own.
+      [{ version: '4.7.0' }, 'unclear'],
+      [
+        { connectorUrls: ['https://openintegrationengine.org', 'http://www.mirthcorp.com'] },
+        'unclear',
+      ],
+      [{ connectorUrls: [] }, 'unclear'],
+    ];
+    for (const [options, family] of cases) {
+      const fake = await mirth(options);
+      const found = await discoverEngine({
+        baseUrl: fake.url,
+        credentials: { username: fake.user, password: fake.password },
+      });
+      expect(found.family, JSON.stringify(options)).toBe(family);
+      // The name is never asked for.
+      expect(fake.requests.map((r) => r.path)).not.toContain('/api/server/about');
+    }
+  });
+
+  it('M22 O1: a failed connectors read is unclear, not a failed discovery', async () => {
+    const fake = await mirth({
+      connectorUrls: ['https://openintegrationengine.org'],
+      failOn: (r) => (r.path === '/api/extensions/connectors' ? 500 : undefined),
+    });
+    const found = await discoverEngine({
+      baseUrl: fake.url,
+      credentials: { username: fake.user, password: fake.password },
+    });
+    expect(found.family).toBe('unclear');
+    expect(fake.requests.at(-1)?.path).toBe('/api/users/_logout');
+  });
+
+  it('M22 O1: the map reads send Accept: application/xml on the wire', async () => {
+    const fake = await mirth();
+    const client = new MirthClient({
+      target: fake.url,
+      fingerprint: fake.fingerprint,
+      allowList: new RuntimeAllowList(),
+    });
+    await client.login(fake.user, fake.password);
+    await client.request({ method: 'GET', path: '/api/extensions/globalmapviewer/maps/global' });
+    await client.request({
+      method: 'GET',
+      path: '/api/extensions/globalmapviewer/maps/11111111-2222-4333-8444-555555555555',
+    });
+    const maps = fake.requests.filter((r) => r.path.includes('globalmapviewer'));
+    expect(maps.map((r) => r.headers.accept)).toEqual(['application/xml', 'application/xml']);
+    await client.logout();
   });
 
   it('matches what the recorded 4.5.2 answers look like', () => {

@@ -140,13 +140,16 @@ describe('the allow-list: a channel definition is asked for as XML', () => {
     const xml = [...readCalls(), ...runtimeCalls()].filter(
       (call) => call.accept !== 'application/json' && call.accept !== 'text/plain',
     );
-    // The reads of a definition, and nothing else (writes still ask for a JSON answer).
+    // The reads of a definition, the two map viewer reads (M22 O1: the engine answers them as
+    // XML only), and nothing else (writes still ask for a JSON answer).
     expect(xml.map((call) => call.id).sort()).toEqual([
       'read-channel',
+      'read-channel-map',
       'read-code-template',
       'read-code-template-libraries',
       'read-code-templates',
       'read-configuration-map',
+      'read-global-map',
       'read-global-scripts',
     ]);
     // No other GET of that path exists on either list.

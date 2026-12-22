@@ -24,7 +24,7 @@ export interface ReadCall {
   method: 'GET';
   path: string;
   query: Readonly<Record<string, QueryRule>>;
-  accept: 'application/json' | 'text/plain' | 'application/xml';
+  accept: AllowedCall['accept'];
   body: 'none';
   /** Off unless the engine's config turns this read on (server log, message content). */
   sensitive?: SensitiveReadName;
@@ -212,12 +212,20 @@ const CALLS = {
     offset: req(/^[0-9]{1,5}$/),
     limit: req(/^(?:[1-9][0-9]?|100|101)$/),
   }),
-  globalMap: get('read-global-map', '/extensions/globalmapviewer/maps/global', {}, 'text/plain'),
+  // M22 O1: the map viewer answers XML only. Asked as text/plain, both reads failed on Mirth
+  // 4.5.2 and OIE 4.7.0 (direct call, 21 Dec 2026); the engine's OpenAPI document gives
+  // application/xml for both.
+  globalMap: get(
+    'read-global-map',
+    '/extensions/globalmapviewer/maps/global',
+    {},
+    'application/xml',
+  ),
   channelMap: get(
     'read-channel-map',
     '/extensions/globalmapviewer/maps/{channelId}',
     {},
-    'text/plain',
+    'application/xml',
   ),
   // M20 U7a: one message with its content (Mirth 4.0.1 and 4.5.2 getMessageContent: GET
   // /channels/{channelId}/messages/{messageId}, an optional metaDataId; without it every

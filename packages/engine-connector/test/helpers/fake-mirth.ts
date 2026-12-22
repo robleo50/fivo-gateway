@@ -32,6 +32,14 @@ export interface FakeMirthOptions {
   echo?: string;
   /** Put this text into every JSON answer as a field name. */
   echoAsKey?: string;
+  /**
+   * M22 O1: the `url` of each connector `GET /api/extensions/connectors` lists. Left out: the
+   * call answers 404. The server name (`GET /api/server/about`) is set by `serverName`.
+   */
+  connectorUrls?: string[];
+  serverName?: string;
+  /** The version text `GET /api/server/version` answers. Default 4.5.2. */
+  version?: string;
 }
 
 export class FakeMirth {
@@ -156,10 +164,18 @@ export class FakeMirth {
     };
     if (method === 'GET') {
       if (path === '/api/server/id') return text(this.serverId);
-      if (path === '/api/server/version') return text('4.5.2');
+      if (path === '/api/server/version') return text(this.#options.version ?? '4.5.2');
       if (path === '/api/server/about') {
-        const entry = [{ string: ['name', 'Made-up Server Name'] }, { string: 'count', int: 2 }];
+        const name = this.#options.serverName ?? 'Made-up Server Name';
+        const entry = [{ string: ['name', name] }, { string: 'count', int: 2 }];
         return this.#json(response, 200, { map: { entry } });
+      }
+      if (path === '/api/extensions/connectors' && this.#options.connectorUrls !== undefined) {
+        const entry = this.#options.connectorUrls.map((url, index) => ({
+          string: `Made-up Connector ${index}`,
+          connectorMetaData: { name: `Made-up Connector ${index}`, author: 'Made-up', url },
+        }));
+        return this.#json(response, 200, { map: collapse('entry', entry) });
       }
       if (path === '/api/system/info') {
         const info = { jvmVersion: '17.0.0', osName: 'MadeUpOS', dbName: 'Made-up DB' };

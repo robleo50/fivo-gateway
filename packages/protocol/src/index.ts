@@ -9,6 +9,7 @@ import {
   GATEWAY_LINK_STATES,
   GatewayLabelSchema,
 } from './gateway-labels';
+import { ENGINE_FAMILIES } from './supported-engine-versions';
 
 /** Wire contracts shared by api, worker, gateway and web. */
 export const HealthResponseSchema = z.object({
@@ -292,6 +293,11 @@ export const RegisterEngineRequestSchema = z.strictObject({
   /** SHA-256 of the engine's certificate: 32 hex pairs with colons. */
   pinnedCertFingerprint: z.string().regex(/^([0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}$/),
   expectedServerId: z.string().min(1).max(128),
+  /**
+   * M22 O1: the engine family, `mirth` or `oie`; default `mirth`. A manual registration has
+   * no evidence read on the engine, so the admin says which it is.
+   */
+  engineFamily: z.enum(ENGINE_FAMILIES).optional(),
 });
 export type RegisterEngineRequest = z.infer<typeof RegisterEngineRequestSchema>;
 

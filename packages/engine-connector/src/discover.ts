@@ -7,11 +7,13 @@
  * it. Every request after that goes through the pinned client with that fingerprint, so the
  * login is only ever sent to the server whose certificate was read.
  *
- * The answer is three values. A failure is one of five fixed codes. Nothing else the server
+ * The answer is three values and the family evidence (M22 O1). A failure is one of five fixed codes. Nothing else the server
  * said is returned, put in an error or logged, and neither is the login.
  */
 import tls from 'node:tls';
 import { MirthClient, parseTarget } from './client';
+import { engineFamilyFromConnectors } from './engine-family';
+import type { EngineFamilyEvidence } from './engine-family';
 import { PinMismatchError } from './pin';
 import { RuntimeAllowList } from './runtime-allowlist';
 
@@ -50,6 +52,8 @@ export interface DiscoveredEngine {
   fingerprint: string;
   serverId: string;
   version: string;
+  /** M22 O1: the family the engine's own connectors point to (engine-family.ts). */
+  family: EngineFamilyEvidence;
 }
 
 const FINGERPRINT = /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/;
@@ -136,6 +140,21 @@ function requestFailure(error: unknown, fingerprint: string): DiscoverError {
   return new DiscoverError('not_mirth', fingerprint);
 }
 
+/**
+ * M22 O1: the family evidence, one GET on the read allow-list. A failed or unreadable answer
+ * is `unclear`, never a failed discovery; only a certificate that changed since the first
+ * contact fails it (the pin no longer matches).
+ */
+async function familyOf(client: MirthClient): Promise<EngineFamilyEvidence> {
+  try {
+    const answer = await client.request({ method: 'GET', path: '/api/extensions/connectors' });
+    return answer.status === 200 ? engineFamilyFromConnectors(answer.body) : 'unclear';
+  } catch (error) {
+    if (error instanceof PinMismatchError) throw error;
+    return 'unclear';
+  }
+}
+
 async function discover(options: DiscoverOptions, stepMs: number): Promise<DiscoveredEngine> {
   let target: { host: string; port: number };
   try {
@@ -175,7 +194,7 @@ async function discover(options: DiscoverOptions, stepMs: number): Promise<Disco
       ) {
         throw new DiscoverError('not_mirth', fingerprint);
       }
-      return { fingerprint, serverId, version: serverVersion };
+      return { fingerprint, serverId, version: serverVersion, family: await familyOf(client) };
     } finally {
       // The session is never kept: the gateway logs in again once the engine is in its config.
       await client.logout().catch(() => undefined);

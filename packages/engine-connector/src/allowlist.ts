@@ -23,7 +23,10 @@ export interface AllowedCall {
   method: Method;
   path: string;
   query: Readonly<Record<string, string>>;
-  // M20: `application/xml` only for the reads of a definition (read-calls.ts).
+  /**
+   * One accept type per call. `application/xml`: the reads of a definition (M20) and the two
+   * map viewer reads (M22 O1), both in read-calls.ts.
+   */
   accept: 'application/json' | 'text/plain' | 'application/xml';
   body: BodyKind;
 }

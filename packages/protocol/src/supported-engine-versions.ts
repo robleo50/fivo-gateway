@@ -9,7 +9,7 @@
  * that cannot be read is `unlisted` too, never `unsupported`.
  */
 export interface SupportedEngineVersionEntry {
-  /** The product's key, lower case: `mirth` today. */
+  /** The product's key, lower case: an engine family (`mirth`; `oie` has no entry yet). */
   product: string;
   /** The first version the entry covers; left out: every version up to `to`. */
   from?: string;
@@ -19,12 +19,22 @@ export interface SupportedEngineVersionEntry {
   note: string;
 }
 
+/**
+ * M22 O1 (D-182): Mirth Connect is supported at 4.5.2 only, its last open-source release.
+ * Later Mirth versions are a commercial product Fivo has never tested: no entry covers them,
+ * so they are `unlisted`, not `unsupported`.
+ *
+ * OIE (product `oie`) has no entry on purpose. It is not proven yet (M22 O2), and an entry
+ * can only say `supported` or `unsupported`; there is no status for "not proven yet". So an
+ * OIE engine is `unlisted` until O2 proves it, and it is never listed as supported before.
+ */
 export const SUPPORTED_ENGINE_VERSIONS: readonly SupportedEngineVersionEntry[] = [
   {
     product: 'mirth',
     from: '4.5.2',
+    to: '4.5.2',
     status: 'supported',
-    note: 'Mirth Connect 4.5.2 and later: the versions the Fivo engine connector is built and tested against.',
+    note: 'Mirth Connect 4.5.2, the last open-source release: the version the Fivo engine connector is built and tested against. Later Mirth versions are not listed.',
   },
   {
     product: 'mirth',
@@ -38,8 +48,25 @@ export const ENGINE_VERSION_SUPPORT = ['supported', 'unsupported', 'unlisted'] a
 export type EngineVersionSupport = (typeof ENGINE_VERSION_SUPPORT)[number];
 
 /**
+ * M22 O1: the engine families Fivo stores in `engines.engine_family`. Set once, when the
+ * engine is registered, and never changed after. A discovery sets it from evidence the
+ * gateway read on the engine (never from the version number, never from the server's
+ * configured name); a manual registration takes it from the request, default `mirth`.
+ */
+export const ENGINE_FAMILIES = ['mirth', 'oie'] as const;
+export type EngineFamily = (typeof ENGINE_FAMILIES)[number];
+
+/**
+ * What a discovery read on the engine about its family (M22 O1): `oie` or `mirth` for a
+ * clear signal, `unclear` for none or a mixed one. Only `oie` stores `oie`; `unclear` is
+ * stored as `mirth` for compatibility and shows in the audit event as `unclear`.
+ */
+export const ENGINE_FAMILY_EVIDENCE = ['mirth', 'oie', 'unclear'] as const;
+export type EngineFamilyEvidence = (typeof ENGINE_FAMILY_EVIDENCE)[number];
+
+/**
  * The product key of an engine from its registered family (`engines.engine_family`, NOT NULL;
- * `mirth` for every engine registered today): trimmed and in lower case. A blank family is
+ * `mirth` or `oie`, M22 O1): trimmed and in lower case. A blank family is
  * `unknown`, which no entry lists. The engine's own "about" name is the server's configured
  * name, not the product, and is never read for this.
  */

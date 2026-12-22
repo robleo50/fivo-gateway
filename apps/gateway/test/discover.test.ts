@@ -10,7 +10,12 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DiscoverError } from '@fivo/engine-connector';
 import type { DiscoverFailure } from '@fivo/engine-connector';
-import { DISCOVERY_FAILURE_CODES, fromBase64Url, sealCredentials } from '@fivo/protocol';
+import {
+  DISCOVERY_FAILURE_CODES,
+  discoverEngineResultSchema,
+  fromBase64Url,
+  sealCredentials,
+} from '@fivo/protocol';
 import type { Payload, Sealed } from '@fivo/protocol';
 import { generateSigningKeyPair, signBody } from '@fivo/protocol/signing';
 import { FakeEngine } from '../../../packages/engine-connector/test/helpers/fake-engine';
@@ -120,11 +125,15 @@ describe('gateway.discover_engine', () => {
       fingerprint: engine.fingerprint.toUpperCase(),
       server_id: engine.serverId,
       version: '4.5.2',
+      // M22 O1: this fake lists no connectors, so there is no evidence either way.
+      family: 'unclear',
     });
+    expect(discoverEngineResultSchema.parse(result.data)).toEqual(result.data);
     expect(engine.requests.map((r) => r.path)).toEqual([
       '/api/users/_login',
       '/api/server/id',
       '/api/server/version',
+      '/api/extensions/connectors',
       '/api/users/_logout',
     ]);
   });

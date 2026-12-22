@@ -225,6 +225,10 @@ export type {
 export { PinMismatchError, connectPinned, normalizeFingerprint } from './pin';
 export { DISCOVER_FAILURES, DiscoverError, discoverEngine, readPeerFingerprint } from './discover';
 export type { DiscoverFailure, DiscoverOptions, DiscoveredEngine } from './discover';
+export { engineFamilyFromConnectors } from './engine-family';
+export type { EngineFamilyEvidence } from './engine-family';
+export { parseXStreamMap } from './reads/xstream-map';
+export type { MapPair, MapValueType } from './reads/xstream-map';
 export { PROBE_CHANNEL_NAME, PROBE_MESSAGES, probeChannelXml } from './probe-channel';
 export { ProbeError, ServerIdMismatchError, runProbe } from './probe';
 export type { ProbeOptions, ProbeResult } from './probe';

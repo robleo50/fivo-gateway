@@ -9,6 +9,7 @@ import { factsPayloadSchema } from './inventory';
 import { tlsProbesPayloadSchema } from './tls-probes';
 import { accessPayloadSchema } from './access';
 import { deploymentsPayloadSchema } from './deployments';
+import { ENGINE_FAMILY_EVIDENCE } from './supported-engine-versions';
 
 export const PROTOCOL_VERSION = 1;
 
@@ -268,11 +269,16 @@ export type DiscoverEngineArgs = z.infer<typeof discoverEngineArgsSchema>;
 /**
  * What a successful discovery answers in `result.data`: the SHA-256 of the certificate the
  * engine presented, its server id and its version. Nothing else an engine said.
+ *
+ * M22 O1: `family`, what the gateway read on the engine about its family (`oie`, `mirth`, or
+ * `unclear`). Optional: a gateway built before O1 leaves it out and its discovery still
+ * registers the engine (as `mirth`, with the evidence shown as missing in the audit event).
  */
 export const discoverEngineResultSchema = z.strictObject({
   fingerprint: z.string().regex(/^([0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}$/),
   server_id: z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/),
   version: z.string().regex(/^[A-Za-z0-9._+-]{1,64}$/),
+  family: z.enum(ENGINE_FAMILY_EVIDENCE).optional(),
 });
 export type DiscoverEngineResult = z.infer<typeof discoverEngineResultSchema>;
 

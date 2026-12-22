@@ -3,10 +3,12 @@ import { describe, expect, it } from 'vitest';
 import {
   CanonicalJsonError,
   DISCOVERY_FAILURE_CODES,
+  ENGINE_FAMILIES,
   GATEWAY_TOOLS,
   MESSAGE_TYPES,
   ProtocolError,
   REFUSAL_REASONS,
+  RegisterEngineRequestSchema,
   SealError,
   TOOLS,
   canonicalJson,
@@ -473,6 +475,45 @@ describe('gateway.discover_engine (M8g)', () => {
     expect(discoverEngineResultSchema.safeParse({ ...data, banner: 'made-up' }).success).toBe(
       false,
     );
+    // M22 O1: the family evidence is optional (an older gateway leaves it out) and one of three.
+    for (const family of ['mirth', 'oie', 'unclear']) {
+      expect(discoverEngineResultSchema.parse({ ...data, family })).toEqual({ ...data, family });
+    }
+    for (const family of ['OIE', 'made-up', '', null, 1]) {
+      expect(
+        discoverEngineResultSchema.safeParse({ ...data, family }).success,
+        String(family),
+      ).toBe(false);
+    }
+    // An api built before O1 (the same strict schema without the field) refuses an answer that
+    // carries it: the api must be on O1 before any gateway release that sends `family`.
+    const beforeO1 = discoverEngineResultSchema.omit({ family: true });
+    expect(beforeO1.parse(data)).toEqual(data);
+    for (const family of ['mirth', 'oie', 'unclear']) {
+      expect(beforeO1.safeParse({ ...data, family }).success, family).toBe(false);
+    }
+  });
+
+  it('M22 O1: a manual registration takes an optional family, mirth or oie only', () => {
+    const request = {
+      name: 'Made-up engine',
+      gatewayId: '0193a000-0000-7000-8000-000000000001',
+      baseUrl: 'https://engine.example.invalid:8443',
+      pinnedCertFingerprint: Array.from({ length: 32 }, () => 'AB').join(':'),
+      expectedServerId: 'made-up-server',
+    };
+    expect(RegisterEngineRequestSchema.parse(request)).toEqual(request);
+    for (const engineFamily of ['mirth', 'oie']) {
+      expect(RegisterEngineRequestSchema.parse({ ...request, engineFamily }).engineFamily).toBe(
+        engineFamily,
+      );
+    }
+    for (const engineFamily of ['unclear', 'OIE', '']) {
+      expect(RegisterEngineRequestSchema.safeParse({ ...request, engineFamily }).success).toBe(
+        false,
+      );
+    }
+    expect(ENGINE_FAMILIES).toEqual(['mirth', 'oie']);
   });
 
   it('failure codes are fixed', () => {

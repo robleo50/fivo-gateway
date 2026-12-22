@@ -74,11 +74,11 @@ interface FakeOptions {
 /** A session that answers from fixtures; every request passes the real allow-list. */
 function fakeSession(options: FakeOptions = {}) {
   const allowList = new RuntimeAllowList({ sensitiveReads: () => options.sensitive ?? [] });
-  const calls: { id: string; spec: RequestSpec }[] = [];
+  const calls: { id: string; accept: string; spec: RequestSpec }[] = [];
   const session = {
     async call(spec: RequestSpec) {
       const entry = allowList.check(spec);
-      calls.push({ id: entry.id, spec });
+      calls.push({ id: entry.id, accept: entry.accept, spec });
       const override = options.override?.[entry.id];
       if (override !== undefined)
         // M20: a definition is read as XML; an override gives its JSON form.
@@ -610,6 +610,42 @@ describe('each read, from fixtures', () => {
       for (const line of lines) expect(line).not.toMatch(PLANTED);
     }
     expect(maskMapKey('a'.repeat(300))).toHaveLength(255);
+  });
+
+  it('M22 O1: both map reads ask for XML; types and lengths only; an unreadable answer is an error', async () => {
+    const value = 'FAKE-PLANTED-MAP-VALUE';
+    const body =
+      '<map>' +
+      `<entry><string>plain</string><string>${value}</string></entry>` +
+      '<entry><string>count</string><string>7</string></entry>' +
+      '<entry><string>flag</string><boolean>true</boolean></entry>' +
+      '<entry><string>none</string><null/></entry>' +
+      `<entry><string>nested</string><linked-hash-map><entry><string>inner</string><string>${value}</string></entry></linked-hash-map></entry>` +
+      '</map>';
+    for (const command of ['read.global_map', 'read.channel_map'] as const) {
+      const id = command === 'read.global_map' ? 'read-global-map' : 'read-channel-map';
+      const args = command === 'read.channel_map' ? { channel_id: CH } : {};
+      const answer = (text: string) => ({ override: { [id]: { status: 200, body: text } } });
+      const { data, lines, calls, outcome } = await read(command, args, answer(body));
+      expect(calls.map((c) => `${c.id} ${c.accept}`)).toEqual([`${id} application/xml`]);
+      expect(data.keys).toEqual([
+        { key: 'plain', value_type: 'text', length: value.length },
+        { key: 'count', value_type: 'number', length: 1 },
+        { key: 'flag', value_type: 'boolean', length: 4 },
+        { key: 'none', value_type: 'empty', length: 0 },
+        { key: 'nested', value_type: 'xml', length: expect.any(Number) },
+      ]);
+      expect(JSON.stringify(data)).not.toContain(value);
+      expect(JSON.stringify(outcome)).not.toContain(value);
+      for (const line of lines) expect(line).not.toContain(value);
+
+      expect((await read(command, args, answer('<map/>'))).data.keys).toEqual([]);
+      for (const unreadable of ['', 'FAKE text', '<map><entry><string>k</string></entry></map>']) {
+        const failed = await read(command, args, answer(unreadable));
+        expect(failed.outcome, unreadable).toEqual({ status: 'failed', reason: 'bad_answer' });
+        for (const line of failed.lines) expect(line).not.toMatch(PLANTED);
+      }
+    }
     expect(maskMapKey('12345')).toBe('***masked***');
     expect(maskMapKey('1234')).toBe('1234');
   });

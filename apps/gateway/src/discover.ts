@@ -92,7 +92,13 @@ export class Discoverer {
       });
       return finish({
         status: 'ok',
-        data: { fingerprint: found.fingerprint, server_id: found.serverId, version: found.version },
+        // M22 O1: the family evidence read on the engine; Fivo stores `oie` only for `oie`.
+        data: {
+          fingerprint: found.fingerprint,
+          server_id: found.serverId,
+          version: found.version,
+          family: found.family,
+        },
       });
     } catch (error) {
       // A fixed code only. Anything unexpected reads as "no Mirth answered".
