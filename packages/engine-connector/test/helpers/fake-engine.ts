@@ -2,6 +2,20 @@ import https from 'node:https';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { makeSelfSignedCertificate } from './self-signed';
+import { definitionXmlToJson } from '../../src/reads/definition-xml';
+import { definitionXmlOf } from './definition-xml';
+
+/**
+ * M20: the body of a definition write as the engine reads it: XML (what the gateway sends) or
+ * JSON, by its Content-Type. Throws when it is neither.
+ */
+function sentDefinition(body: string, contentType: string): unknown {
+  return JSON.parse(
+    contentType.startsWith('application/xml')
+      ? definitionXmlToJson(body, Number.MAX_SAFE_INTEGER)
+      : body,
+  ) as unknown;
+}
 
 /**
  * A fake Mirth 4.5.2 for the session pool and the gateway: answers the runtime allow-list
@@ -34,6 +48,10 @@ export class FakeEngine {
   readonly channels = new Map<string, FakeChannel>();
   readonly certificate = makeSelfSignedCertificate('fake-engine');
   readonly requests: { method: string; path: string }[] = [];
+  /** M20: the Accept header of every `GET /api/channels/{id}`. */
+  readonly definitionAccepts: string[] = [];
+  /** M20: bytes to send for `GET /api/channels/{id}` as they are, whatever they hold. */
+  readonly definitionBytes = new Map<string, Buffer>();
   /**
    * M10 AC6a: channel definitions for `GET` and `PUT /api/channels/{id}` (made up). Without an
    * entry the channel has no definition (404), as before.
@@ -268,7 +286,7 @@ export class FakeEngine {
       if (this.postStatus !== undefined) return json(this.postStatus, { status: 'made-up' });
       let sent: { channel?: Record<string, unknown> } & Record<string, unknown>;
       try {
-        sent = JSON.parse(body) as typeof sent;
+        sent = sentDefinition(body, String(request.headers['content-type'] ?? '')) as typeof sent;
       } catch {
         return json(400, { status: '400' });
       }
@@ -281,7 +299,15 @@ export class FakeEngine {
       return json(200, { boolean: true });
     }
     if (path === '/api/server/globalScripts' || path === '/api/server/configurationMap') {
-      if (method === 'GET' && this.settings.has(path)) return json(200, this.settings.get(path));
+      if (method === 'GET' && this.settings.has(path)) {
+        // M20: as the engine, by the Accept header. Settings are asked for as XML.
+        if (request.headers.accept === 'application/xml') {
+          response.writeHead(200, { 'Content-Type': 'application/xml' });
+          response.end(definitionXmlOf(this.settings.get(path)));
+          return;
+        }
+        return json(200, this.settings.get(path));
+      }
       if (method === 'PUT') {
         this.puts.push({
           path,
@@ -289,7 +315,10 @@ export class FakeEngine {
           contentType: String(request.headers['content-type'] ?? ''),
           body,
         });
-        this.settings.set(path, JSON.parse(body) as unknown);
+        this.settings.set(
+          path,
+          sentDefinition(body, String(request.headers['content-type'] ?? '')),
+        );
         return json(204, null);
       }
     }
@@ -302,10 +331,25 @@ export class FakeEngine {
       if (method === 'GET' && this.getStatus !== undefined) {
         return json(this.getStatus, { status: 'made-up' });
       }
+      if (method === 'GET' && kind === 'channel') {
+        this.definitionAccepts.push(String(request.headers.accept ?? ''));
+        const bytes = this.definitionBytes.get(channelId);
+        if (bytes !== undefined) {
+          response.writeHead(200, { 'Content-Type': 'application/xml' });
+          response.end(bytes);
+          return;
+        }
+      }
       if (held === undefined) return json(404, { status: '404' });
       if (method === 'GET') {
         const answer = { [kind]: { ...held.body, id: channelId, revision: held.revision } };
         if (this.editAfterRead) held.revision++;
+        // M20: as the engine, by the Accept header. A channel is asked for as XML.
+        if (request.headers.accept === 'application/xml') {
+          response.writeHead(200, { 'Content-Type': 'application/xml' });
+          response.end(definitionXmlOf(answer));
+          return;
+        }
         return json(200, answer);
       }
       this.puts.push({
@@ -318,7 +362,7 @@ export class FakeEngine {
       // As Mirth 4.5.2 without `override`: a stale revision is not written; the answer is false.
       let sent: Record<string, ({ revision?: unknown } & Record<string, unknown>) | undefined>;
       try {
-        sent = JSON.parse(body) as typeof sent;
+        sent = sentDefinition(body, String(request.headers['content-type'] ?? '')) as typeof sent;
       } catch {
         return json(400, { status: '400' });
       }

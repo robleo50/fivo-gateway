@@ -122,6 +122,58 @@ export function accessActionOf(name: string, outcome: 'success' | 'failure'): Ac
   return action === 'login' && outcome === 'failure' ? 'login_failed' : action;
 }
 
+/**
+ * M20 engine lifecycle (openspec change m20-engine-lifecycle): the three events an engine
+ * writes about itself, by name, and the fixed kind each becomes. Compared in lower case and
+ * exactly: the name itself never leaves the gateway. From the public sources, class
+ * com.mirth.connect.server.Mirth:
+ *
+ *   Mirth Connect 4.5.2 (nextgenhealthcare/connect, server/src/com/mirth/connect/server/
+ *     Mirth.java): 347 "Server startup", 399 "Server startup complete", 421 "Server shutdown"
+ *   Open Integration Engine 4.7.0 (OpenIntegrationEngine/engine, server/src/main/java/com/
+ *     mirth/connect/server/Mirth.java): 348, 400 and 424, the same three names
+ *   Mirth Connect 4.0.1 (Mirth.java): 341 "Server startup", 414 "Server shutdown"; it has no
+ *     "Server startup complete" (first written by 4.4.0), so a 4.0.1 engine never sends
+ *     `started`.
+ *
+ * "Server shutdown" is written only by an orderly stop (Mirth.shutdown(), also the JVM's
+ * shutdown hook); a killed process writes none.
+ */
+export const LIFECYCLE_EVENT_KINDS = ['stopping', 'starting', 'started'] as const;
+export type LifecycleEventKind = (typeof LIFECYCLE_EVENT_KINDS)[number];
+/** Every kind the hub stores: the three above, and the two the hub's own clock dates. */
+export const LIFECYCLE_KINDS = [
+  ...LIFECYCLE_EVENT_KINDS,
+  'version_changed',
+  'possible_restart',
+] as const;
+export type LifecycleKind = (typeof LIFECYCLE_KINDS)[number];
+
+const LIFECYCLE_BY_NAME: Readonly<Record<string, LifecycleEventKind>> = {
+  'server shutdown': 'stopping',
+  'server startup': 'starting',
+  'server startup complete': 'started',
+};
+
+/** The lifecycle kind of an engine event name, or undefined for every other event. */
+export function lifecycleKindOf(name: string): LifecycleEventKind | undefined {
+  const key = name.trim().toLowerCase();
+  return Object.hasOwn(LIFECYCLE_BY_NAME, key) ? LIFECYCLE_BY_NAME[key] : undefined;
+}
+
+/**
+ * The two fixed values the gateway may send as the engine's `name` filter when it reads
+ * back what the event log still holds. The engine matches a part of the name, so the first
+ * also finds "Server startup complete"; the gateway keeps only exact names.
+ */
+export const LIFECYCLE_NAME_FILTERS = ['Server startup', 'Server shutdown'] as const;
+/** The first pass with the switch on reads back this far, once. */
+export const LIFECYCLE_BACKLOG_DAYS = 30;
+/** At most this many pages of ACCESS_PAGE events per name filter are read back. */
+export const LIFECYCLE_BACKLOG_PAGES = 4;
+/** At most this many lifecycle items ride in one pass. */
+export const LIFECYCLE_MAX = 5000;
+
 /** The pass runs this often per engine. */
 export const ACCESS_INTERVAL_MS = 5 * 60 * 1000;
 /** Events are read in windows of this many event ids, at most this many windows a pass. */
@@ -173,6 +225,18 @@ export const accessEventSchema = z.strictObject({
 });
 export type AccessEvent = z.infer<typeof accessEventSchema>;
 
+/**
+ * One lifecycle fact of a pass (M20). An engine's own event is its kind, id and time and
+ * nothing else: never its name, an attribute, a user or an address. `possible_restart` is
+ * the gateway saying that every deployed channel showed a new deployed date and that it
+ * found no start event; it carries nothing, the hub dates it.
+ */
+export const accessLifecycleSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.enum(LIFECYCLE_EVENT_KINDS), event_id: eventId.min(1), at: time }),
+  z.strictObject({ kind: z.literal('possible_restart') }),
+]);
+export type AccessLifecycle = z.infer<typeof accessLifecycleSchema>;
+
 /** The gateway account's own events of one UTC day and action. */
 export const accessOwnCountSchema = z.strictObject({
   day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -218,6 +282,16 @@ export const accessPassSchema = z
     cursor_sent: eventId,
     cursor_reached: eventId,
     head: eventId,
+    /**
+     * M20: the engine's lifecycle facts this pass found. Sent only while the signed config
+     * has `lifecycle_events` for the engine; absent otherwise, so a pass of a gateway built
+     * before it, or with the switch off, is what it always was. An item may lie below
+     * `cursor_sent` (the first pass reads back what the event log still holds).
+     */
+    lifecycle: z.array(accessLifecycleSchema).max(LIFECYCLE_MAX).optional(),
+  })
+  .refine((p) => (p.lifecycle ?? []).filter((l) => l.kind === 'possible_restart').length <= 1, {
+    path: ['lifecycle'],
   })
   .refine((p) => p.cursor_reached >= p.cursor_sent, { path: ['cursor_reached'] })
   .refine((p) => p.complete === (p.error_code === null), { path: ['error_code'] })

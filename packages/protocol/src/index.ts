@@ -65,11 +65,14 @@ export * from './engine-reads';
 export * from './engine-read-tools';
 // M20 U1: the same reads for signed-in people (route params and answers).
 export * from './people-engine-reads';
+// M20 U7a: message content for named content viewers (routes, switch, viewers, refusals).
+export * from './message-content';
 // M10 AC5: backup commands (whole definitions, gateway -> hub only, encrypted at the hub).
 export * from './engine-backups';
 // M10 AC6b1: enable, initial state, reprocess and clear statistics (agents only).
 export * from './agent-changes';
 export * from './agent-updates';
+export * from './channel-save';
 export * from './certificate-assignment';
 export * from './agent-import';
 // ---------------------------------------------------------------------------------------

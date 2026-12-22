@@ -11,6 +11,17 @@
  *     one: they are counted per UTC day and action.
  *   - The data pruner's four settings, once an hour.
  *
+ * M20 engine lifecycle (openspec change m20-engine-lifecycle), only while the signed config
+ * has `lifecycle_events` for the engine; without it the pass is byte for byte what it was:
+ *   - The engine's own "Server shutdown", "Server startup" and "Server startup complete"
+ *     events also go out as `lifecycle` items: a kind, the event id and the event time.
+ *   - The first pass reads those names back from what the event log still holds, 30 days at
+ *     most, once (a mark in the cursor file).
+ *   - `request` runs one pass now (the poller asks when the engine came back, changed
+ *     version or showed every channel deployed again), never more than one waiting.
+ *   - When every channel was deployed again and neither a start event nor a deploy by a
+ *     user was read since the poll before, the pass says `possible_restart`, once.
+ *
  * The cursor lives in the state folder (`access.json`) and moves only once the link took
  * the frames of a pass, so a restart reads on from where the hub's rows end. Each pass says
  * where it started and where it ended; the hub sees a gap from that.
@@ -18,6 +29,7 @@
 import {
   accessReader,
   readEngineUsers,
+  readLifecycleBacklog,
   readEventHead,
   readEventWindow,
   readPrunerSettings,
@@ -30,13 +42,19 @@ import {
   ACCESS_MAX_WINDOWS,
   ACCESS_PAGE,
   ACCESS_USERS_MAX,
+  LIFECYCLE_BACKLOG_DAYS,
+  LIFECYCLE_BACKLOG_PAGES,
+  LIFECYCLE_MAX,
+  LIFECYCLE_NAME_FILTERS,
   READ_LIMITS,
   accessActionOf,
+  lifecycleKindOf,
   splitAccess,
 } from '@fivo/protocol';
 import type {
   AccessErrorCode,
   AccessEvent,
+  AccessLifecycle,
   AccessOwnCount,
   AccessPass,
   AccessPruner,
@@ -82,7 +100,26 @@ interface Memory {
   ownId: number | undefined;
   pruner: AccessPruner | null;
   prunerAt: number;
+  /** M20: the signed config has `lifecycle_events` for this engine. */
+  lifecycle: boolean;
+  /** The pass `request` asked for that has not started yet, when there is one. */
+  requested?: Promise<void> | undefined;
+  /**
+   * Every channel showed a new deployed date at a poll; `since` is the poll before it. Kept
+   * until a pass read the events up to the engine's newest one.
+   */
+  possible?: { since: number } | undefined;
+  /** What the pass that was sent last decided, to put back if the hub refuses it. */
+  sentPossible?: { since: number } | undefined;
+  /** The pass that waits or was sent last read the backlog: marked once the link took it. */
+  backlogRead: boolean;
+  /** When a pass last read a start event, and a deploy by a user (this gateway's clock). */
+  startSeenAt: number;
+  deploySeenAt: number;
 }
+
+/** The key of the "backlog was read" mark of an engine in the cursor file. */
+const backlogKey = (engineId: string): string => `lifecycle:${engineId}`;
 
 const PRUNER_INTERVAL_MS = 60 * 60 * 1000;
 const day = (at: number): string => new Date(at).toISOString().slice(0, 10);
@@ -115,7 +152,7 @@ export class AccessSync {
       clearInterval(memory.timer);
       if (!engines.some((engine) => engine.engine_id === id)) this.#engines.delete(id);
     }
-    for (const { engine_id: id } of engines) {
+    for (const { engine_id: id, lifecycle_events: lifecycle } of engines) {
       const memory: Memory = this.#engines.get(id) ?? {
         timer: undefined,
         busy: Promise.resolve(),
@@ -126,7 +163,13 @@ export class AccessSync {
         ownId: undefined,
         pruner: null,
         prunerAt: 0,
+        lifecycle: false,
+        backlogRead: false,
+        startSeenAt: 0,
+        deploySeenAt: 0,
       };
+      memory.lifecycle = lifecycle === true;
+      if (!memory.lifecycle) memory.possible = undefined;
       memory.timer = setInterval(
         () => void this.run(id),
         this.#deps.intervalMs ?? ACCESS_INTERVAL_MS,
@@ -152,6 +195,32 @@ export class AccessSync {
     return memory.busy;
   }
 
+  /**
+   * M20: asks for one pass of one engine, soon: it runs after the pass in hand. While a pass
+   * asked for this way has not started, asking again adds none (the rule of
+   * InventorySync.request). `allRedeployedSince`: every deployed channel showed a new
+   * deployed date, and this is when the poll before it ran. Nothing without the switch.
+   */
+  request(engineId: string, allRedeployedSince?: number): Promise<void> {
+    const memory = this.#engines.get(engineId);
+    if (memory === undefined || !memory.lifecycle) return Promise.resolve();
+    if (allRedeployedSince !== undefined) {
+      memory.possible = {
+        since: Math.min(allRedeployedSince, memory.possible?.since ?? allRedeployedSince),
+      };
+    }
+    if (memory.requested !== undefined) return memory.requested;
+    const pass = memory.busy
+      .then(() => {
+        memory.requested = undefined;
+        return this.#run(engineId, memory);
+      })
+      .catch(() => undefined);
+    memory.requested = pass;
+    memory.busy = pass;
+    return pass;
+  }
+
   /** The hub did not store the last pass: its events are read again. */
   rejected(engineId: string | undefined): void {
     for (const [id, memory] of this.#engines) {
@@ -159,6 +228,15 @@ export class AccessSync {
       if (memory.sentFrom === undefined) continue;
       this.#setCursor(id, memory.sentFrom);
       memory.sentFrom = undefined;
+      // M20: what that pass carried beyond the cursor is owed again.
+      if (memory.sentPossible !== undefined) memory.possible ??= memory.sentPossible;
+      memory.sentPossible = undefined;
+      const cursors = this.#deps.cursors.read();
+      if (Object.hasOwn(cursors, backlogKey(id))) {
+        const rest = { ...cursors };
+        delete rest[backlogKey(id)];
+        this.#deps.cursors.write(rest);
+      }
     }
   }
 
@@ -183,6 +261,10 @@ export class AccessSync {
       memory.sentFrom = this.#cursor(engineId) ?? memory.pendingCursor;
       this.#setCursor(engineId, memory.pendingCursor);
       memory.pendingCursor = undefined;
+    }
+    if (memory.backlogRead) {
+      memory.backlogRead = false;
+      this.#setCursor(backlogKey(engineId), 1);
     }
     return true;
   }
@@ -219,6 +301,14 @@ export class AccessSync {
     const events: AccessEvent[] = [];
     const own = new Map<string, AccessOwnCount>();
     let skipped = 0;
+    // M20: the engine's own stop and start events of this pass, by kind, id and time.
+    const lifecycle = new Map<string, AccessLifecycle>();
+    const note = (event: EngineEventRead): boolean => {
+      const kind = lifecycleKindOf(event.name);
+      if (kind === undefined) return false;
+      lifecycle.set(`${kind}|${event.id}|${event.at}`, { kind, event_id: event.id, at: event.at });
+      return kind !== 'stopping';
+    };
     if (memory.ownId === undefined) {
       error ??= 'users_failed';
     } else {
@@ -249,6 +339,10 @@ export class AccessSync {
           const max = Math.min(reached + ACCESS_PAGE, head);
           for (const event of await window(reached + 1, max)) {
             const out = accessEventOf(event);
+            if (memory.lifecycle) {
+              if (note(event)) memory.startSeenAt = startedAt;
+              if (out.action === 'channel_deployed') memory.deploySeenAt = startedAt;
+            }
             if (event.user_id !== memory.ownId) {
               events.push(out);
               continue;
@@ -270,6 +364,37 @@ export class AccessSync {
       } catch (caught) {
         error ??= 'events_failed';
         log.warn('access.failed', { engine_id: engineId, step: 'events', code: codeOf(caught) });
+      }
+    }
+
+    let possible: { since: number } | undefined;
+    if (memory.lifecycle) {
+      // Once: what the event log still holds of the three names. A failed read is tried
+      // again at the next pass and is not an error of the pass.
+      if (this.#cursor(backlogKey(engineId)) === undefined && !memory.backlogRead) {
+        try {
+          const since = startedAt - LIFECYCLE_BACKLOG_DAYS * 24 * 60 * 60 * 1000;
+          for (const name of LIFECYCLE_NAME_FILTERS) {
+            const found = await readLifecycleBacklog(reader, name, since, LIFECYCLE_BACKLOG_PAGES);
+            for (const event of found) note(event);
+          }
+          memory.backlogRead = true;
+        } catch (caught) {
+          log.warn('access.failed', {
+            engine_id: engineId,
+            step: 'lifecycle_backlog',
+            code: codeOf(caught),
+          });
+        }
+      }
+      // Every channel was deployed again. Only a pass that read every event up to the
+      // engine's newest one may say that no start event explains it; until then it waits.
+      if (memory.possible !== undefined && error === null) {
+        possible = memory.possible;
+        memory.possible = undefined;
+        if (memory.startSeenAt < possible.since && memory.deploySeenAt < possible.since) {
+          lifecycle.set('possible_restart', { kind: 'possible_restart' });
+        }
       }
     }
 
@@ -296,11 +421,16 @@ export class AccessSync {
       cursor_sent: sent,
       cursor_reached: reached,
       head: Math.max(head, reached),
+      // Only with the switch: without it the pass has no such key at all.
+      ...(memory.lifecycle ? { lifecycle: [...lifecycle.values()].slice(0, LIFECYCLE_MAX) } : {}),
     };
     try {
       memory.pending = splitAccess(pass, ++memory.pass);
       memory.pendingCursor = reached;
+      memory.sentPossible = possible;
     } catch {
+      memory.backlogRead = false;
+      if (possible !== undefined) memory.possible ??= possible;
       memory.pending = [];
       memory.pendingCursor = undefined;
       return log.warn('access.failed', { engine_id: engineId, step: 'frame', code: 'bad_pass' });
@@ -320,6 +450,7 @@ export class AccessSync {
       complete: error === null,
       code: error,
       sent: taken,
+      ...(memory.lifecycle ? { lifecycle: lifecycle.size } : {}),
     });
   }
 }

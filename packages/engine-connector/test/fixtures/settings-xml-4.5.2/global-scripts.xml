@@ -1,0 +1,22 @@
+<map>
+  <entry>
+    <string>Undeploy</string>
+    <string>/* made up “quoted” Łódź é – 日 👍 */
+return;</string>
+  </entry>
+  <entry>
+    <string>Postprocessor</string>
+    <string>/* made up “quoted” Łódź é – 日 👍 */
+return message;</string>
+  </entry>
+  <entry>
+    <string>Deploy</string>
+    <string>/* made up “quoted” Łódź é – 日 👍 */
+return;</string>
+  </entry>
+  <entry>
+    <string>Preprocessor</string>
+    <string>/* made up “quoted” Łódź é – 日 👍 */
+return message;</string>
+  </entry>
+</map>

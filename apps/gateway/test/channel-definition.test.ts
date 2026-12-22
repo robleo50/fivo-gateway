@@ -28,6 +28,7 @@ import { CommandRunner } from '../src/commands';
 import type { Logger } from '../src/log';
 import { ReadRunner } from '../src/reads';
 import { StateDir } from '../src/state';
+import { channelAnswer } from '../../../packages/engine-connector/test/helpers/definition-xml';
 
 const FIXTURES = path.resolve(
   import.meta.dirname,
@@ -94,7 +95,9 @@ function fakeSession(body: string, version: string) {
       const entry = allowList.check(spec);
       calls.push(entry.id);
       if (entry.id === 'server-version') return { call: entry, status: 200, body: version };
-      if (entry.id === 'read-channel') return { call: entry, status: 200, body };
+      // M20: a channel is read as XML; the fixtures here are its JSON form.
+      if (entry.id === 'read-channel')
+        return { call: entry, status: 200, body: channelAnswer(body) };
       return { call: entry, status: 404, body: '' };
     },
   };

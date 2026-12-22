@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { definitionXmlToJson } from '@fivo/engine-connector';
 import {
   AUTH_TYPE_NAMES,
   CODE_NAME_PARTS,
@@ -566,7 +567,10 @@ describe('the facts pass on recorded shapes', () => {
       } as never);
       let body: unknown = (answer as { body: string }).body;
       try {
-        body = strip(JSON.parse(body as string));
+        // M20: the channel comes as XML; its JSON form is what the fields are taken out of.
+        const text =
+          id === 'read-channel' ? definitionXmlToJson(body as string, 4_000_000) : (body as string);
+        body = strip(JSON.parse(text));
       } catch {
         // Plain text answers (version, time zone) stay as they are.
       }

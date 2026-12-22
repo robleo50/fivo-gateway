@@ -18,7 +18,10 @@ import { EngineCallError, ReadError, runRead } from '@fivo/engine-connector';
 import type { EngineSession } from '@fivo/engine-connector';
 import {
   AGENT_CONTROL_LEVELS,
+  CONTENT_LIMITS,
+  CONTENT_READS,
   DEFINITION_READ_LIMITS,
+  hasContentSearch,
   READ_LIMITS,
   readArgsSchemas,
   readEntry,
@@ -43,6 +46,10 @@ export interface ReadRunnerDeps {
   now?: () => number;
 }
 
+/** M20 U7a: a read whose answer is message content (relayed, never logged or kept on disk). */
+export const isContentRead = (command: string): boolean =>
+  (CONTENT_READS as readonly string[]).includes(command);
+
 /** The engine's agent control level, as its signed config gives it; `off` when absent. */
 export function agentControlLevel(engine: EngineConfig): string {
   const level = (engine as Record<string, unknown>).agent_control_level;
@@ -63,10 +70,28 @@ export class ReadRunner {
     engine: EngineConfig,
     command: ReadCommand,
     args: Record<string, unknown>,
+    /** M20 U7a: who the signed command says asked (`agent`, `system` or a person: absent). */
+    issuedBy?: string,
   ): RefusalReason | ReadRefusalReason | undefined {
     if (agentControlLevel(engine) === 'off') return 'agent_control_off';
     const { sensitive } = readEntry(command);
     if (sensitive !== undefined && !(engine.sensitive_reads ?? []).includes(sensitive)) {
+      return 'read_not_enabled';
+    }
+    // M20 U7a: content (a content read, or a list with a content search) is for a named
+    // person only (D-155): never sent for an agent or the system, whatever the config says.
+    if (
+      issuedBy !== undefined &&
+      (isContentRead(command) || (command === 'read.message_list' && hasContentSearch(args)))
+    ) {
+      return 'read_not_enabled';
+    }
+    // A list with a content search needs content turned on for the engine, as a content read.
+    if (
+      command === 'read.message_list' &&
+      hasContentSearch(args) &&
+      !(engine.sensitive_reads ?? []).includes('message_content')
+    ) {
       return 'read_not_enabled';
     }
     if (!readArgsSchemas[command].safeParse(args).success) return 'bad_args';
@@ -88,7 +113,11 @@ export class ReadRunner {
         session,
         command,
         parsed.data as Record<string, unknown>,
-        { ...READ_LIMITS, maxDefinitionReadBytes: DEFINITION_READ_LIMITS.maxDefinitionBytes },
+        {
+          ...READ_LIMITS,
+          maxDefinitionReadBytes: DEFINITION_READ_LIMITS.maxDefinitionBytes,
+          maxContentAnswerBytes: CONTENT_LIMITS.maxAnswerBytes,
+        },
         this.#deps.now ?? Date.now,
       );
     } catch (error) {
@@ -99,11 +128,27 @@ export class ReadRunner {
       return this.#failed(command, 'engine_error');
     }
     // The fixed field list: a strict schema, so a field not named cannot pass.
+    const content = isContentRead(command);
+    // M20 U7a: a content answer is checked for size first: a part over the reply limit is
+    // `content_too_large`, never a schema failure, and nothing is cut.
+    if (content && Buffer.byteLength(JSON.stringify(built), 'utf8') > readResultLimit(command)) {
+      return this.#failed(command, 'content_too_large');
+    }
     const checked = readResultSchemas[command].safeParse(built);
     if (!checked.success) return this.#failed(command, 'bad_answer');
     const data = checked.data as Record<string, unknown>;
     if (Buffer.byteLength(JSON.stringify(data), 'utf8') > readResultLimit(command)) {
-      return this.#failed(command, 'result_too_large');
+      return this.#failed(command, content ? 'content_too_large' : 'result_too_large');
+    }
+    if (content) {
+      // M20 U7a: the read, the engine, the channel id and the message id only. Never the
+      // content, never an attachment id or type, never a count of what was there.
+      const ids = parsed.data as { channel_id?: unknown; message_id?: unknown };
+      this.#deps.log.info(command, {
+        engine_id: engineId,
+        channel_id: String(ids.channel_id),
+        message_id: Number(ids.message_id),
+      });
     }
     if (command === 'read.channel_definition') {
       // M20 U3a: the channel id, revision, size and count only; never the definition.

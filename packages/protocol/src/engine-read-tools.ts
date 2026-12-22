@@ -19,6 +19,7 @@ import {
   ENGINE_READS,
   MESSAGE_STATUSES,
   READ_LIMITS,
+  readArgsGatewayFeature,
   readResultSchemas,
 } from './engine-reads';
 import { gatewayFeatureMinimum } from './gateway-labels';
@@ -345,8 +346,8 @@ export const ENGINE_READ_TOOL_TEXT: Record<string, { title: string; description:
   fivo_get_message_content: {
     title: 'Message content',
     description:
-      'One message of one connector. Off: not enabled on any engine until a customer’s ' +
-      `written approval covers it. ${CHANNEL} ${COMMON}`,
+      'Always refused for agents: message content opens only for people an organization ' +
+      `admin names as content viewers (D-155), never for an agent. ${CHANNEL} ${COMMON}`,
   },
   fivo_get_channel_definition: {
     title: 'Channel definition',
@@ -375,8 +376,13 @@ export const ENGINE_READ_TOOL_TEXT: Record<string, { title: string; description:
  * names a gateway feature and the version is below that feature's release, or is not three
  * numbers. Reads of M10 name none and are never too old.
  */
-export function readGatewayTooOld(command: ReadCommand, reportedVersion: unknown): boolean {
-  const feature = ENGINE_READS.find((entry) => entry.command === command)?.minGatewayFeature;
+export function readGatewayTooOld(
+  command: ReadCommand,
+  reportedVersion: unknown,
+  /** M20 U7a: a list with a content search field needs the `message_content` release. */
+  args: Record<string, unknown> = {},
+): boolean {
+  const feature = readArgsGatewayFeature(command, args);
   if (feature === undefined) return false;
   return !gatewayVersionAtLeast(reportedVersion, gatewayFeatureMinimum(feature));
 }

@@ -111,11 +111,14 @@ const RUNTIME: readonly AllowedCall[] = [
     ),
   ),
   // M10 AC6a: a person's rollback (`channel.rollback`) and nothing else. No query at all, so
-  // Mirth's `override` can never be set: the engine refuses a stale revision. JSON body.
-  entry(UPDATE_CHANNEL_CALL, 'PUT', CHANNEL, {}, json, 'channel-json'),
+  // Mirth's `override` can never be set: the engine refuses a stale revision. The body is XML
+  // since M20 (writes/definition-write.ts): the engine's JSON body reader stores every
+  // character outside ASCII as `?` on a JVM whose default charset is windows-1252. The answer
+  // (a boolean) is still asked for as JSON. The same holds for the four entries below.
+  entry(UPDATE_CHANNEL_CALL, 'PUT', CHANNEL, {}, json, 'channel-xml'),
   // M10 AC6b2a: an agent's `code_template.update`, read from the engine's OpenAPI document
   // (Mirth 4.5.2): PUT /codeTemplates/{codeTemplateId}, whose only query is `override`. No
-  // query at all here, so the engine refuses a stale revision. JSON body. The channel PUT
+  // query at all here, so the engine refuses a stale revision. XML body. The channel PUT
   // above also carries an agent's `channel.update`.
   entry(
     UPDATE_CODE_TEMPLATE_CALL,
@@ -123,11 +126,11 @@ const RUNTIME: readonly AllowedCall[] = [
     '/api/codeTemplates/{codeTemplateId}',
     {},
     json,
-    'code-template-json',
+    'code-template-xml',
   ),
   // M20 U8a: an agent's `global_scripts.update` and `configuration_map.update`, and a
   // person's rollback of either. PUT /server/globalScripts and PUT /server/configurationMap
-  // take no query at all (Mirth 4.5.2 OpenAPI document). JSON body. Sent once, only after the
+  // take no query at all (Mirth 4.5.2 OpenAPI document). XML body. Sent once, only after the
   // gateway read the same path and both digests matched (engine-settings.ts).
   entry(
     UPDATE_GLOBAL_SCRIPTS_CALL,
@@ -135,7 +138,7 @@ const RUNTIME: readonly AllowedCall[] = [
     '/api/server/globalScripts',
     {},
     json,
-    'global-scripts-json',
+    'global-scripts-xml',
   ),
   entry(
     UPDATE_CONFIGURATION_MAP_CALL,
@@ -143,13 +146,13 @@ const RUNTIME: readonly AllowedCall[] = [
     '/api/server/configurationMap',
     {},
     json,
-    'configuration-map-json',
+    'configuration-map-xml',
   ),
   // M10 AC6b2b: an agent's `channel.import`, read from the engine's OpenAPI document (Mirth
   // 4.5.2): POST /channels (`createChannel`), which takes no parameter at all: no query, so
-  // nothing that overwrites. JSON body (the Channel). Sent only after the engine answered 404
+  // nothing that overwrites. XML body (the Channel). Sent only after the engine answered 404
   // for the channel's id (import.ts): a new channel, never one that exists.
-  entry(CREATE_CHANNEL_CALL, 'POST', '/api/channels', {}, json, 'channel-json'),
+  entry(CREATE_CHANNEL_CALL, 'POST', '/api/channels', {}, json, 'channel-xml'),
   // M10 AC6b1, agents only (tier 3 and 4), each read from the engine's OpenAPI document
   // (Mirth 4.5.2). None of the four offers `returnErrors`.
   //   POST /channels/{channelId}/enabled/{enabled}            enabled: boolean, no query

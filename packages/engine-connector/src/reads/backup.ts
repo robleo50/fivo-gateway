@@ -1,14 +1,16 @@
 /**
  * M10 AC5: the backup read on the gateway. One GET from the backup catalogue (read-calls.ts),
- * through the session and therefore the allow-list. The answer is kept whole and exactly as
- * the engine sent it (it is what a person restores, AC6); it is only checked to be JSON of the
- * definition that was asked for, and its revision is read. Nothing here masks, logs or
- * keeps it. Errors carry a fixed code, never engine text.
+ * through the session and therefore the allow-list. The answer is kept whole (it is what a
+ * person restores, AC6): the engine's XML converted to the engine's own JSON text (M20,
+ * definition-read.ts; the same bytes its JSON form holds). It is only checked to be the definition that was asked for,
+ * and its revision is read. Nothing here masks, logs or keeps it. Errors carry a fixed code,
+ * never engine text.
  */
-import { BACKUP_CATALOGUE, READ_CALLS } from '../read-calls';
+import { BACKUP_CATALOGUE } from '../read-calls';
 import type { BackupName } from '../read-calls';
 import { SettingsError, readSettings } from '../engine-settings';
 import { channelOf } from './channel';
+import { fetchChannelDefinition, fetchDefinition } from './definition-read';
 import { int, str, unwrap } from './mirth-json';
 import { ReadError } from './run';
 import type { ReadTransport } from './run';
@@ -45,31 +47,36 @@ export async function runBackup(
     } catch (error) {
       if (error instanceof SettingsError) {
         throw new ReadError(
-          error.code === 'placeholder_unknown' || error.code === 'bad_definition'
-            ? 'bad_answer'
-            : error.code,
+          error.code === 'not_found' ||
+            error.code === 'answer_too_large' ||
+            error.code === 'engine_error'
+            ? error.code
+            : 'bad_answer',
         );
       }
       throw error;
     }
   }
   const channel = name === 'backup.channel';
-  const [key] = BACKUP_CATALOGUE[name];
-  const call = READ_CALLS[key];
   const id = String(channel ? args.channel_id : args.code_template_id).toLowerCase();
-  const path = call.path.replace(channel ? '{channelId}' : '{codeTemplateId}', id);
-  const response = await transport.call({ method: 'GET', path });
-  if (response.status === 404) throw new ReadError('not_found');
-  if (response.status !== 200) throw new ReadError('engine_error');
-  if (Buffer.byteLength(response.body, 'utf8') > limits.maxDefinitionBytes) {
-    throw new ReadError('answer_too_large');
-  }
-  if (response.body.trim() === '') throw new ReadError('not_found');
   let parsed: unknown;
-  try {
-    parsed = JSON.parse(response.body);
-  } catch {
-    throw new ReadError('bad_answer');
+  let definition: string;
+  if (channel) {
+    // M20: read as XML and converted; never the engine's JSON form.
+    const read = await fetchChannelDefinition(transport, id, limits.maxDefinitionBytes);
+    if (read.kind !== 'ok') throw new ReadError('not_found');
+    ({ value: parsed, json: definition } = read);
+  } else {
+    // M20: read as XML and converted, as a channel is.
+    const [key] = BACKUP_CATALOGUE['backup.code_template'];
+    const read = await fetchDefinition(
+      transport,
+      key,
+      { codeTemplateId: id },
+      limits.maxDefinitionBytes,
+    );
+    if (read.kind !== 'ok') throw new ReadError('not_found');
+    ({ value: parsed, json: definition } = read);
   }
   const inner = channel ? channelOf(parsed) : unwrap(parsed);
   const answeredId = str(inner.id, 64)?.toLowerCase() ?? null;
@@ -81,6 +88,6 @@ export async function runBackup(
     kind: channel ? 'channel' : 'code_template',
     id,
     revision: revision !== null && revision >= 0 ? revision : null,
-    definition: response.body,
+    definition,
   };
 }

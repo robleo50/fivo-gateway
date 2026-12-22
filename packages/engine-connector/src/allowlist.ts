@@ -3,13 +3,13 @@ export type Method = 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH';
 export type BodyKind =
   | 'none'
   | 'login-form'
+  // M20: a channel definition is written as XML (writes/definition-write.ts).
   | 'channel-xml'
-  | 'channel-json'
-  // M10 AC6b2a: the body of an agent's code template update.
-  | 'code-template-json'
-  // M20 U8a: the bodies of an engine's global scripts and configuration map writes.
-  | 'global-scripts-json'
-  | 'configuration-map-json'
+  // M10 AC6b2a: the body of an agent's code template update. XML since M20.
+  | 'code-template-xml'
+  // M20 U8a: the bodies of an engine's global scripts and configuration map writes. XML.
+  | 'global-scripts-xml'
+  | 'configuration-map-xml'
   | 'message-text'
   // M10 AC6b1: the body of clear statistics, exactly one channel id (runtime-allowlist.ts).
   | 'connector-map-xml'
@@ -23,7 +23,8 @@ export interface AllowedCall {
   method: Method;
   path: string;
   query: Readonly<Record<string, string>>;
-  accept: 'application/json' | 'text/plain';
+  // M20: `application/xml` only for the reads of a definition (read-calls.ts).
+  accept: 'application/json' | 'text/plain' | 'application/xml';
   body: BodyKind;
 }
 

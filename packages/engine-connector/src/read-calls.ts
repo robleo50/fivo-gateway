@@ -24,7 +24,7 @@ export interface ReadCall {
   method: 'GET';
   path: string;
   query: Readonly<Record<string, QueryRule>>;
-  accept: 'application/json' | 'text/plain';
+  accept: 'application/json' | 'text/plain' | 'application/xml';
   body: 'none';
   /** Off unless the engine's config turns this read on (server log, message content). */
   sensitive?: SensitiveReadName;
@@ -40,6 +40,38 @@ const EVENT_PAGE = /^(?:[1-9][0-9]?|[1-4][0-9]{2}|500)$/;
 /** a time as Mirth's own client writes it, in UTC */
 const MIRTH_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}\+0000$/;
 const STATUS = /^(?:RECEIVED|FILTERED|TRANSFORMED|SENT|QUEUED|ERROR|PENDING)$/;
+
+/**
+ * M20 U7a: a search text: 1 to 500 characters, no control character. The same pattern as
+ * `CONTENT_SEARCH_TEXT_PATTERN` in packages/protocol/src/engine-reads.ts, where the api
+ * refuses such a text as invalid input before any read is sent.
+ */
+const SEARCH_TEXT = /^[^\p{Cc}]{1,500}$/u;
+/** M20 U7a: one custom metadata criterion, `COLUMN <operator> value`, as Mirth parses it. */
+const METADATA_SEARCH =
+  /^[A-Za-z_][A-Za-z0-9_]{0,63} (?:=|!=|<|<=|>|>=|CONTAINS|DOES NOT CONTAIN|STARTS WITH|DOES NOT START WITH|ENDS WITH|DOES NOT END WITH) [^\p{Cc}]{0,500}$/u;
+
+/**
+ * M20 U7a: Mirth's query key of each content search type (MessageServletInterface), in the
+ * order of CONTENT_SEARCH_TYPES (@fivo/protocol).
+ */
+export const CONTENT_SEARCH_KEYS = [
+  'rawContentSearch',
+  'processedRawContentSearch',
+  'transformedContentSearch',
+  'encodedContentSearch',
+  'sentContentSearch',
+  'responseContentSearch',
+  'responseTransformedContentSearch',
+  'processedResponseContentSearch',
+  'sourceMapContentSearch',
+  'connectorMapContentSearch',
+  'channelMapContentSearch',
+  'responseMapContentSearch',
+  'processingErrorContentSearch',
+  'postprocessorErrorContentSearch',
+  'responseErrorContentSearch',
+] as const;
 
 const opt = (pattern: RegExp): QueryRule => ({ pattern, required: false });
 const req = (pattern: RegExp): QueryRule => ({ pattern, required: true });
@@ -78,21 +110,46 @@ const CALLS = {
   channelTags: get('read-channel-tags', '/server/channelTags'),
   channelDependencies: get('read-channel-dependencies', '/server/channelDependencies'),
   portsInUse: get('read-ports-in-use', '/channels/portsInUse'),
-  channel: get('read-channel', CH),
+  // M20: a definition is read as XML, the engine's native form, and converted on the gateway
+  // (reads/definition-read.ts). The JSON form fails on a JVM whose default charset is
+  // windows-1252 for some characters. Same path, verb and query as before.
+  channel: get('read-channel', CH, {}, 'application/xml'),
   channelStatistics: get('read-channel-statistics', `${CH}/statistics`),
   connectorNames: get('read-connector-names', `${CH}/connectorNames`),
   metaDataColumns: get('read-metadata-columns', `${CH}/metaDataColumns`),
-  codeTemplateLibraries: get('read-code-template-libraries', '/codeTemplateLibraries', {
-    includeCodeTemplates: fixed('false'),
-  }),
-  codeTemplates: get('read-code-templates', '/codeTemplates'),
-  codeTemplate: get('read-code-template', '/codeTemplates/{codeTemplateId}'),
-  globalScripts: get('read-global-scripts', '/server/globalScripts'),
-  configurationMap: get('read-configuration-map', '/server/configurationMap'),
+  // M20: code templates, their libraries, the global scripts and the configuration map are
+  // read as XML too, through the same helper: the engine's JSON form of each comes from the
+  // same serializer and fails the same way. Same paths, verbs and queries as before.
+  codeTemplateLibraries: get(
+    'read-code-template-libraries',
+    '/codeTemplateLibraries',
+    { includeCodeTemplates: fixed('false') },
+    'application/xml',
+  ),
+  codeTemplates: get('read-code-templates', '/codeTemplates', {}, 'application/xml'),
+  codeTemplate: get('read-code-template', '/codeTemplates/{codeTemplateId}', {}, 'application/xml'),
+  globalScripts: get('read-global-scripts', '/server/globalScripts', {}, 'application/xml'),
+  configurationMap: get(
+    'read-configuration-map',
+    '/server/configurationMap',
+    {},
+    'application/xml',
+  ),
   events: get('read-events', '/events', {
     maxEventId: opt(INT),
     // M13 CC4: the access pass reads upwards from its cursor, a window of ids at a time.
     minEventId: opt(INT),
+    offset: fixed('0'),
+    limit: req(EVENT_PAGE),
+  }),
+  // M20 engine lifecycle: the engine's own stop and start events, read back once by name.
+  // `name` takes only the two fixed values (the engine matches a part of the name:
+  // EventServletInterface.java:99 in Mirth 4.5.2 and OIE 4.7.0, :100 in 4.0.1; the SQL is
+  // NAME ILIKE '%' || name || '%'), so no other event can be searched for. Newest first.
+  lifecycleEvents: get('read-lifecycle-events', '/events', {
+    name: req(/^(?:Server startup|Server shutdown)$/),
+    startDate: req(MIRTH_TIME),
+    maxEventId: opt(INT),
     offset: fixed('0'),
     limit: req(EVENT_PAGE),
   }),
@@ -162,9 +219,46 @@ const CALLS = {
     {},
     'text/plain',
   ),
+  // M20 U7a: one message with its content (Mirth 4.0.1 and 4.5.2 getMessageContent: GET
+  // /channels/{channelId}/messages/{messageId}, an optional metaDataId; without it every
+  // connector message). Content is on by default here: the call has no includeContent key.
   messageContent: {
     ...get('read-message-content', `${CH}/messages/{messageId}`, {
-      metaDataId: req(/^[0-9]{1,3}$/),
+      metaDataId: opt(/^[0-9]{1,3}$/),
+    }),
+    sensitive: 'message_content',
+  },
+  // M20 U7a: the attachment list, ids and types only (includeContent=false by a fixed value).
+  messageAttachments: {
+    ...get('read-message-attachments', `${CH}/messages/{messageId}/attachments`, {
+      includeContent: fixed('false'),
+    }),
+    sensitive: 'message_content',
+  },
+  // M20 U7a: one attachment with its bytes (getAttachment).
+  messageAttachment: {
+    ...get('read-message-attachment', `${CH}/messages/{messageId}/attachments/{attachmentId}`),
+    sensitive: 'message_content',
+  },
+  // M20 U7a: the message list with OIE's content search: the keys of the plain list and
+  // Mirth's search keys (MessageServletInterface getMessages, 4.0.1 and 4.5.2), one value
+  // each. Sensitive: only an engine whose config turns content on lets these keys through. A
+  // request without a search key matches messageList above first.
+  messageSearch: {
+    ...get('read-message-search', `${CH}/messages`, {
+      status: opt(STATUS),
+      includedMetaDataId: opt(/^[0-9]{1,3}$/),
+      startDate: opt(MIRTH_TIME),
+      endDate: opt(MIRTH_TIME),
+      minMessageId: opt(LONG),
+      maxMessageId: opt(LONG),
+      includeContent: fixed('false'),
+      offset: req(/^[0-9]{1,5}$/),
+      limit: req(/^(?:[1-9][0-9]?|100|101)$/),
+      textSearch: opt(SEARCH_TEXT),
+      textSearchRegex: opt(/^(?:true|false)$/),
+      ...Object.fromEntries(CONTENT_SEARCH_KEYS.map((key) => [key, opt(SEARCH_TEXT)])),
+      metaDataSearch: opt(METADATA_SEARCH),
     }),
     sensitive: 'message_content',
   },
@@ -220,10 +314,12 @@ export const READ_CATALOGUE = {
   'read.global_map': ['globalMap'],
   'read.channel_map': ['channelMap'],
   'read.analyze_channel': ['channel', 'channelStatus', 'channelMetadata', 'messageCount'],
-  'read.message_content': ['messageContent'],
+  'read.message_content': ['messageContent', 'messageAttachments'],
+  // M20 U7a: one attachment's bytes.
+  'read.message_attachment': ['messageAttachment'],
   // M20 U3a: the backup's own GET of the channel, and the engine version. No new path.
   'read.channel_definition': ['channel', 'serverVersion'],
-  'read.message_list': ['messageList'],
+  'read.message_list': ['messageList', 'messageSearch'],
 } as const satisfies Record<string, readonly ReadCallKey[]>;
 
 export type ReadName = keyof typeof READ_CATALOGUE;
@@ -249,7 +345,7 @@ export type BackupName = keyof typeof BACKUP_CATALOGUE;
  * these, the gateway's own pass does, every five minutes.
  */
 export const ACCESS_CATALOGUE = {
-  'access.pass': ['users', 'events', 'prunerSettings'],
+  'access.pass': ['users', 'events', 'prunerSettings', 'lifecycleEvents'],
 } as const satisfies Record<string, readonly ReadCallKey[]>;
 
 /** The calls named by the catalogues, each once. This is what the allow-list adds. */
@@ -267,6 +363,8 @@ const PLACEHOLDERS: Record<string, string> = {
   '{channelId}': UUID,
   '{codeTemplateId}': UUID,
   '{messageId}': '[1-9][0-9]{0,17}',
+  // M20 U7a: an attachment id (Mirth's are UUIDs; letters, digits and dashes).
+  '{attachmentId}': '[A-Za-z0-9][A-Za-z0-9-]{0,63}',
 };
 
 function pathPattern(path: string): RegExp {

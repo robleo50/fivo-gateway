@@ -459,7 +459,6 @@ describe('read.message_list: arguments', () => {
     for (const args of [
       {},
       { channel_id: 'not-a-uuid' },
-      { channel_id: CH, text_search: 'x' },
       { channel_id: CH, textSearch: 'x' },
       { channel_id: CH, content: 'x' },
       { channel_id: CH, metadata: { SOURCE: 'x' } },
@@ -489,6 +488,15 @@ describe('read.message_list: arguments', () => {
       },
     ]) {
       expect(runner.check(ENGINE, COMMAND, args), JSON.stringify(args)).toBe('bad_args');
+    }
+    // M20 U7a: text_search is a content search field now (its own tests: message-content.test.ts).
+    // On an engine without content, any content search field is refused before its value is read.
+    for (const args of [
+      { channel_id: CH, text_search: 'x' },
+      { channel_id: CH, text_search: '' },
+      { channel_id: CH, text_search_regex: true },
+    ]) {
+      expect(runner.check(ENGINE, COMMAND, args), JSON.stringify(args)).toBe('read_not_enabled');
     }
   });
 });

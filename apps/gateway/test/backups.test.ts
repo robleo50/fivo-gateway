@@ -5,6 +5,7 @@ import type { EngineConfig } from '@fivo/protocol';
 import { describe, expect, it } from 'vitest';
 import { BackupRunner, diskCopyOf } from '../src/backups';
 import type { Logger } from '../src/log';
+import { channelAnswer } from '../../../packages/engine-connector/test/helpers/definition-xml';
 
 // M10 AC5 on the gateway: the backup commands' checks, the whole definition in result.data,
 // nothing of it in a log line, and never on the disk queue. Made-up data only.
@@ -32,7 +33,8 @@ const session = (answer: { status: number; body: string }, calls: unknown[] = []
   ({
     call: async (spec: unknown) => {
       calls.push(spec);
-      return answer;
+      // M20: a channel is read as XML; the bodies here are its JSON form.
+      return { ...answer, body: channelAnswer(answer.body) };
     },
   }) as unknown as EngineSession;
 

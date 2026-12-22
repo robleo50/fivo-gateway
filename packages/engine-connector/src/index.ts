@@ -64,6 +64,7 @@ export {
   readEngineUsers,
   readEventHead,
   readEventWindow,
+  readLifecycleBacklog,
   readPrunerSettings,
 } from './reads/access';
 export type {
@@ -92,9 +93,44 @@ export { BACKUP_CATALOGUE } from './read-calls';
 export type { BackupName } from './read-calls';
 export { runBackup } from './reads/backup';
 export {
+  DEFINITION_READ_KEYS,
+  fetchChannelDefinition,
+  fetchDefinition,
+} from './reads/definition-read';
+export type {
+  ChannelDefinitionRead,
+  DefinitionRead,
+  DefinitionReadKey,
+} from './reads/definition-read';
+// M20: every definition write goes out as XML, through one helper.
+export { DefinitionJsonError, definitionJsonToXml } from './writes/definition-json-xml';
+export type { DefinitionJsonErrorCode, DefinitionJsonOptions } from './writes/definition-json-xml';
+export {
+  DEFINITION_WRITE_CALLS,
+  DEFINITION_WRITE_KINDS,
+  DefinitionWriteError,
+  definitionWriteXml,
+  sendDefinition,
+  storedDiffers,
+  wireFailureCode,
+} from './writes/definition-write';
+export type {
+  DefinitionWriteAnswer,
+  DefinitionWriteCall,
+  DefinitionWriteErrorCode,
+  DefinitionWriteOptions,
+  DefinitionWriteTarget,
+} from './writes/definition-write';
+export {
+  DEFINITION_XML_MAX_DEPTH,
+  DefinitionXmlError,
+  definitionXmlToJson,
+} from './reads/definition-xml';
+export {
   DEFINITION_MASK,
   DEFINITION_MASKED_PATHS,
   DEFINITION_MASKING,
+  isDefinitionSecretKey,
   maskChannelDefinition,
   runChannelDefinitionRead,
 } from './reads/definition';
@@ -103,6 +139,22 @@ export type { DefinitionReadAnswer, MaskedDefinition } from './reads/definition'
 export { RollbackError, runChannelRollback, runDefinitionUpdate } from './rollback';
 export type { RollbackAnswer, RollbackErrorCode, UpdateTarget } from './rollback';
 export { EditError, applyChannelEdits, applyTemplateEdit } from './edits';
+// M20 U5a: a person's save of a channel, masks restored from the engine's own definition.
+export {
+  ChannelSaveError,
+  MaskWithoutSourceError,
+  SECRET_ROUTE_HARMLESS_KEYS,
+  SECRET_ROUTE_KEYS,
+  SecretRouteChangedError,
+  hasMaskWithoutSource,
+  isSampleTemplateKey,
+  numbersKept,
+  restoreMaskedDefinition,
+  runChannelSave,
+  xmlNumbersKept,
+  secretRouteChanges,
+} from './channel-save';
+export type { ChannelSaveAnswer, ChannelSaveErrorCode, SecretRoutePlace } from './channel-save';
 // M20 U8a: an engine's global scripts and configuration map.
 export {
   GLOBAL_SCRIPT_KEYS,

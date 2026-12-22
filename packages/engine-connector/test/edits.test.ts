@@ -4,6 +4,8 @@ import { channelCode } from '../src/reads/channel';
 import { RollbackError, runDefinitionUpdate } from '../src/rollback';
 import { RuntimeAllowList, RuntimeAllowListError } from '../src/runtime-allowlist';
 import type { RequestSpec } from '../src/allowlist';
+import { definitionXmlToJson } from '../src/reads/definition-xml';
+import { definitionXmlOf } from './helpers/definition-xml';
 
 // M10 AC6b2a: an agent's code edits written into a stored definition, and the one runner of
 // every definition write. Every name, id, script and password here is made up.
@@ -172,7 +174,8 @@ describe('runDefinitionUpdate for a code template', () => {
           request.method === 'GET'
             ? {
                 status: 200,
-                body: JSON.stringify({ codeTemplate: { id: TEMPLATE, revision } }),
+                // M20: a template is read as XML. The read after the PUT finds what was sent.
+                body: definitionXmlOf(JSON.parse(stored(revision))),
               }
             : put,
         );
@@ -191,14 +194,18 @@ describe('runDefinitionUpdate for a code template', () => {
   it('reads the revision, then PUTs once with no query and the revision just read', async () => {
     const t = transport(5, { status: 200, body: '{"boolean":true}' });
     expect(await run(t, 5)).toEqual({ updated: true, revision: 5 });
+    // M20: the PUT is XML, and the template is read once more after it.
     expect(t.calls.map((c) => `${c.method} ${c.path}`)).toEqual([
       `GET /api/codeTemplates/${TEMPLATE}`,
       `PUT /api/codeTemplates/${TEMPLATE}`,
+      `GET /api/codeTemplates/${TEMPLATE}`,
     ]);
     const put = t.calls[1];
     expect(put?.query ?? {}).toEqual({});
-    expect(put?.body?.kind).toBe('code-template-json');
-    expect(JSON.parse(put?.body?.text ?? '{}').codeTemplate.revision).toBe(5);
+    expect(put?.body?.kind).toBe('code-template-xml');
+    expect(JSON.parse(definitionXmlToJson(put?.body?.text ?? '', 1e6)).codeTemplate.revision).toBe(
+      5,
+    );
   });
 
   it('sends nothing for a stale revision; the engine’s false and 409 are conflicts', async () => {
@@ -233,7 +240,7 @@ describe('runDefinitionUpdate for a code template', () => {
 
 describe('the runtime allow-list entry of the code template update', () => {
   const gate = new RuntimeAllowList();
-  const body = { kind: 'code-template-json' as const, text: '{}' };
+  const body = { kind: 'code-template-xml' as const, text: '<codeTemplate/>' };
   const path = `/api/codeTemplates/${TEMPLATE}`;
   it('allows the PUT with no query and refuses every other form', () => {
     expect(gate.check({ method: 'PUT', path, body }).id).toBe('update-code-template');
@@ -241,7 +248,11 @@ describe('the runtime allow-list entry of the code template update', () => {
       { method: 'PUT', path, body, query: { override: 'true' } },
       { method: 'PUT', path, body, query: { override: 'false' } },
       { method: 'PUT', path },
-      { method: 'PUT', path, body: { kind: 'channel-json', text: '{}' } },
+      {
+        method: 'PUT',
+        path,
+        body: { kind: 'channel-json' as unknown as 'channel-xml', text: '{}' },
+      },
       { method: 'PUT', path: '/api/codeTemplates/not-a-uuid', body },
       { method: 'PUT', path: '/api/codeTemplates', body },
       { method: 'DELETE', path },

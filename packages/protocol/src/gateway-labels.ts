@@ -41,16 +41,41 @@ export const GATEWAY_FEATURE_MINIMUMS = [
    * the hub refuses the read as `gateway_too_old`.
    */
   { feature: 'channel_definition', version: '0.1.21' },
+  /**
+   * Answers `read.message_content` and `read.message_attachment` in their M20 U7a form, and
+   * the content search fields of `read.message_list` (D-178). The release number is not known
+   * while U7a is built (the release step tags the next patch on `main`), so, as `cert_renewal`
+   * was until task 6.8 of M15, this is a version no gateway has: the hub puts
+   * `message_content` into no gateway's config, and no content read, attachment read or
+   * content search is sent to any gateway. The gate that publishes this code sets the real
+   * number and takes the feature out of GATEWAY_FEATURES_NOT_RELEASED. The plain list keeps
+   * working on 0.1.21.
+   */
+  { feature: 'message_content', version: '999.0.0' },
+  /**
+   * Knows the config switch `lifecycle_events` and sends `lifecycle` in the access pass (M20,
+   * m20-engine-lifecycle): gateway-v0.1.23, the release the M20 gate 2 merge publishes (set by
+   * task 7.1 of that change; gate 1b published 0.1.22 without it). Below it the hub leaves
+   * the switch out of the config.
+   */
+  { feature: 'lifecycle_events', version: '0.1.23' },
+  /**
+   * Takes a person's save of a channel (M20 U5a): `channel.update` with `restore_masks`,
+   * the mask restore on the gateway. A placeholder no gateway has until the release that
+   * carries it is published and the gate sets its number: a gateway without it does not know
+   * `restore_masks`, so below it no save is issued (`gateway_too_old`).
+   */
+  { feature: 'channel_save', version: '999.0.0' },
 ] as const satisfies readonly { feature: string; version: string }[];
 
 /**
  * Features whose minimum is a placeholder until their release is published. They are in
  * the list above, so the hub can ask for them by name, but they are kept out of the
- * `below_minimum` label: a version no gateway has would label every linked gateway. Empty
- * since M20 gate 1, whose merge publishes gateway-v0.1.21 with `message_list` and
- * `channel_definition`.
+ * `below_minimum` label: a version no gateway has would label every linked gateway.
+ * `message_content` (M20 U7a) stays here until the gate that publishes its release sets the
+ * real number above.
  */
-export const GATEWAY_FEATURES_NOT_RELEASED: readonly string[] = [];
+export const GATEWAY_FEATURES_NOT_RELEASED: readonly string[] = ['message_content', 'channel_save'];
 
 /** The minimums the `below_minimum` label is computed from: the released features. */
 export const GATEWAY_LABEL_MINIMUMS: readonly { feature: string; version: string }[] =

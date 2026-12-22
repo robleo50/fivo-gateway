@@ -7,6 +7,8 @@ import {
   runChannelImport,
 } from '../src/index';
 import type { RequestSpec } from '../src/index';
+import { definitionXmlToJson } from '../src/reads/definition-xml';
+import { channelAnswer } from './helpers/definition-xml';
 
 // M10 AC6b2b: an agent's import of a new channel. Every name, id and script here is made up.
 
@@ -83,9 +85,14 @@ describe('runChannelImport', () => {
       call: (request: RequestSpec) => {
         // Every call is one the gateway's gate allows.
         new RuntimeAllowList().check(request);
+        // M20: after the POST the channel is read back, as XML: the engine has it now.
+        const posted = calls.some((c) => c.method === 'POST');
         calls.push(request);
+        if (request.method !== 'GET') return Promise.resolve(post);
         return Promise.resolve(
-          request.method === 'GET' ? { status: get, body: get === 200 ? text() : '' } : post,
+          posted
+            ? { status: 200, body: channelAnswer(text()) }
+            : { status: get, body: get === 200 ? channelAnswer(text()) : '' },
         );
       },
     };
@@ -97,12 +104,19 @@ describe('runChannelImport', () => {
     await expect(runChannelImport(t as never, ID.toUpperCase(), text())).resolves.toEqual({
       created: true,
     });
+    // M20: the POST is XML, and the channel is read once after it.
     expect(t.calls.map((c) => `${c.method} ${c.path}`)).toEqual([
       `GET /api/channels/${ID}`,
       'POST /api/channels',
+      `GET /api/channels/${ID}`,
     ]);
     expect(t.calls[1]?.query).toBeUndefined();
-    expect(t.calls[1]?.body).toEqual({ kind: 'channel-json', text: text() });
+    expect(t.calls[1]?.body?.kind).toBe('channel-xml');
+    // The definition, unchanged: the XML sent reads back as the engine's own XML of the text
+    // that was given reads back.
+    expect(definitionXmlToJson(t.calls[1]?.body?.text ?? '', 1e6)).toBe(
+      definitionXmlToJson(channelAnswer(text()), 1e6),
+    );
   });
 
   it('posts nothing when the engine answers anything but 404 for the id', async () => {
@@ -152,7 +166,7 @@ describe('runChannelImport', () => {
 
 describe('the runtime allow-list entry of the import', () => {
   const gate = new RuntimeAllowList();
-  const body = { kind: 'channel-json' as const, text: '{}' };
+  const body = { kind: 'channel-xml' as const, text: '<channel/>' };
   it('allows the POST with no query and refuses every other form', () => {
     expect(gate.check({ method: 'POST', path: '/api/channels', body })).toMatchObject({
       id: 'create-channel',
@@ -162,7 +176,12 @@ describe('the runtime allow-list entry of the import', () => {
       { method: 'POST', path: '/api/channels', body, query: { override: 'true' } },
       { method: 'POST', path: '/api/channels', body, query: { override: 'false' } },
       { method: 'POST', path: '/api/channels' },
-      { method: 'POST', path: '/api/channels', body: { kind: 'channel-xml', text: '<channel/>' } },
+      // M20: never as JSON.
+      {
+        method: 'POST',
+        path: '/api/channels',
+        body: { kind: 'channel-json' as unknown as 'channel-xml', text: '{}' },
+      },
       { method: 'POST', path: '/api/channels/', body },
       { method: 'POST', path: `/api/channels/${ID}`, body },
       { method: 'PUT', path: '/api/channels', body },

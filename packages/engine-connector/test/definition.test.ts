@@ -12,6 +12,7 @@ import {
   runRead,
 } from '../src/index';
 import type { ReadLimits, RequestSpec } from '../src/index';
+import { channelAnswer } from './helpers/definition-xml';
 
 const FIXTURES = join(__dirname, 'fixtures');
 const CHANNEL_ID = '11111111-2222-4333-8444-555555555555';
@@ -31,7 +32,10 @@ function transport(body: string, version = '4.5.2', calls: RequestSpec[] = []) {
     async call(spec: RequestSpec) {
       calls.push(spec);
       if (spec.path === '/api/server/version') return { status: 200, body: version };
-      if (spec.path === `/api/channels/${CHANNEL_ID}`) return { status: 200, body };
+      // M20: a channel is read as XML; the fixtures here are its JSON form.
+      if (spec.path === `/api/channels/${CHANNEL_ID}`) {
+        return { status: 200, body: channelAnswer(body) };
+      }
       return { status: 404, body: '' };
     },
   };

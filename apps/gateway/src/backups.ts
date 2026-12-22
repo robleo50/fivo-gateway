@@ -47,18 +47,40 @@ type Outcome = Omit<Payload<'result'>, 'command_id' | 'at'>;
 /** What the disk queue keeps in place of an export's answer. */
 export const EXPORT_NOT_DELIVERED = 'export_not_delivered';
 
+/** M20 U7a: what the disk queue keeps in place of a content read's answer. */
+export const CONTENT_NOT_DELIVERED = 'content_not_delivered';
+
+/**
+ * M20 U7a: true for the answer of `read.message_content` (its connector messages and
+ * attachment list) or `read.message_attachment` (its bytes). Message content is relayed and
+ * never written anywhere on the gateway (D-170), the disk queue included.
+ */
+export function holdsContent(data: Record<string, unknown> | undefined): boolean {
+  if (data === undefined) return false;
+  return (
+    typeof data.content_base64 === 'string' ||
+    (Array.isArray(data.connectors) && Array.isArray(data.attachments))
+  );
+}
+
 export function diskCopyOf(envelope: Envelope<'result'>): Envelope<'result'> {
   const data = envelope.payload.data;
   // M15: an export's answer (the new public certificate) is for a person waiting now. It
   // never waits on disk either, and is never sent later.
   const exported = typeof data?.certificate_pem === 'string';
-  if (typeof data?.definition !== 'string' && !exported) return envelope;
+  // M20 U7a: nor does message content: the person who asked waits for it now.
+  const content = holdsContent(data);
+  if (typeof data?.definition !== 'string' && !exported && !content) return envelope;
   return makeEnvelope(
     'result',
     {
       command_id: envelope.payload.command_id,
       status: 'failed',
-      reason: exported ? EXPORT_NOT_DELIVERED : BACKUP_NOT_DELIVERED,
+      reason: content
+        ? CONTENT_NOT_DELIVERED
+        : exported
+          ? EXPORT_NOT_DELIVERED
+          : BACKUP_NOT_DELIVERED,
       at: envelope.payload.at,
     },
     envelope.ts,
@@ -119,7 +141,7 @@ export class BackupRunner {
         const code =
           error.code === 'not_installed'
             ? 'engine_error'
-            : error.code === 'definition_too_large'
+            : error.code === 'definition_too_large' || error.code === 'content_too_large'
               ? 'answer_too_large'
               : error.code;
         return this.#failed(command, code);

@@ -41,6 +41,7 @@ export const ACCESS_CALLS = [
   'users',
   'events',
   'prunerSettings',
+  'lifecycleEvents',
 ] as const satisfies readonly ReadCallKey[];
 
 export interface AccessReader {
@@ -152,6 +153,43 @@ export async function readEventWindow(
     .flatMap(eventOf)
     .filter((event) => event.id >= min && event.id <= max)
     .sort((a, b) => a.id - b.id);
+}
+
+/** A time as the engine's query takes it: `2026-12-21T20:07:40.000+0000`. */
+const mirthTime = (at: number): string => new Date(at).toISOString().replace('Z', '+0000');
+
+/**
+ * M20: the engine's events whose name holds `name` (one of the two fixed values the
+ * allow-list takes) since `since`, newest first, at most `pages` pages of 500. The caller
+ * keeps only exact names: the engine matches a part of the name.
+ */
+export async function readLifecycleBacklog(
+  r: AccessReader,
+  name: string,
+  since: number,
+  pages: number,
+): Promise<EngineEventRead[]> {
+  const found: EngineEventRead[] = [];
+  let below: number | undefined;
+  for (let page = 0; page < pages; page++) {
+    const body = await r.json(
+      'lifecycleEvents',
+      {},
+      {
+        name,
+        startDate: mirthTime(since),
+        limit: '500',
+        ...(below === undefined ? {} : { maxEventId: String(below) }),
+      },
+    );
+    const raw = items(body, 'event');
+    const events = raw.flatMap(eventOf);
+    found.push(...events);
+    const lowest = events.reduce((low, event) => Math.min(low, event.id), Infinity);
+    if (raw.length < 500 || !Number.isFinite(lowest) || lowest <= 1) break;
+    below = lowest - 1;
+  }
+  return found;
 }
 
 export interface PrunerSettingsRead {

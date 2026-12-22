@@ -11,6 +11,13 @@ import {
   parseConfigurationMap,
   parseGlobalScripts,
 } from '@fivo/engine-connector';
+import { definitionXmlToJson } from '@fivo/engine-connector';
+import { definitionXmlOf } from '../../../packages/engine-connector/test/helpers/definition-xml';
+
+/** M20: a definition write is XML. What was sent, as the JSON a read gives back. */
+const sentJson = (body: string): unknown => JSON.parse(definitionXmlToJson(body, 16_000_000));
+/** A definition in JSON form as a read of the engine's own XML of it gives it back. */
+const asRead = (value: unknown): unknown => sentJson(definitionXmlOf(value));
 import { fromBase64Url, sealCredentials } from '@fivo/protocol';
 import { generateSigningKeyPair } from '@fivo/protocol/signing';
 import { FakeEngine } from '../../../packages/engine-connector/test/helpers/fake-engine';
@@ -661,19 +668,21 @@ describe('a person’s rollback and backup (M10 AC6a)', () => {
     const put = engine.puts[0]!;
     expect(put.path).toBe(`/api/channels/${A}`);
     expect(put.query).toBe('');
-    expect(put.contentType).toBe('application/json');
-    const sent = JSON.parse(put.body) as { channel: Record<string, unknown> };
+    // M20: the definition goes out as XML.
+    expect(put.contentType).toBe('application/xml');
+    const sent = sentJson(put.body) as { channel: Record<string, unknown> };
     expect(sent.channel.revision).toBe(12);
     // The rest is the stored definition, untouched.
-    expect(sent).toEqual({ channel: { ...JSON.parse(stored(3)).channel, revision: 12 } });
+    expect(sent).toEqual(asRead({ channel: { ...JSON.parse(stored(3)).channel, revision: 12 } }));
     expect(engine.definitions.get(A)).toMatchObject({
       revision: 13,
       body: { description: 'as it was' },
     });
-    // One read of the definition (for the revision), then the one PUT.
+    // One read of the definition (for the revision), then the one PUT, then (M20) one read to
+    // see that the engine stored what was sent.
     expect(
       engine.requests.filter((r) => r.path === `/api/channels/${A}`).map((r) => r.method),
-    ).toEqual(['GET', 'PUT']);
+    ).toEqual(['GET', 'PUT', 'GET']);
     // The definition is in the signed frame only: not in the result, a log line or on disk.
     await until(() => disk().includes(id));
     expect(JSON.stringify(answer)).not.toContain(PLANTED);
@@ -697,7 +706,7 @@ describe('a person’s rollback and backup (M10 AC6a)', () => {
     expect(engine.puts).toHaveLength(1);
     expect(engine.puts[0]!.query).toBe('');
     expect(
-      (JSON.parse(engine.puts[0]!.body) as { channel: { revision: number } }).channel,
+      (sentJson(engine.puts[0]!.body) as { channel: { revision: number } }).channel,
     ).toMatchObject({ revision: 5 });
     // The other person’s edit stands.
     expect(engine.definitions.get(A)).toMatchObject({
@@ -1189,12 +1198,22 @@ describe('an agent\u2019s update of a channel\u2019s code and of a code template
     seed();
     for (const [tool, frame] of UPDATES) {
       await level('full');
-      // A person has no path to an update.
+      // A person has no path to an agent's update. Since M20 U5a a person's `channel.update`
+      // is the editor's save, taken only as its own strict frame (`restore_masks`): the frame
+      // of an agent's update, which is written as it is, is never taken from a person.
       const person = hub.command(tool, 'eng-1', { args: frame() });
       expect(await result(person), tool).toMatchObject({
         status: 'refused',
-        reason: 'tool_not_allowed',
+        reason: tool === 'channel.update' ? 'bad_args' : 'tool_not_allowed',
       });
+      // And the save's frame is never taken from an agent.
+      if (tool === 'channel.update') {
+        const agent = hub.command(tool, 'eng-1', {
+          args: { ...frame(), restore_masks: true },
+          issued_by: 'agent',
+        });
+        expect(await result(agent), tool).toMatchObject({ status: 'refused', reason: 'bad_args' });
+      }
       for (const args of [
         {},
         { ...frame(), override: true },
@@ -1235,7 +1254,7 @@ describe('an agent\u2019s update of a channel\u2019s code and of a code template
         puts.map((p) => p.path),
         tool,
       ).toEqual([path]);
-      expect(puts[0], tool).toMatchObject({ query: '', contentType: 'application/json' });
+      expect(puts[0], tool).toMatchObject({ query: '', contentType: 'application/xml' });
       expect(JSON.stringify(answer)).not.toContain('// new');
     }
     expect(engine.definitions.get(A)).toMatchObject({ revision: 4 });
@@ -1275,6 +1294,134 @@ describe('an agent\u2019s update of a channel\u2019s code and of a code template
       });
       expect(engine.puts.length - from, tool).toBe(1);
     }
+  });
+});
+
+describe('a person’s save of a channel from the editor (M20 U5a)', () => {
+  const HELD = 'made-up-engine-held-pass-4471';
+  const TYPED = 'made-up-typed-pass-9925';
+  const MASK = '__FIVO_MASKED__';
+  const result = (id: string) => hub.waitFor('result', (r) => r.command_id === id);
+  const controls = async (controls_enabled: boolean, agent_control_level = 'off') =>
+    hub.setConfig([
+      await engineConfig('eng-1', { controls_enabled, agent_control_level }),
+      await engineConfig('eng-2'),
+    ]);
+  const connector = (metaDataId: number, name: string, password: string) => ({
+    metaDataId,
+    name,
+    transportName: 'SMTP Sender',
+    properties: { password },
+  });
+  const held = () => ({
+    name: 'made up',
+    description: 'old',
+    sourceConnector: { metaDataId: 0, name: 'sourceConnector', transportName: 'Channel Reader' },
+    destinationConnectors: { connector: [connector(1, 'One', HELD), connector(2, 'Two', HELD)] },
+  });
+  /** The editor's text: masked as the read masks it, with the person's changes. */
+  const edited = (change: (channel: ReturnType<typeof held>) => void = () => {}) => {
+    const channel = held();
+    for (const c of channel.destinationConnectors.connector) c.properties.password = MASK;
+    channel.description = 'new';
+    change(channel);
+    return JSON.stringify({ channel: { ...channel, id: A, revision: 1 } });
+  };
+  const frame = (definition: string, expected_revision = 3) => ({
+    channel_id: A,
+    definition,
+    expected_revision,
+    restore_masks: true,
+  });
+
+  it('restores every masked value from the engine, writes once, and answers the revisions only', async () => {
+    await running();
+    engine.definitions.set(A, { revision: 3, body: held() });
+    // No agent level is involved: a person's save needs only channel controls.
+    await controls(true, 'off');
+    const id = hub.command('channel.update', 'eng-1', {
+      args: frame(
+        edited((c) => (c.destinationConnectors.connector[1]!.properties.password = TYPED)),
+      ),
+    });
+    const answer = await result(id);
+    expect(answer).toMatchObject({
+      status: 'ok',
+      data: { revision_before: 3, revision_after: 4, restored: 1 },
+    });
+    expect(JSON.stringify(answer)).not.toContain(HELD);
+    expect(engine.puts).toHaveLength(1);
+    // M20: as XML, through the one write helper.
+    expect(engine.puts[0]).toMatchObject({
+      path: `/api/channels/${A}`,
+      query: '',
+      contentType: expect.stringContaining('application/xml'),
+    });
+    const put = sentJson(engine.puts[0]!.body) as {
+      channel: {
+        description: string;
+        destinationConnectors: { connector: { properties: { password: string } }[] };
+      };
+    };
+    expect(put.channel.description).toBe('new');
+    expect(put.channel.destinationConnectors.connector.map((c) => c.properties.password)).toEqual([
+      HELD,
+      TYPED,
+    ]);
+    expect(engine.puts[0]!.body).not.toContain(MASK);
+  });
+
+  it('refuses: controls off, another revision, a mask word with no source; nothing is written', async () => {
+    await running();
+    engine.definitions.set(A, { revision: 3, body: held() });
+    await controls(false, 'full');
+    const off = hub.command('channel.update', 'eng-1', { args: frame(edited()) });
+    expect(await result(off)).toMatchObject({ status: 'refused', reason: 'controls_disabled' });
+    await controls(true);
+    const moved = hub.command('channel.update', 'eng-1', { args: frame(edited(), 2) });
+    expect(await result(moved)).toMatchObject({ status: 'failed', reason: 'revision_moved' });
+    const renamed = hub.command('channel.update', 'eng-1', {
+      args: frame(edited((c) => (c.destinationConnectors.connector[0]!.name = 'Renamed'))),
+    });
+    expect(await result(renamed)).toMatchObject({
+      status: 'failed',
+      reason: 'mask_without_source',
+    });
+    // The route rule: a connector that keeps its masked password while a property that may
+    // decide where it travels changed. Refused with the connector's metaDataId, no write.
+    const elsewhere = hub.command('channel.update', 'eng-1', {
+      args: frame(
+        edited((c) =>
+          Object.assign(c.destinationConnectors.connector[1]!.properties, {
+            smtpHost: 'other.example.test',
+          }),
+        ),
+      ),
+    });
+    const routed = await result(elsewhere);
+    expect(routed).toMatchObject({
+      status: 'failed',
+      reason: 'secret_destination_changed',
+      data: { connectors: [2] },
+    });
+    expect(JSON.stringify(routed)).not.toContain(HELD);
+    expect(JSON.stringify(routed)).not.toContain('other.example.test');
+    expect(engine.puts).toHaveLength(0);
+    for (const args of [
+      {},
+      { ...frame(edited()), restore_masks: false },
+      { ...frame(edited()), override: true },
+    ]) {
+      const bad = hub.command('channel.update', 'eng-1', { args });
+      expect(await result(bad)).toMatchObject({ status: 'refused', reason: 'bad_args' });
+    }
+    // The inventory sync has no path to a save either.
+    const system = hub.command('channel.update', 'eng-1', {
+      args: frame(edited()),
+      issued_by: 'system',
+    });
+    expect((await result(system)).status).toBe('refused');
+    expect(engine.puts).toEqual([]);
   });
 });
 
@@ -1334,19 +1481,25 @@ describe('an agent\u2019s import of a new channel (M10 AC6b2b)', () => {
     expect(answer).toMatchObject({ status: 'ok' });
     expect(answer.data).toBeUndefined();
     expect(JSON.stringify(answer)).not.toContain(MARKER);
-    expect(engine.posts).toEqual([
+    // M20: the definition goes out as XML.
+    expect(engine.posts.map((post) => ({ ...post, body: sentJson(post.body) }))).toEqual([
       {
         path: '/api/channels',
         query: '',
-        contentType: 'application/json',
-        body: definitionOf(NEW),
+        contentType: 'application/xml',
+        body: asRead(JSON.parse(definitionOf(NEW))),
       },
     ]);
     const calls = engine.requests
       .slice(from)
       .filter((r) => r.path === `/api/channels/${NEW}` || r.path === '/api/channels')
       .map((r) => `${r.method} ${r.path}`);
-    expect(calls).toEqual([`GET /api/channels/${NEW}`, 'POST /api/channels']);
+    // M20: and one read after the POST, to see that the engine stored what was sent.
+    expect(calls).toEqual([
+      `GET /api/channels/${NEW}`,
+      'POST /api/channels',
+      `GET /api/channels/${NEW}`,
+    ]);
     // No deploy, no start, nothing else that changes the engine.
     expect(
       engine.requests.slice(from).filter((r) => /\/_(deploy|start|redeploy)/.test(r.path)),
@@ -1584,7 +1737,10 @@ describe('M20 U8a: an engine’s global scripts and configuration map', () => {
       args: { definition: stored, expected_sha256: current().mapSha },
     });
     expect(await result(id)).toMatchObject({ status: 'ok' });
-    expect(engine.puts.map((p) => [p.path, p.body])).toEqual([[MAP, stored]]);
+    // M20: the stored text goes out as XML.
+    expect(engine.puts.map((p) => [p.path, sentJson(p.body)])).toEqual([
+      [MAP, asRead(JSON.parse(stored))],
+    ]);
     expect(parseConfigurationMap(engine.settings.get(MAP))).toEqual([
       { key: 'db.url', value: 'made-up-older-value', comment: 'older' },
     ]);

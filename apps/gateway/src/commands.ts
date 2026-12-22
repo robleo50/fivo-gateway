@@ -9,20 +9,28 @@
  */
 import type { KeyObject } from 'node:crypto';
 import {
+  ChannelSaveError,
   ImportError,
   RollbackError,
+  runChannelSave,
   runChannelImport,
   runChannelRollback,
   runDefinitionUpdate,
   runSettingsRollback,
   runSettingsUpdate,
   SettingsError,
+  wireFailureCode,
 } from '@fivo/engine-connector';
 import type { UpdateTarget } from '@fivo/engine-connector';
 import type { ControlAction, EngineSession } from '@fivo/engine-connector';
 import {
   BACKUP_LIMITS,
   BACKUP_FIRST_TOOLS,
+  CHANNEL_SAVE_TOOL,
+  channelSaveArgsSchema,
+  REVISION_MOVED,
+  SECRET_DESTINATION_CHANGED,
+  SECRET_ROUTE_MAX_CONNECTORS,
   CONTROL_TOOLS,
   changeArgsSchemas,
   isChangeTool,
@@ -220,6 +228,8 @@ export class CommandRunner {
         outcome = await this.#rollback(command, command.engine_id);
       } else if (isEngineRollbackTool(command.tool) || isEngineUpdateTool(command.tool)) {
         outcome = await this.#settings(command, command.engine_id);
+      } else if (command.tool === CHANNEL_SAVE_TOOL && command.issued_by === undefined) {
+        outcome = await this.#save(command, command.engine_id);
       } else if (isUpdateTool(command.tool)) {
         outcome = await this.#update(command, command.engine_id);
       } else if (command.tool === IMPORT_TOOL) {
@@ -317,7 +327,7 @@ export class CommandRunner {
     // M10 AC2a: a live read. Its own checks: agent level, sensitive switch, arguments.
     if (isReadCommand(command.tool)) {
       if (deps.reads === undefined) return refuse('tool_not_allowed');
-      const refused = deps.reads.check(engine, command.tool, command.args);
+      const refused = deps.reads.check(engine, command.tool, command.args, command.issued_by);
       return refused === undefined ? { command } : refuse(refused);
     }
     // M10 AC5: a backup. An agent's: the checks of a read (agent level above off, arguments).
@@ -348,8 +358,17 @@ export class CommandRunner {
       if (!engineRollbackArgsSchema.safeParse(command.args).success) return refuse('bad_args');
       return { command };
     }
+    // M20 U5a: a person's save of a channel from the editor: `channel.update` with no issuer
+    // marker. Only where controls are on (a person needs no agent level), and only as the
+    // save's own strict frame (`restore_masks: true`): the frame of an agent's update, which
+    // is written as it is, is never taken from a person.
+    if (command.tool === CHANNEL_SAVE_TOOL && command.issued_by === undefined) {
+      if (!engine.controls_enabled) return refuse('controls_disabled');
+      if (!channelSaveArgsSchema.safeParse(command.args).success) return refuse('bad_args');
+      return { command };
+    }
     // M10 AC6b2a: an agent's update of a channel's code or of a code template. Never a
-    // person's (no person has a path to them): only a command marked as an agent's, only
+    // person's (a person's save of a channel is the branch above): only a command marked as an agent's, only
     // where controls are on, only at or under the engine's level in the signed config (tier
     // 3: change or full), and the frame's arguments are strict (a rollback's frame).
     if (isUpdateTool(command.tool)) {
@@ -454,7 +473,8 @@ export class CommandRunner {
       // A fixed code only: an error here could otherwise carry engine text.
       const code = error instanceof RollbackError ? error.code : 'engine_error';
       log.warn('rollback.failed', { command_id: command.id, code });
-      return { status: 'failed', reason: code };
+      // M20: `forbidden_character` and `stored_differs` travel as the nearest wire code.
+      return { status: 'failed', reason: wireFailureCode(code) };
     } finally {
       this.#deps.afterControl(engineId);
     }
@@ -516,7 +536,7 @@ export class CommandRunner {
       // A fixed code only: an error here could otherwise carry engine text.
       const code = error instanceof RollbackError ? error.code : 'engine_error';
       log.warn('update.failed', { command_id: command.id, code });
-      return { status: 'failed', reason: code };
+      return { status: 'failed', reason: wireFailureCode(code) };
     } finally {
       this.#deps.afterControl(engineId);
     }
@@ -529,6 +549,70 @@ export class CommandRunner {
       return { status: 'failed', reason: UPDATE_CONFLICT };
     }
     return { status: 'ok' };
+  }
+
+  /**
+   * M20 U5a: a person's save of a channel from the editor (engine-connector channel-save.ts).
+   * The frame's definition is the editor's: masked as `read.channel_definition` masked it. The
+   * engine's current definition is read here; another revision than the one the person edited
+   * ends `failed revision_moved` and nothing is sent; every value that still holds the mask
+   * word is put back from the engine's definition; a mask word with no source ends
+   * `failed mask_without_source` before any write. The PUT is sent once, with no query (never
+   * `override`), never retried. Neither definition is logged, put in a result or on disk:
+   * the result carries the two revisions and a count.
+   */
+  async #save(
+    command: CommandBody,
+    engineId: string,
+  ): Promise<Omit<Payload<'result'>, 'command_id' | 'at'>> {
+    // The check again, where the call is made: never an agent's, never the sync's.
+    if (command.issued_by !== undefined) return { status: 'refused', reason: 'tool_not_allowed' };
+    const { hubNow, log } = this.#deps;
+    const session = this.#deps.session(engineId);
+    if (session === undefined) return { status: 'failed', reason: 'engine_not_ready' };
+    const args = channelSaveArgsSchema.safeParse(command.args);
+    if (!args.success) return { status: 'refused', reason: 'bad_args' };
+    if (this.#cancelled.has(command.id)) return { status: 'cancelled' };
+    // Commands that change an engine never run late.
+    if (command.deadline <= hubNow()) return { status: 'refused', reason: 'deadline_passed' };
+    let answer;
+    try {
+      answer = await runChannelSave(
+        session,
+        args.data.channel_id,
+        args.data.definition,
+        { maxDefinitionBytes: BACKUP_LIMITS.maxDefinitionBytes },
+        args.data.expected_revision,
+      );
+    } catch (error) {
+      // A fixed code only: an error here could otherwise carry engine text.
+      const code = error instanceof ChannelSaveError ? error.code : 'engine_error';
+      log.warn('save.failed', { command_id: command.id, code });
+      // The route rule names the connectors whose secrets must be typed again: their
+      // `metaDataId` only, never a property's value.
+      if (error instanceof ChannelSaveError && code === SECRET_DESTINATION_CHANGED) {
+        return {
+          status: 'failed',
+          reason: code,
+          data: { connectors: error.connectors.slice(0, SECRET_ROUTE_MAX_CONNECTORS) },
+        };
+      }
+      return { status: 'failed', reason: code };
+    } finally {
+      this.#deps.afterControl(engineId);
+    }
+    if (!answer.updated) {
+      log.warn('save.failed', { command_id: command.id, code: REVISION_MOVED });
+      return { status: 'failed', reason: REVISION_MOVED };
+    }
+    return {
+      status: 'ok',
+      data: {
+        revision_before: answer.revision,
+        revision_after: answer.revisionAfter,
+        restored: answer.restored,
+      },
+    };
   }
 
   /**
@@ -598,7 +682,7 @@ export class CommandRunner {
             : error.code
           : 'engine_error';
       log.warn(event, { command_id: command.id, code });
-      return { status: 'failed', reason: code };
+      return { status: 'failed', reason: wireFailureCode(code) };
     } finally {
       this.#deps.afterControl(engineId);
     }
@@ -639,7 +723,7 @@ export class CommandRunner {
       // A fixed code only: an error here could otherwise carry engine text.
       const code = error instanceof ImportError ? error.code : 'engine_error';
       log.warn('import.failed', { command_id: command.id, code });
-      return { status: 'failed', reason: code };
+      return { status: 'failed', reason: wireFailureCode(code) };
     } finally {
       this.#deps.afterControl(engineId);
     }

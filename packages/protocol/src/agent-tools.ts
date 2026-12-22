@@ -41,6 +41,9 @@ import {
 // enrollment, a command's result, an audit hash or digest, an e-mail address or a token.
 
 /** The limits of every agent read, in one place (M7 note, question 3). */
+/** M20: the most restarts one answer of fivo_engine_history holds. */
+export const AGENT_RESTARTS_PAGE = 50;
+
 export const AGENT_READ_LIMITS = {
   /** Rows a page holds when `limit` is left out. */
   defaultPageSize: 50,
@@ -523,6 +526,11 @@ export const AgentToolInputSchemas = {
     to: Time.optional(),
     limit,
     cursor,
+    /**
+     * M20: only restarts older than this time (the `restartsNextBefore` of the answer
+     * before). It pages `restarts` alone; `cursor` and the other lists are untouched.
+     */
+    restartsBefore: Time.optional(),
   }),
   fivo_list_gateways: z.strictObject({
     organizationId,
@@ -672,6 +680,11 @@ export const AgentToolOutputSchemas = {
       channelsByState: z.array(StateCount),
       counterTotals: CounterTotals,
       inventory: StoredInventory,
+      /**
+       * M20: the newest start of the engine that Fivo recorded from the engine's own event
+       * log, in the engine's own time. Null when none is recorded.
+       */
+      lastStartedAt: Time.nullable(),
     }),
   }),
   fivo_list_channels: z.strictObject({ channels: z.array(AgentChannel), nextCursor: NextCursor }),
@@ -835,6 +848,25 @@ export const AgentToolOutputSchemas = {
       }),
     ),
     nextCursor: NextCursor,
+    /**
+     * M20: the engine's restarts in the range, newest first, at most
+     * AGENT_RESTARTS_PAGE, worked out from the stored lifecycle facts. The same on every
+     * page of `cursor`. `startedAt` null: the engine said it was stopping and has not
+     * started since. Times of a confirmed restart are the engine's own.
+     */
+    restarts: z.array(
+      z.strictObject({
+        stoppedAt: Time.nullable(),
+        startedAt: Time.nullable(),
+        readyAt: Time.nullable(),
+        versionBefore: Text.nullable(),
+        versionAfter: Text.nullable(),
+        cause: z.enum(['clean', 'unexpected', 'unknown']),
+        confidence: z.enum(['confirmed', 'possible']),
+      }),
+    ),
+    /** Send it as `restartsBefore` for the next restarts; null when there are no more. */
+    restartsNextBefore: Time.nullable(),
   }),
   /** By gateway id. Revoked gateways are listed too; they never carry a label. */
   fivo_list_gateways: z.strictObject({

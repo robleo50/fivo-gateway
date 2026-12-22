@@ -1,0 +1,20 @@
+<codeTemplate version="4.5.2">
+  <id>0a000000-0000-4000-8000-0000000000c1</id>
+  <name>made-up recorded template</name>
+  <revision>1</revision>
+  <lastModified>
+    <time>1797909100440</time>
+    <timezone>Etc/UTC</timezone>
+  </lastModified>
+  <contextSet>
+    <delegate>
+      <contextType>GLOBAL_DEPLOY</contextType>
+      <contextType>SOURCE_FILTER_TRANSFORMER</contextType>
+    </delegate>
+  </contextSet>
+  <properties class="com.mirth.connect.model.codetemplates.BasicCodeTemplateProperties">
+    <type>FUNCTION</type>
+    <code>/* made up “quoted” Łódź é – 日 👍 */
+function madeUpRecorded() { return 1; }</code>
+  </properties>
+</codeTemplate>

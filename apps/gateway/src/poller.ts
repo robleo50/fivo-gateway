@@ -36,6 +36,13 @@ interface EngineState {
   version: string | null;
   /** True when the poll that just ran found a reason to ask for a facts pass. */
   wantFacts: boolean;
+  /**
+   * M20: the poll that just ran found a reason to ask for an access pass; `since` is set
+   * when every deployed channel showed a new deployed date (the time of the poll before).
+   */
+  wantAccess?: { since: number | undefined } | undefined;
+  /** M20: the deployed date of each deployed channel at the last poll that answered, and when. */
+  deployed?: { dates: Map<string, number>; at: number } | undefined;
   seq: number;
   timer: NodeJS.Timeout | undefined;
   busy: Promise<void>;
@@ -66,6 +73,32 @@ export interface PollerDeps {
    * for; a failure is logged with the engine id only.
    */
   requestFacts?: (engineId: string) => Promise<void>;
+  /**
+   * M20 engine lifecycle, only for an engine whose signed config has `lifecycle_events`:
+   * asks for one access pass of the engine, at most once per poll, when the engine answered
+   * again after a failed poll, its version changed, or every deployed channel (two at
+   * least) shows another deployed date than at the poll before. In that last case
+   * `allRedeployedSince` is when the poll before ran. Never on the first poll after a
+   * start; called after the poll's own frames went out and not waited for.
+   */
+  requestAccess?: (engineId: string, allRedeployedSince: number | undefined) => Promise<void>;
+}
+
+/**
+ * M20: true when every channel that is deployed now (two at least) was deployed at the poll
+ * before as well and shows another deployed date. One channel or some channels deployed
+ * again, a new channel, or an engine that had fewer than two deployed never count.
+ */
+export function allRedeployed(
+  before: ReadonlyMap<string, number> | undefined,
+  now: ReadonlyMap<string, number>,
+): boolean {
+  if (before === undefined || now.size < 2) return false;
+  for (const [id, date] of now) {
+    const was = before.get(id);
+    if (was === undefined || was === date) return false;
+  }
+  return true;
 }
 
 /** The longest version text kept, sent and logged (the health schema's limit). */
@@ -163,6 +196,7 @@ export class Poller {
     state.busy = state.busy
       .then(() => this.#poll(engineId, state, snapshot))
       .then(() => this.#askFacts(engineId, state))
+      .then(() => this.#askAccess(engineId, state))
       .then(() => this.#after(engineId, state))
       .catch(() => undefined);
     return state.busy;
@@ -185,6 +219,20 @@ export class Poller {
     const failed = (): void => log.warn('facts.request_failed', { engine_id: engineId });
     try {
       void requestFacts(engineId).catch(failed);
+    } catch {
+      failed();
+    }
+  }
+
+  /** M20: asks for the access pass the poll that just ended wanted. Never waited for. */
+  #askAccess(engineId: string, state: EngineState): void {
+    const want = state.wantAccess;
+    state.wantAccess = undefined;
+    const { requestAccess, log } = this.#deps;
+    if (want === undefined || requestAccess === undefined) return;
+    const failed = (): void => log.warn('access.request_failed', { engine_id: engineId });
+    try {
+      void requestAccess(engineId, want.since).catch(failed);
     } catch {
       failed();
     }
@@ -219,7 +267,9 @@ export class Poller {
     const began = Date.now();
     state.last = { statuses: undefined, tookMs: 0, snapshot };
     state.wantFacts = false;
+    state.wantAccess = undefined;
     let versionChanged = false;
+    let redeployedSince: number | undefined;
     try {
       if (session === undefined) throw new Error('no session');
       const statuses = await session.channelStatuses();
@@ -233,6 +283,17 @@ export class Poller {
         ]),
       );
       state.last.statuses = statuses;
+      if (state.config.lifecycle_events === true) {
+        const dates = new Map<string, number>();
+        for (const status of statuses) {
+          const time = status.deployedDate?.time;
+          if (typeof time === 'number') dates.set(status.channelId, time);
+        }
+        if (allRedeployed(state.deployed?.dates, dates)) redeployedSince = state.deployed?.at;
+        state.deployed = { dates, at: now() };
+      } else {
+        state.deployed = undefined;
+      }
     } catch (error) {
       code = failureCode(error);
     }
@@ -250,6 +311,12 @@ export class Poller {
     // what the engine holds may have changed, so its facts are asked for now.
     const recovered = health.reachable && state.known && !state.health.reachable;
     state.wantFacts = recovered || versionChanged;
+    if (
+      state.config.lifecycle_events === true &&
+      (recovered || versionChanged || redeployedSince !== undefined)
+    ) {
+      state.wantAccess = { since: redeployedSince };
+    }
     state.health = health;
 
     const changed: ChannelState[] = [];

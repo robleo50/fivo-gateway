@@ -31,6 +31,7 @@ import { CommandRunner } from '../src/commands';
 import type { Logger } from '../src/log';
 import { ReadRunner, agentControlLevel } from '../src/reads';
 import { StateDir } from '../src/state';
+import { channelAnswer } from '../../../packages/engine-connector/test/helpers/definition-xml';
 
 const FIXTURES = path.resolve(
   import.meta.dirname,
@@ -80,14 +81,29 @@ function fakeSession(options: FakeOptions = {}) {
       calls.push({ id: entry.id, spec });
       const override = options.override?.[entry.id];
       if (override !== undefined)
-        return { call: entry, status: override.status, body: override.body };
+        // M20: a definition is read as XML; an override gives its JSON form.
+        return {
+          call: entry,
+          status: override.status,
+          body: entry.accept === 'application/xml' ? channelAnswer(override.body) : override.body,
+        };
       if (options.recorded && RECORDED[entry.id] !== undefined) {
-        return { call: entry, status: 200, body: recordedBody(entry.id) };
+        const recorded = recordedBody(entry.id);
+        // M20: a channel is read as XML; the fixtures here are its JSON form.
+        return {
+          call: entry,
+          status: 200,
+          body: entry.accept === 'application/xml' ? channelAnswer(recorded) : recorded,
+        };
       }
       const fixture = SYNTHETIC.calls[entry.id];
       if (fixture === undefined) return { call: entry, status: 404, body: '' };
       const body = typeof fixture.body === 'string' ? fixture.body : JSON.stringify(fixture.body);
-      return { call: entry, status: fixture.status, body };
+      return {
+        call: entry,
+        status: fixture.status,
+        body: entry.accept === 'application/xml' ? channelAnswer(body) : body,
+      };
     },
   };
   return { session: session as unknown as EngineSession, calls };
@@ -159,15 +175,20 @@ async function read(
 }
 
 describe('the read catalogue', () => {
-  it('names the same 23 reads in the protocol and in the connector', () => {
-    expect(READ_COMMANDS).toHaveLength(23);
+  it('names the same 24 reads in the protocol and in the connector (23 MCP tools; M20 U7a adds read.message_attachment, which has none)', () => {
+    expect(READ_COMMANDS).toHaveLength(24);
     expect([...READ_COMMANDS].sort()).toEqual([...READ_NAMES].sort());
     expect(ENGINE_READS.map((entry) => entry.tool)).toHaveLength(23);
     expect(new Set(ENGINE_READS.map((entry) => entry.tool)).size).toBe(23);
-    // M20 U3a: read.channel_definition has its own tests (channel-definition.test.ts).
-    expect([...RUNS.map(([command]) => command), 'read.channel_definition'].sort()).toEqual(
-      [...READ_COMMANDS].sort(),
-    );
+    // M20 U3a: read.channel_definition has its own tests (channel-definition.test.ts); M20 U7a:
+    // read.message_attachment has its own (message-content.test.ts).
+    expect(
+      [
+        ...RUNS.map(([command]) => command),
+        'read.channel_definition',
+        'read.message_attachment',
+      ].sort(),
+    ).toEqual([...READ_COMMANDS].sort());
   });
 });
 
@@ -539,7 +560,11 @@ describe('each read, from fixtures', () => {
     );
     expect(codes).not.toContain('no_recent_traffic:-');
     const content = (await read('read.message_content', { channel_id: CH, message_id: 9 })).data;
-    expect(content.parts.map((p: { kind: string }) => p.kind)).toEqual(['raw', 'encoded']);
+    // M20 U7a: every connector message, its stored stages by name.
+    expect(content.connectors[0].stages.map((p: { stage: string }) => p.stage)).toEqual([
+      'raw',
+      'encoded',
+    ]);
   });
 
   it('map keys (AC2b): identifiers and credential-shaped pieces are masked on the gateway', async () => {

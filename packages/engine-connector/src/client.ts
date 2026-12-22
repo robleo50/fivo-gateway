@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import http from 'node:http';
 import type { IncomingHttpHeaders } from 'node:http';
 import type { TLSSocket } from 'node:tls';
@@ -10,6 +11,11 @@ export interface MirthResponse {
   status: number;
   headers: IncomingHttpHeaders;
   body: string;
+  /**
+   * M20: true when an XML answer was not UTF-8. `body` is then empty: bytes that cannot be
+   * read are never turned into text with replacement characters.
+   */
+  malformedText?: true;
   /** TLS handshake and pin check. */
   connectMs: number;
   /** From sending the request to the end of the response. */
@@ -171,11 +177,14 @@ export class MirthClient {
           response.on('error', () => fail('response error'));
           response.on('end', () => {
             socket.destroy();
+            const bytes = Buffer.concat(chunks);
+            const malformed = call.accept === 'application/xml' && !isUtf8(bytes);
             resolve({
               call,
               status: response.statusCode ?? 0,
               headers: response.headers,
-              body: Buffer.concat(chunks).toString('utf8'),
+              body: malformed ? '' : bytes.toString('utf8'),
+              ...(malformed ? { malformedText: true as const } : {}),
               connectMs,
               responseMs: performance.now() - sendStart,
             });
@@ -209,10 +218,9 @@ class PinnedAgent extends http.Agent {
 const CONTENT_TYPES = {
   'login-form': 'application/x-www-form-urlencoded',
   'channel-xml': 'application/xml',
-  'channel-json': 'application/json',
-  'code-template-json': 'application/json',
-  'global-scripts-json': 'application/json',
-  'configuration-map-json': 'application/json',
+  'code-template-xml': 'application/xml',
+  'global-scripts-xml': 'application/xml',
+  'configuration-map-xml': 'application/xml',
   'message-text': 'text/plain',
   'connector-map-xml': 'application/xml',
   'tls-store-json': 'application/json',

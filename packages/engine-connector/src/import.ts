@@ -2,12 +2,14 @@
  * M10 AC6b2b: an agent's import of a new channel (D-81, D-86).
  *
  * Two calls, both on the runtime allow-list: `GET /api/channels/{id}` (the backup's read) and
- * `POST /api/channels` with no query and the definition as JSON, as the engine's OpenAPI
+ * `POST /api/channels` with no query and the definition as XML (M20,
+ * writes/definition-write.ts), as the engine's OpenAPI
  * document (Mirth 4.5.2, `createChannel`) describes it: no parameter at all, the Channel as
  * the body, a boolean as the answer. The GET must answer 404: the engine has no channel with
  * that id. Any other answer ends `channel_exists` and nothing is posted, so an import can
  * never overwrite a channel. The POST is sent once and never retried. Nothing here deploys
- * or starts the channel.
+ * or starts the channel. M20: after a POST the engine took, the channel is read once and
+ * compared with what was sent; a difference ends `stored_differs`, and nothing is written again.
  *
  * Nothing here logs, and no error carries any part of a definition or of the engine's answer:
  * a fixed code only.
@@ -15,9 +17,18 @@
 import { BACKUP_CATALOGUE, READ_CALLS } from './read-calls';
 import { channelCodePieces, channelOf } from './reads/channel';
 import type { CodePiece } from './reads/channel';
+import { DEFINITION_MASK } from './reads/definition';
 import { MASK } from './reads/mask';
 import { isObj, str } from './reads/mirth-json';
+import { ReadError } from './reads/run';
 import type { ReadTransport } from './reads/run';
+import { fetchChannelDefinition } from './reads/definition-read';
+import {
+  DefinitionWriteError,
+  definitionWriteXml,
+  sendDefinition,
+  storedDiffers,
+} from './writes/definition-write';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -59,7 +70,18 @@ export function readChannelDefinition(text: string): ChannelDefinitionFacts {
   return { id: id.toLowerCase(), pieces };
 }
 
-export type ImportErrorCode = 'channel_exists' | 'bad_definition' | 'engine_error' | 'bad_answer';
+export type ImportErrorCode =
+  | 'channel_exists'
+  | 'bad_definition'
+  | 'engine_error'
+  | 'bad_answer'
+  /** M20: the definition holds a character XML 1.0 forbids. Nothing was sent. */
+  | 'forbidden_character'
+  /** M20: the engine took the channel, and the read after it shows another definition. */
+  | 'stored_differs';
+
+/** The largest definition an import writes and reads back: the backup limit. */
+export const IMPORT_MAX_DEFINITION_BYTES = 3 * 1024 * 1024;
 
 /** An import that could not be sent or whose answer is not understood. A fixed code only. */
 export class ImportError extends Error {
@@ -94,13 +116,32 @@ export async function runChannelImport(
   transport: ReadTransport,
   channelId: string,
   definition: string,
+  maxBytes: number = IMPORT_MAX_DEFINITION_BYTES,
 ): Promise<{ created: boolean }> {
   const id = channelId.toLowerCase();
   const facts = readChannelDefinition(definition);
   // A definition for another id, one that is not a channel, or one that holds the mask word
   // (a masked read sent back) is never posted.
-  if (facts.problem !== undefined || facts.id !== id || definition.includes(MASK)) {
+  if (
+    facts.problem !== undefined ||
+    facts.id !== id ||
+    definition.includes(MASK) ||
+    // M20 U5a: the definition read's mask word too.
+    definition.includes(DEFINITION_MASK)
+  ) {
     throw new ImportError('bad_definition');
+  }
+  const refused = (error: unknown): never => {
+    if (error instanceof DefinitionWriteError) {
+      throw new ImportError(error.code === 'too_large' ? 'bad_definition' : error.code);
+    }
+    throw error;
+  };
+  // Before any call: a definition that cannot be written as XML reads nothing and posts nothing.
+  try {
+    definitionWriteXml('create-channel', definition, { maxBytes });
+  } catch (error) {
+    refused(error);
   }
   // New only: the engine must say it has no channel with this id. Anything but a 404 (a
   // channel, an error, an answer that is not understood) posts nothing.
@@ -112,13 +153,25 @@ export async function runChannelImport(
   if (read.status !== 404) throw new ImportError('channel_exists');
 
   // No query: the engine's document offers none for this call. Sent once.
-  const response = await transport.call({
-    method: 'POST',
-    path: '/api/channels',
-    body: { kind: 'channel-json', text: definition },
-  });
+  const response = await sendDefinition(transport, { call: 'create-channel' }, definition, {
+    maxBytes,
+  }).catch(refused);
   if (response.status !== 200) throw new ImportError('engine_error');
   const created = createdOf(response.body);
   if (created === undefined) throw new ImportError('bad_answer');
+  if (!created) return { created };
+  // M20: what the engine holds now must be what was sent. Never written again.
+  let stored: string;
+  try {
+    const after = await fetchChannelDefinition(transport, id, maxBytes);
+    if (after.kind !== 'ok') throw new ImportError('bad_answer');
+    stored = after.json;
+  } catch (error) {
+    if (error instanceof ReadError) {
+      throw new ImportError(error.code === 'engine_error' ? 'engine_error' : 'bad_answer');
+    }
+    throw error;
+  }
+  if (storedDiffers('channel', response.sent, stored)) throw new ImportError('stored_differs');
   return { created };
 }

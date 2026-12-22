@@ -14,7 +14,10 @@ import {
   systemStatsResponseSchema,
 } from './contract';
 import type { ChannelStatistics, DashboardStatus, SystemStats } from './contract';
+import { READ_CALLS } from './read-calls';
+import { fetchChannelDefinition } from './reads/definition-read';
 import { channelModifiedTimesOf, channelRevisionOf } from './reads/deployment';
+import { ReadError } from './reads/errors';
 import {
   INITIAL_STATE_VALUES,
   RuntimeAllowList,
@@ -333,21 +336,33 @@ export class EngineSession {
    * or one without a revision, is a `bad_answer`.
    */
   async channelRevision(channelId: string, maxBytes: number): Promise<number | undefined> {
-    const response = await this.call({ method: 'GET', path: `/api/channels/${channelId}` });
-    if (response.status === 404) return undefined;
-    if (response.status !== 200) {
-      throw new EngineCallError('unexpected_status', response.call.id, response.status);
-    }
-    let revision: number | undefined;
+    // M20: read as XML and converted (definition-read.ts); never the engine's JSON form.
+    const call = READ_CALLS.channel.id;
+    let status: number | undefined;
+    let read;
     try {
-      if (Buffer.byteLength(response.body, 'utf8') > maxBytes) throw new Error('too large');
-      revision = channelRevisionOf(JSON.parse(response.body));
-    } catch {
-      revision = undefined;
+      read = await fetchChannelDefinition(
+        {
+          call: async (spec) => {
+            const response = await this.call(spec);
+            status = response.status;
+            return response;
+          },
+        },
+        channelId,
+        maxBytes,
+      );
+    } catch (error) {
+      if (!(error instanceof ReadError)) throw error;
+      throw new EngineCallError(
+        error.code === 'engine_error' ? 'unexpected_status' : 'bad_answer',
+        call,
+        status,
+      );
     }
-    if (revision === undefined) {
-      throw new EngineCallError('bad_answer', response.call.id, response.status);
-    }
+    if (read.kind === 'not_found') return undefined;
+    const revision = read.kind === 'ok' ? channelRevisionOf(read.value) : undefined;
+    if (revision === undefined) throw new EngineCallError('bad_answer', call, status);
     return revision;
   }
 

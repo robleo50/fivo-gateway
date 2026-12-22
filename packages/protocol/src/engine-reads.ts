@@ -59,6 +59,11 @@ export const READ_FAILURE_CODES = [
   'not_installed',
   /** M20 U3a: `read.channel_definition` only: the definition is over BACKUP_LIMITS. */
   'definition_too_large',
+  /**
+   * M20 U7a: `read.message_content` and `read.message_attachment` only: the message, or the
+   * attachment, is over CONTENT_LIMITS. Nothing is cut: the whole answer or this code.
+   */
+  'content_too_large',
 ] as const;
 export type ReadFailureCode = (typeof READ_FAILURE_CODES)[number];
 
@@ -87,6 +92,103 @@ export const MESSAGE_STATUSES = [
   'QUEUED',
   'ERROR',
   'PENDING',
+] as const;
+
+/**
+ * M20 U7a: the stored stages of one connector message, engine-neutral spelling (Mirth: raw,
+ * processedRaw, transformed, encoded, sent, response, responseTransformed, processedResponse).
+ */
+export const MESSAGE_CONTENT_STAGES = [
+  'raw',
+  'processed_raw',
+  'transformed',
+  'encoded',
+  'sent',
+  'response',
+  'response_transformed',
+  'processed_response',
+] as const;
+export type MessageContentStage = (typeof MESSAGE_CONTENT_STAGES)[number];
+
+/** M20 U7a: the maps of one connector message. */
+export const MESSAGE_CONTENT_MAPS = ['source', 'connector', 'channel', 'response'] as const;
+/** M20 U7a: the error texts of one connector message. */
+export const MESSAGE_CONTENT_ERRORS = ['processing', 'postprocessor', 'response'] as const;
+
+/**
+ * M20 U7a: what a content search of `read.message_list` may search, as OIE's message browser
+ * offers it: each stage, each map and each error text.
+ */
+export const CONTENT_SEARCH_TYPES = [
+  ...MESSAGE_CONTENT_STAGES,
+  'source_map',
+  'connector_map',
+  'channel_map',
+  'response_map',
+  'processing_error',
+  'postprocessor_error',
+  'response_error',
+] as const;
+export type ContentSearchType = (typeof CONTENT_SEARCH_TYPES)[number];
+
+/** M20 U7a: the operators of a custom metadata criterion, as Mirth's filter takes them. */
+export const METADATA_SEARCH_OPERATORS = [
+  '=',
+  '!=',
+  '<',
+  '<=',
+  '>',
+  '>=',
+  'CONTAINS',
+  'DOES NOT CONTAIN',
+  'STARTS WITH',
+  'DOES NOT START WITH',
+  'ENDS WITH',
+  'DOES NOT END WITH',
+] as const;
+
+/**
+ * M20 U7a: the limits of the content reads. One reply of the gateway link is one frame of at
+ * most 4 MiB (api gateway/routes.ts maxPayload), so a content reply is held to the backup's
+ * result limit (engine-backups.ts BACKUP_LIMITS.maxResultBytes); over it the read fails with
+ * `content_too_large` and nothing is cut. The engine's own answer may be bigger than other
+ * answers (XML escaping, base64), up to maxAnswerBytes.
+ */
+export const CONTENT_LIMITS = {
+  maxResultBytes: BACKUP_LIMITS.maxResultBytes,
+  maxAnswerBytes: 16 * 1024 * 1024,
+  /** A search text, a metadata column name and value. */
+  maxSearchChars: 500,
+} as const;
+
+/** Mirth's attachment ids: UUIDs, or the ids of an attachment handler (letters, digits, dashes). */
+const attachmentId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/);
+/**
+ * A search text: 1 to 500 characters, no control character. The same pattern as the gateway's
+ * own allow-list (`SEARCH_TEXT` in packages/engine-connector/src/read-calls.ts), so a text it
+ * would refuse is refused here as invalid input (400) and never reaches the gateway (where it
+ * was a failed read, 503).
+ */
+export const CONTENT_SEARCH_TEXT_PATTERN = /^[^\p{Cc}]{1,500}$/u;
+/** The value of a custom metadata criterion: as a search text, and it may be empty. */
+export const CONTENT_SEARCH_VALUE_PATTERN = /^[^\p{Cc}]{0,500}$/u;
+const searchText = z
+  .string()
+  .min(1)
+  .max(CONTENT_LIMITS.maxSearchChars)
+  .regex(CONTENT_SEARCH_TEXT_PATTERN);
+
+/**
+ * M20 U7a: the content search fields of `read.message_list`. Only a named content viewer's
+ * route sends them (never an agent, never the plain people's read route), only to a gateway
+ * of the `message_content` release; their text is never logged and only a keyed hash
+ * (HMAC-SHA-256) of it is audited.
+ */
+export const MESSAGE_LIST_CONTENT_SEARCH_FIELDS = [
+  'text_search',
+  'text_search_regex',
+  'content_search',
+  'metadata_search',
 ] as const;
 
 /** The scripts of a channel that `read.channel_code` can return. */
@@ -167,15 +269,28 @@ export const readArgsSchemas = {
   'read.global_map': z.strictObject({}),
   'read.channel_map': z.strictObject({ channel_id: uuid }),
   'read.analyze_channel': z.strictObject({ channel_id: uuid }),
+  /**
+   * M20 U7a: one message with every connector message (or the one `meta_data_id` names),
+   * every stored stage, the maps, the error texts and the attachment list (no bytes).
+   */
   'read.message_content': z.strictObject({
     channel_id: uuid,
     message_id: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
-    meta_data_id: metaDataId.default(0),
+    meta_data_id: metaDataId.optional(),
+  }),
+  /** M20 U7a: the bytes of one attachment of one message, base64. */
+  'read.message_attachment': z.strictObject({
+    channel_id: uuid,
+    message_id: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+    attachment_id: attachmentId,
   }),
   'read.channel_definition': z.strictObject({ channel_id: uuid }),
   /**
-   * M20 U6: one page of a channel's messages, metadata only. Filters are system fields only:
-   * there is no free-text, content or custom metadata search argument of any kind.
+   * M20 U6: one page of a channel's messages, metadata only. M20 U7a adds OIE's content search
+   * (MESSAGE_LIST_CONTENT_SEARCH_FIELDS): a text over all content (optionally a regular
+   * expression), one text over chosen content types, and one custom metadata criterion. The
+   * answer stays metadata only either way. Mirth takes one value per query key here, so one
+   * text per search and one metadata criterion.
    */
   'read.message_list': z
     .strictObject({
@@ -188,6 +303,31 @@ export const readArgsSchemas = {
       max_message_id: messageId.optional(),
       limit: page.default(READ_LIMITS.defaultPage),
       offset: z.number().int().min(0).max(READ_LIMITS.maxOffset).default(0),
+      text_search: searchText.optional(),
+      text_search_regex: z.boolean().optional(),
+      content_search: z
+        .strictObject({
+          types: z
+            .array(z.enum(CONTENT_SEARCH_TYPES))
+            .min(1)
+            .max(CONTENT_SEARCH_TYPES.length)
+            .refine((types) => new Set(types).size === types.length, {
+              message: 'each type once',
+            }),
+          text: searchText,
+        })
+        .optional(),
+      metadata_search: z
+        .strictObject({
+          column: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/),
+          operator: z.enum(METADATA_SEARCH_OPERATORS),
+          value: z.string().max(CONTENT_LIMITS.maxSearchChars).regex(CONTENT_SEARCH_VALUE_PATTERN),
+        })
+        .optional(),
+    })
+    .refine((args) => args.text_search_regex !== true || args.text_search !== undefined, {
+      message: 'text_search_regex needs text_search',
+      path: ['text_search_regex'],
     })
     .refine(
       (args) =>
@@ -208,9 +348,8 @@ export const readArgsSchemas = {
 export type ReadCommand = keyof typeof readArgsSchemas;
 export type ReadArgs<T extends ReadCommand> = z.output<(typeof readArgsSchemas)[T]>;
 
-/** The catalogue: MCP tool name, read command, tier, and whether the engine must enable it. */
-export interface EngineReadEntry {
-  tool: string;
+/** One read command: its tier, whether the engine must enable it, its gateway release. */
+export interface ReadEntry {
   command: ReadCommand;
   tier: 0 | 2;
   sensitive?: SensitiveRead;
@@ -220,6 +359,11 @@ export interface EngineReadEntry {
    * gateway that reports an older version (or no three-number version).
    */
   minGatewayFeature?: GatewayFeature;
+}
+
+/** The catalogue of the MCP read tools: the tool name of each read command. */
+export interface EngineReadEntry extends ReadEntry {
+  tool: string;
 }
 
 export const ENGINE_READS: readonly EngineReadEntry[] = [
@@ -248,11 +392,16 @@ export const ENGINE_READS: readonly EngineReadEntry[] = [
   { tool: 'fivo_get_global_map', command: 'read.global_map', tier: 2 },
   { tool: 'fivo_get_channel_map', command: 'read.channel_map', tier: 2 },
   { tool: 'fivo_analyze_channel', command: 'read.analyze_channel', tier: 0 },
+  // M10's name, kept so a call to it is refused with its sentence and audited. No agent ever
+  // gets content: an agent cannot be a named content viewer (D-155; M20 U7a), so the domain
+  // refuses it, the hub never turns content on for agents, and the gateway refuses a content
+  // read issued by an agent.
   {
     tool: 'fivo_get_message_content',
     command: 'read.message_content',
     tier: 2,
     sensitive: 'message_content',
+    minGatewayFeature: 'message_content',
   },
   /** M20 U3a: the whole definition, secrets masked on the gateway. Tier 2 like channel code. */
   {
@@ -270,11 +419,48 @@ export const ENGINE_READS: readonly EngineReadEntry[] = [
   },
 ];
 
-export const READ_COMMANDS = ENGINE_READS.map((entry) => entry.command);
+/**
+ * M20 U7a: reads with no MCP tool at all. Only a named content viewer's route sends them
+ * (D-155: an agent is never a named person).
+ */
+export const PERSON_ONLY_READS: readonly ReadEntry[] = [
+  {
+    command: 'read.message_attachment',
+    tier: 2,
+    sensitive: 'message_content',
+    minGatewayFeature: 'message_content',
+  },
+];
+
+/** The reads of a named content viewer (M20 U7a): content and attachments. */
+export const CONTENT_READS: readonly ReadCommand[] = [
+  'read.message_content',
+  'read.message_attachment',
+];
+
+export const READ_COMMANDS = [...ENGINE_READS, ...PERSON_ONLY_READS].map((entry) => entry.command);
 export const isReadCommand = (tool: string): tool is ReadCommand =>
   Object.prototype.hasOwnProperty.call(readArgsSchemas, tool);
-export const readEntry = (command: ReadCommand): EngineReadEntry =>
-  ENGINE_READS.find((entry) => entry.command === command) as EngineReadEntry;
+export const readEntry = (command: ReadCommand): ReadEntry =>
+  (ENGINE_READS.find((entry) => entry.command === command) ??
+    PERSON_ONLY_READS.find((entry) => entry.command === command)) as ReadEntry;
+
+/** True when `args` of `read.message_list` carry a content search field (M20 U7a). */
+export function hasContentSearch(args: Record<string, unknown>): boolean {
+  return MESSAGE_LIST_CONTENT_SEARCH_FIELDS.some((field) => args[field] !== undefined);
+}
+
+/**
+ * The gateway feature a read needs with these arguments: the read's own, or for a list with
+ * a content search field, `message_content` (M20 U7a). Undefined for reads of M10.
+ */
+export function readArgsGatewayFeature(
+  command: ReadCommand,
+  args: Record<string, unknown> = {},
+): GatewayFeature | undefined {
+  if (command === 'read.message_list' && hasContentSearch(args)) return 'message_content';
+  return readEntry(command)?.minGatewayFeature;
+}
 
 // ---------------------------------------------------------------------------------------
 // Results. Every object is strict: a field not named here cannot reach the hub.
@@ -698,22 +884,82 @@ const analysis = z.strictObject({
   ),
 });
 
+/**
+ * M20 U7a: content strings are bounded by the reply's size (CONTENT_LIMITS), not one by one:
+ * the gateway sends the whole message or `content_too_large`, never a cut part.
+ */
+const content = z.string().max(CONTENT_LIMITS.maxResultBytes);
+const mapEntry = z.strictObject({ key: text(1024), value: content });
+
+/**
+ * M20 U7a: one message as a named content viewer sees it in OIE's message browser. Relayed to
+ * that person's browser only: never stored, never logged, never cached (D-170). Every stage
+ * the engine stored is there with its data type; a stage the engine did not store is absent.
+ * Attachments are listed without their bytes (`read.message_attachment` reads one); Mirth's
+ * list does not give a size, so `size_bytes` is null there.
+ */
 const messageContent = z.strictObject({
   channel_id: channelId,
   message_id: count,
-  meta_data_id: count,
-  connector: name.nullable(),
-  status: word.nullable(),
+  server_id: word.nullable(),
   received_at: time,
-  parts: list(
+  processed: z.boolean().nullable(),
+  original_id: count.nullable(),
+  import_id: count.nullable(),
+  connectors: list(
     z.strictObject({
-      kind: z.enum(['raw', 'transformed', 'encoded', 'sent', 'response']),
-      data_type: word.nullable(),
-      content: text(READ_LIMITS.maxContentChars),
-      truncated: z.boolean(),
+      meta_data_id: count,
+      connector: name.nullable(),
+      status: z.enum(MESSAGE_STATUSES).nullable(),
+      received_at: time,
+      sent_at: time,
+      response_at: time,
+      send_attempts: count.nullable(),
+      error_code: z.number().int().nullable(),
+      stages: list(
+        z.strictObject({
+          stage: z.enum(MESSAGE_CONTENT_STAGES),
+          data_type: word.nullable(),
+          content,
+          encrypted: z.boolean(),
+        }),
+        MESSAGE_CONTENT_STAGES.length,
+      ),
+      maps: z.strictObject(
+        Object.fromEntries(MESSAGE_CONTENT_MAPS.map((map) => [map, list(mapEntry)])) as Record<
+          (typeof MESSAGE_CONTENT_MAPS)[number],
+          z.ZodArray<typeof mapEntry>
+        >,
+      ),
+      errors: z.strictObject(
+        Object.fromEntries(
+          MESSAGE_CONTENT_ERRORS.map((kind) => [kind, content.nullable()]),
+        ) as Record<(typeof MESSAGE_CONTENT_ERRORS)[number], z.ZodNullable<typeof content>>,
+      ),
     }),
-    5,
+    200,
   ),
+  attachments: list(
+    z.strictObject({
+      id: text(64),
+      type: text(255).nullable(),
+      size_bytes: count.nullable(),
+    }),
+    500,
+  ),
+});
+
+/** M20 U7a: one attachment's bytes, base64, for a named content viewer's screen only. */
+const messageAttachment = z.strictObject({
+  channel_id: channelId,
+  message_id: count,
+  attachment_id: text(64),
+  type: text(255).nullable(),
+  size_bytes: count,
+  content_base64: z
+    .string()
+    .max(CONTENT_LIMITS.maxResultBytes)
+    .regex(/^[A-Za-z0-9+/]*={0,2}$/),
 });
 
 /**
@@ -750,9 +996,9 @@ const channelDefinition = z.strictObject({
 
 /** The size cap of one read's serialized result. */
 export function readResultLimit(command: ReadCommand): number {
-  return command === 'read.channel_definition'
-    ? DEFINITION_READ_LIMITS.maxResultBytes
-    : READ_LIMITS.maxResultBytes;
+  if (command === 'read.channel_definition') return DEFINITION_READ_LIMITS.maxResultBytes;
+  if ((CONTENT_READS as readonly string[]).includes(command)) return CONTENT_LIMITS.maxResultBytes;
+  return READ_LIMITS.maxResultBytes;
 }
 
 /**
@@ -814,6 +1060,7 @@ export const readResultSchemas = {
   'read.channel_map': mapKeys,
   'read.analyze_channel': analysis,
   'read.message_content': messageContent,
+  'read.message_attachment': messageAttachment,
   'read.channel_definition': channelDefinition,
   'read.message_list': messageList,
 } as const satisfies Record<ReadCommand, z.ZodType>;

@@ -161,6 +161,13 @@ function secretKey(name: string): boolean {
 
 const inList = (list: readonly string[], name: string): boolean => list.includes(normal(name));
 
+/**
+ * True for a key whose whole value the read masks by its name alone: a secret key, or a
+ * credential map (M20 U5a: the save's route rule asks, to tell a typed secret from an address).
+ */
+export const isDefinitionSecretKey = (name: string): boolean =>
+  !name.startsWith('@') && (secretKey(name) || inList(DEFINITION_SECRET_SUBTREES, name));
+
 /** The masking walk. Counts every value it replaces or masks a piece of. */
 class Masker {
   masked = 0;

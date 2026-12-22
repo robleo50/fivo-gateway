@@ -16,6 +16,7 @@ import https from 'node:https';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { makeSelfSignedCertificate } from '../../../../packages/engine-connector/test/helpers/self-signed';
+import { definitionXmlOf } from '../../../../packages/engine-connector/test/helpers/definition-xml';
 
 export const MARKER = 'FAKE-m17f1-definition-marker';
 
@@ -353,6 +354,12 @@ export class FakeDeployEngine {
     if (one[2] === '/status') {
       if (channel.deployed === undefined) return json(404, { status: '404' });
       return json(200, { dashboardStatus: this.#status(id, channel) });
+    }
+    // M20: as the engine, by the Accept header. A channel is asked for as XML.
+    if (request.headers.accept === 'application/xml') {
+      response.writeHead(200, { 'Content-Type': 'application/xml' });
+      response.end(definitionXmlOf(this.#definition(id, channel)));
+      return;
     }
     return json(200, this.#definition(id, channel));
   }

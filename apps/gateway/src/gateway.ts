@@ -198,6 +198,8 @@ export class Gateway {
         this.deployments.observe(id, statuses, tookMs, snapshot),
       // The engine came back or runs another version: one facts pass now, not at the timer.
       requestFacts: (id) => this.inventory.request(id),
+      // M20: and one access pass, for an engine with the lifecycle switch.
+      requestAccess: (id, since) => this.access.request(id, since),
     });
     this.tlsProbe = new TlsProbeSync({
       send: (payload) => this.link.send('tls_probes', payload),

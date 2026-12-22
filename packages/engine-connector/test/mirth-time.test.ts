@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { matchReadCall, runRead } from '../src/index';
 import type { ReadLimits } from '../src/index';
+import { definitionXmlOf } from './helpers/definition-xml';
 
 // A fake Mirth that answers 404 to any startDate or endDate ending in Z, as real 4.0.1 and
 // 4.5.2 servers do, and counts otherwise.
@@ -37,7 +38,7 @@ function fakeMirth() {
       if (spec.path === `/api/channels/${CH}`)
         return Promise.resolve({
           status: 200,
-          body: JSON.stringify({ channel: { id: CH, name: 'made-up', enabled: true } }),
+          body: definitionXmlOf({ channel: { id: CH, name: 'made-up', enabled: true } }),
         });
       return Promise.resolve({ status: 200, body: '{}' });
     },

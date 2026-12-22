@@ -93,7 +93,10 @@ describe('the allow-list and the two certificate store PUTs', () => {
       ['no body', { method: 'PUT', path: LOCAL }, grant],
       [
         'another body kind',
-        { ...good, body: { kind: 'channel-json', text: localBody([entry]) } },
+        {
+          ...good,
+          body: { kind: 'channel-json' as unknown as 'channel-xml', text: localBody([entry]) },
+        },
         grant,
       ],
       ['the body kind on another call', { ...good, method: 'POST' }, grant],

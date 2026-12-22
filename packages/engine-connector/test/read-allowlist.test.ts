@@ -30,13 +30,24 @@ function sample(call: (typeof READ_CALLS)[keyof typeof READ_CALLS]): RequestSpec
   const path = call.path
     .replace('{channelId}', CH)
     .replace('{codeTemplateId}', TPL)
-    .replace('{messageId}', '9');
+    .replace('{messageId}', '9')
+    .replace('{attachmentId}', 'made-up-att-1');
   const query: Record<string, string> = {};
+  // M20 U7a: the content search call is told apart from the plain list by a search key.
+  if (call.id === 'read-message-search') query.textSearch = 'FAKE-SEARCH';
   for (const [key, rule] of Object.entries(call.query)) {
     if ('fixed' in rule) query[key] = rule.fixed;
     else if (rule.required)
       query[key] =
-        key === 'offset' || key === 'metaDataId' ? '0' : key === 'propertyKeys' ? 'enabled' : '20';
+        key === 'offset' || key === 'metaDataId'
+          ? '0'
+          : key === 'propertyKeys'
+            ? 'enabled'
+            : key === 'name'
+              ? 'Server startup'
+              : key === 'startDate'
+                ? '2026-11-21T00:00:00.000+0000'
+                : '20';
   }
   return { method: 'GET', path, ...(Object.keys(query).length > 0 ? { query } : {}) };
 }
@@ -172,8 +183,8 @@ describe('read allow-list, generated from the catalogue', () => {
     }
   });
 
-  it('has 23 read commands (M20 adds read.channel_definition, U3a, and read.message_list, U6)', () => {
-    expect(Object.keys(READ_CATALOGUE)).toHaveLength(23);
+  it('has 24 read commands (M20 adds read.channel_definition, U3a, read.message_list, U6, and read.message_attachment, U7a)', () => {
+    expect(Object.keys(READ_CATALOGUE)).toHaveLength(24);
   });
 
   it('M20 U6: the message list call takes system-field filters only, content always excluded', () => {
@@ -206,14 +217,9 @@ describe('read allow-list, generated from the catalogue', () => {
       { ...page, startDate: '2026-12-01' },
       { ...page, startDate: '2026-12-01T00:00:00.000Z' },
       { ...page, minMessageId: '-1' },
-      // No search key of any kind: text, content, maps, errors, metadata, attachments.
-      { ...page, textSearch: 'x' },
-      { ...page, textSearchRegex: 'false' },
-      { ...page, rawContentSearch: 'x' },
-      { ...page, sentContentSearch: 'x' },
-      { ...page, channelMapContentSearch: 'x' },
-      { ...page, processingErrorContentSearch: 'x' },
+      // Not a key of the plain list or of the content search (M20 U7a) either.
       { ...page, metaDataSearch: 'x' },
+      { ...page, textSearch: 'x\u0007' },
       { ...page, metaDataCaseInsensitiveSearch: 'x' },
       { ...page, textSearchMetaDataColumn: 'x' },
       { ...page, attachment: 'true' },
@@ -225,6 +231,65 @@ describe('read allow-list, generated from the catalogue', () => {
     ];
     for (const query of refused) {
       expect(() => open.check({ method: 'GET', path, query }), JSON.stringify(query)).toThrow(
+        RuntimeAllowListError,
+      );
+    }
+    // M20 U7a: the content search keys are the search call's, which is sensitive: refused
+    // unless the engine's config turns message content on.
+    const searches: Record<string, string>[] = [
+      { ...page, textSearch: 'x' },
+      { ...page, textSearch: 'x', textSearchRegex: 'true' },
+      { ...page, rawContentSearch: 'x' },
+      { ...page, sentContentSearch: 'x' },
+      { ...page, channelMapContentSearch: 'x' },
+      { ...page, processingErrorContentSearch: 'x' },
+      { ...page, metaDataSearch: 'ORDER_CODE = FAKE-1' },
+    ];
+    for (const query of searches) {
+      expect(open.check({ method: 'GET', path, query }).id, JSON.stringify(query)).toBe(
+        'read-message-search',
+      );
+      expect(() => closed.check({ method: 'GET', path, query }), JSON.stringify(query)).toThrow(
+        RuntimeAllowListError,
+      );
+    }
+    expect(() =>
+      open.check({
+        method: 'GET',
+        path,
+        query: { ...page, textSearch: 'x', includeContent: 'true' },
+      }),
+    ).toThrow(RuntimeAllowListError);
+  });
+
+  it('the lifecycle read back takes the two fixed event names and nothing else (M20)', () => {
+    const path = '/api/events';
+    const base = { startDate: '2026-11-21T00:00:00.000+0000', offset: '0', limit: '500' };
+    for (const name of ['Server startup', 'Server shutdown']) {
+      for (const query of [
+        { ...base, name },
+        { ...base, name, maxEventId: '41' },
+      ]) {
+        expect(closed.check({ method: 'GET', path, query }).id).toBe('read-lifecycle-events');
+      }
+    }
+    const refused: Record<string, string>[] = [
+      { ...base, name: 'Login' },
+      { ...base, name: 'Server' },
+      { ...base, name: 'Server startup complete' },
+      { ...base, name: 'server startup' },
+      { ...base, name: '%' },
+      { ...base, name: 'Server startup', attributeSearch: 'x' },
+      { ...base, name: 'Server startup', userId: '1' },
+      { ...base, name: 'Server startup', serverId: 'x' },
+      { ...base, name: 'Server startup', ipAddress: '192.0.2.1' },
+      { ...base, name: 'Server startup', offset: '1' },
+      { ...base, name: 'Server startup', limit: '501' },
+      { ...base, name: 'Server startup', startDate: '2026-11-21' },
+      { name: 'Server startup', offset: '0', limit: '500' },
+    ];
+    for (const query of refused) {
+      expect(() => closed.check({ method: 'GET', path, query }), JSON.stringify(query)).toThrow(
         RuntimeAllowListError,
       );
     }
@@ -291,7 +356,7 @@ describe('read allow-list, generated from the catalogue', () => {
           includeContent: 'false',
           offset: '0',
           limit: '20',
-          textSearch: 'x',
+          serverId: 'x',
         },
       },
       { method: 'GET', path: '/api/events', query: { offset: '0', limit: '0' } },
@@ -315,6 +380,11 @@ describe('read allow-list, generated from the catalogue', () => {
         query: { startDate: '2026-12-10' },
       },
       { method: 'GET', path: '/api/server/settings', query: { x: '1' } },
+      {
+        method: 'GET',
+        path: `/api/channels/${CH}/messages/9/attachments`,
+        query: { includeContent: 'true' },
+      },
       {
         method: 'GET',
         path: `/api/channels/${CH}`,
@@ -433,7 +503,10 @@ describe('read allow-list, generated from the catalogue', () => {
       post(clear, { query: ALL, body: map(one.replace('<null/>', '<list><int>0</int></list>')) }),
       post(clear, { query: ALL, body: map(` ${one}`) }),
       post(clear, { query: ALL }),
-      post(clear, { query: ALL, body: { kind: 'channel-json', text: '{}' } }),
+      post(clear, {
+        query: ALL,
+        body: { kind: 'channel-json' as unknown as 'channel-xml', text: '{}' },
+      }),
       post(clear, { query: { ...ALL, lifetime: 'true' }, body: map(one) }),
       post(clear, { query: { received: 'true' }, body: map(one) }),
       post(clear, { body: map(one) }),
@@ -452,7 +525,12 @@ describe('read allow-list, generated from the catalogue', () => {
 
   it('keeps refusing the writes it refused before', () => {
     for (const request of [
-      { method: 'POST', path: '/api/channels', body: { kind: 'channel-xml', text: '<channel/>' } },
+      // M20: the create takes XML now (import.test.ts); its JSON form is what is refused.
+      {
+        method: 'POST',
+        path: '/api/channels',
+        body: { kind: 'channel-json' as unknown as 'channel-xml', text: '{}' },
+      },
       { method: 'DELETE', path: `/api/channels/${CH}` },
       { method: 'PUT', path: `/api/channels/${CH}` },
       { method: 'POST', path: '/api/channels/_clearStatistics' },
@@ -506,10 +584,12 @@ describe('read allow-list, generated from the catalogue', () => {
       'PUT /api/tlsmanager/trustedCertificates {}',
     ]);
     const put = { method: 'PUT' as const, path: `/api/channels/${CH}` };
-    const json = { kind: 'channel-json' as const, text: '{"channel":{}}' };
+    // M20: the definition is written as XML. `json` keeps its name: it is the body of the
+    // one allowed form.
+    const json = { kind: 'channel-xml' as const, text: '<channel/>' };
     expect(open.check({ ...put, body: json })).toMatchObject({
       id: 'update-channel',
-      body: 'channel-json',
+      body: 'channel-xml',
       query: {},
     });
     for (const refused of [
@@ -517,14 +597,17 @@ describe('read allow-list, generated from the catalogue', () => {
       { ...put, body: json, query: { override: 'true' } },
       { ...put, body: json, query: { override: 'false' } },
       { ...put, body: json, query: { startEdit: '2026-12-10' } },
-      // Not without a body, not as XML, not for an id that is not a UUID, not as POST or DELETE.
+      // Not without a body, not as JSON, not for an id that is not a UUID, not as POST or DELETE.
       put,
-      { ...put, body: { kind: 'channel-xml' as const, text: '<channel/>' } },
+      {
+        ...put,
+        body: { kind: 'channel-json' as unknown as 'channel-xml', text: '{"channel":{}}' },
+      },
       { ...put, path: '/api/channels/not-a-uuid', body: json },
       { ...put, path: '/api/channels', body: json },
       { method: 'POST' as const, path: `/api/channels/${CH}`, body: json },
       // M10 AC6b2b: the create is on the list for an agent's import, but never with a query
-      // and never as XML (import.test.ts).
+      // and never as JSON (import.test.ts).
       { method: 'POST' as const, path: '/api/channels', body: json, query: { override: 'true' } },
       { method: 'DELETE' as const, path: `/api/channels/${CH}` },
       { ...put, path: `/api/codeTemplates/${CH}`, body: json },

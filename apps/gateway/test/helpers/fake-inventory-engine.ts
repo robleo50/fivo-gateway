@@ -11,6 +11,7 @@ import { joinFacts } from '@fivo/protocol';
 import type { EngineConfig, EngineFacts, Payload } from '@fivo/protocol';
 import { InventorySync } from '../../src/inventory';
 import type { Logger } from '../../src/log';
+import { channelAnswer } from '../../../../packages/engine-connector/test/helpers/definition-xml';
 
 export const PLANTED = 'FAKE-is1-';
 
@@ -316,10 +317,12 @@ export class FakeInventoryEngine {
         if (this.failing.has(entry.id)) return { call: entry, status: 500, body: '' };
         const body = this.overrides.get(entry.id) ?? this.#body(entry.id, spec.path);
         if (body === undefined) return { call: entry, status: 404, body: '' };
+        const text = typeof body === 'string' ? body : JSON.stringify(body);
+        // M20: a channel is read as XML; the fixtures here are its JSON form.
         return {
           call: entry,
           status: 200,
-          body: typeof body === 'string' ? body : JSON.stringify(body),
+          body: entry.accept === 'application/xml' ? channelAnswer(text) : text,
         };
       },
     } as unknown as EngineSession;

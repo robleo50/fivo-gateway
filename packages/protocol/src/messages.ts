@@ -95,6 +95,13 @@ export const engineConfigSchema = z.strictObject({
    * `issued_by: system`) at every agent control level. Absent means off, as above.
    */
   keep_versions: z.boolean().optional(),
+  /**
+   * M20 engine lifecycle: the access pass sends the engine's stop and start events as
+   * `lifecycle` items and asks for a pass early when the engine came back, changed version
+   * or redeployed everything (access.ts). Absent means off, as above: the hub sends it only
+   * to a gateway at the release that knows it (`lifecycle_events` in gateway-labels.ts).
+   */
+  lifecycle_events: z.boolean().optional(),
   credentials: sealedSchema.nullable().default(null),
 });
 export type EngineConfig = z.infer<typeof engineConfigSchema>;

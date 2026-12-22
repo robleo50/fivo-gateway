@@ -9,6 +9,7 @@
 import type { RequestSpec } from '../allowlist';
 import { channelStatusResponseSchema } from '../contract';
 import { READ_CALLS, READ_CATALOGUE } from '../read-calls';
+import type { CONTENT_SEARCH_KEYS } from '../read-calls';
 import type { ReadCallKey, ReadName } from '../read-calls';
 import { channelCode, channelDetails, channelOf, connectorsOf, templateCodeSlot } from './channel';
 import type { ConnectorCounters } from './channel';
@@ -37,6 +38,7 @@ import {
 import { novamapStore } from './certificates';
 import { ReadError } from './errors';
 import { runChannelDefinitionRead } from './definition';
+import { fetchDefinition, isDefinitionReadKey } from './definition-read';
 import type { ReadErrorCode } from './errors';
 import { INVENTORY_DETAIL_CALLS, INVENTORY_LIST_CALLS } from './inventory';
 import type { FactsReader } from './inventory';
@@ -53,10 +55,23 @@ export interface ReadLimits {
   maxDefinitionBytes: number;
   /** M20 U3a: the largest definition `read.channel_definition` returns (the backup limit). */
   maxDefinitionReadBytes?: number;
+  /**
+   * M20 U7a: the largest engine answer of a content call (message, attachments, one
+   * attachment); over it the read fails `content_too_large`. Without it, maxAnswerBytes.
+   */
+  maxContentAnswerBytes?: number;
 }
 
+/** M20 U7a: the calls whose answer holds message content. */
+const CONTENT_CALLS: readonly ReadCallKey[] = [
+  'messageContent',
+  'messageAttachments',
+  'messageAttachment',
+];
+
 export interface ReadTransport {
-  call(spec: RequestSpec): Promise<{ status: number; body: string }>;
+  /** `malformedText`: an XML answer that was not UTF-8 (client.ts); its `body` is empty. */
+  call(spec: RequestSpec): Promise<{ status: number; body: string; malformedText?: boolean }>;
 }
 
 export { ReadError };
@@ -79,7 +94,9 @@ class Reader {
     params: Record<string, string> = {},
     query?: Record<string, string>,
   ): Promise<{ status: number; body: string }> {
-    if (!this.allowed.includes(key)) throw new ReadError('engine_error');
+    // M20: a definition has one reader, `json` below; its XML is never handed out raw.
+    if (!this.allowed.includes(key) || isDefinitionReadKey(key))
+      throw new ReadError('engine_error');
     const call = READ_CALLS[key];
     const path = call.path.replace(/\{(\w+)\}/g, (_all, name: string) => {
       const value = params[name];
@@ -96,8 +113,14 @@ class Reader {
       path,
       ...(Object.keys(full).length === 0 ? {} : { query: full }),
     });
-    const max = key === 'channel' ? this.limits.maxDefinitionBytes : this.limits.maxAnswerBytes;
-    if (Buffer.byteLength(response.body, 'utf8') > max) throw new ReadError('answer_too_large');
+    if (CONTENT_CALLS.includes(key)) {
+      const max = this.limits.maxContentAnswerBytes ?? this.limits.maxAnswerBytes;
+      if (Buffer.byteLength(response.body, 'utf8') > max) throw new ReadError('content_too_large');
+      return response;
+    }
+    if (Buffer.byteLength(response.body, 'utf8') > this.limits.maxAnswerBytes) {
+      throw new ReadError('answer_too_large');
+    }
     return response;
   }
 
@@ -109,6 +132,18 @@ class Reader {
   }
 
   async json(key: ReadCallKey, params?: Record<string, string>, query?: Record<string, string>) {
+    if (isDefinitionReadKey(key)) {
+      // M20: read as XML and converted to the engine's JSON form (definition-read.ts).
+      if (!this.allowed.includes(key)) throw new ReadError('engine_error');
+      const read = await fetchDefinition(
+        this.transport,
+        key,
+        params ?? {},
+        key === 'channel' ? this.limits.maxDefinitionBytes : this.limits.maxAnswerBytes,
+      );
+      if (read.kind === 'not_found') throw new ReadError('not_found');
+      return read.kind === 'empty' ? null : read.value;
+    }
     const body = await this.text(key, params, query);
     if (body.trim() === '') return null;
     try {
@@ -907,51 +942,212 @@ async function analyzeChannel(r: Reader, args: Args, now: () => number) {
   return { channel_id: channelId, findings: findings.slice(0, 500) };
 }
 
-const PARTS = [
+/** M20 U7a: each stored stage, by its engine-neutral name and Mirth's field. */
+const STAGES = [
   ['raw', 'raw'],
+  ['processed_raw', 'processedRaw'],
   ['transformed', 'transformed'],
   ['encoded', 'encoded'],
   ['sent', 'sent'],
   ['response', 'response'],
+  ['response_transformed', 'responseTransformed'],
+  ['processed_response', 'processedResponse'],
 ] as const;
 
-/** One message, one connector (D-11): returned, never stored, never logged. */
+const MAPS = [
+  ['source', 'sourceMapContent'],
+  ['connector', 'connectorMapContent'],
+  ['channel', 'channelMapContent'],
+  ['response', 'responseMapContent'],
+] as const;
+
+const ERRORS = [
+  ['processing', 'processingErrorContent'],
+  ['postprocessor', 'postProcessorErrorContent'],
+  ['response', 'responseErrorContent'],
+] as const;
+
+/** A map value as text: a string as it is, a scalar as its text, anything else as JSON. */
+function mapValue(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (value === null || value === undefined) return '';
+  return JSON.stringify(value);
+}
+
+/**
+ * The entries of one of Mirth's map content holders (`{ encrypted, content }`), whose content
+ * is a Java map in any of XStream's JSON forms (`{ m: { entry } }` for an unmodifiable map,
+ * `{ entry }`, `{ map: { entry } }`, a plain object). Class markers (`@class`) are dropped.
+ */
+function mapContent(holder: unknown): { key: string; value: string }[] {
+  const inner = isObj(holder) && 'content' in holder ? holder.content : holder;
+  if (!isObj(inner)) return [];
+  const m = isObj(inner.m) ? inner.m : inner;
+  const entries = 'entry' in m ? mapEntries({ map: m }) : mapEntries(m);
+  return entries
+    .filter((entry) => !entry.key.startsWith('@'))
+    .map((entry) => ({ key: entry.key.slice(0, 1024), value: mapValue(entry.value) }));
+}
+
+/** One of Mirth's error content holders (`{ content, encrypted }`), or a bare string. */
+function errorContent(holder: unknown): string | null {
+  if (typeof holder === 'string') return holder;
+  const content = obj(holder).content;
+  return typeof content === 'string' ? content : null;
+}
+
+/**
+ * M20 U7a: one message with every connector message the engine answered (or the one that
+ * `meta_data_id` names), each with every stored stage, its maps and its error texts, and the
+ * message's attachment list without bytes. Relayed to the named person who asked, never
+ * stored and never logged (D-170). Nothing is cut: an answer over the content limit fails
+ * as a whole (`content_too_large`).
+ */
 async function messageContent(r: Reader, args: Args) {
   const channelId = String(args.channel_id);
-  const metaDataId = int(args.meta_data_id) ?? 0;
+  const messageId = String(args.message_id);
+  const wanted = int(args.meta_data_id);
   const body = await r.json(
     'messageContent',
-    { channelId, messageId: String(args.message_id) },
-    { metaDataId: String(metaDataId) },
+    { channelId, messageId },
+    wanted === null ? undefined : { metaDataId: String(wanted) },
   );
   if (body === null) throw new ReadError('not_found');
   const message = unwrap(body);
-  const connector = list(obj(message.connectorMessages).entry)
+  const connectors = list(obj(message.connectorMessages).entry)
     .map((entry) => obj(obj(entry).connectorMessage))
-    .find((candidate) => int(candidate.metaDataId) === metaDataId);
-  if (connector === undefined) throw new ReadError('not_found');
-  const parts = PARTS.flatMap(([kind, field]) => {
-    const part = obj(connector[field]);
-    if (typeof part.content !== 'string') return [];
-    const content = part.content;
-    return [
-      {
-        kind,
-        data_type: str(part.dataType, 64),
-        content: content.slice(0, r.limits.maxContentChars),
-        truncated: content.length > r.limits.maxContentChars,
-      },
-    ];
-  });
+    .filter((connector) => wanted === null || int(connector.metaDataId) === wanted)
+    .map((connector) => {
+      const state = str(connector.status, 16);
+      return {
+        meta_data_id: count(connector.metaDataId),
+        connector: str(connector.connectorName),
+        status: state !== null && STATUSES.includes(state) ? state : null,
+        received_at: time(connector.receivedDate),
+        sent_at: time(connector.sendDate),
+        response_at: time(connector.responseDate),
+        send_attempts: int(connector.sendAttempts) === null ? null : count(connector.sendAttempts),
+        error_code: int(connector.errorCode),
+        stages: STAGES.flatMap(([stage, field]) => {
+          const part = obj(connector[field]);
+          if (typeof part.content !== 'string') return [];
+          return [
+            {
+              stage,
+              data_type: str(part.dataType, 64),
+              content: part.content,
+              encrypted: bool(part.encrypted) ?? false,
+            },
+          ];
+        }),
+        maps: Object.fromEntries(MAPS.map(([name, field]) => [name, mapContent(connector[field])])),
+        errors: Object.fromEntries(
+          ERRORS.map(([name, field]) => [name, errorContent(connector[field])]),
+        ),
+      };
+    })
+    .sort((a, b) => a.meta_data_id - b.meta_data_id);
+  if (connectors.length === 0) throw new ReadError('not_found');
+  let attachments: unknown[] = [];
+  try {
+    attachments = items(await r.json('messageAttachments', { channelId, messageId }), 'attachment');
+  } catch (error) {
+    // A message with no attachment table entry answers 404 on some engines: none.
+    if (!(error instanceof ReadError) || error.code !== 'not_found') throw error;
+  }
   return {
     channel_id: channelId,
     message_id: count(message.messageId),
-    meta_data_id: metaDataId,
-    connector: str(connector.connectorName),
-    status: str(connector.status, 64),
-    received_at: time(connector.receivedDate ?? message.receivedDate),
-    parts,
+    server_id: str(message.serverId, 64),
+    received_at: time(message.receivedDate),
+    processed: bool(message.processed),
+    original_id: int(message.originalId) === null ? null : count(message.originalId),
+    import_id: int(message.importId) === null ? null : count(message.importId),
+    connectors,
+    attachments: attachments
+      .map(obj)
+      .filter((attachment) => typeof attachment.id === 'string')
+      .map((attachment) => ({
+        id: String(attachment.id).slice(0, 64),
+        type: str(attachment.type),
+        size_bytes: null,
+      })),
   };
+}
+
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+
+/** M20 U7a: one attachment's bytes, base64, as the engine holds it. Never stored or logged. */
+async function messageAttachment(r: Reader, args: Args) {
+  const channelId = String(args.channel_id);
+  const messageId = String(args.message_id);
+  const attachmentId = String(args.attachment_id);
+  const body = await r.json('messageAttachment', { channelId, messageId, attachmentId });
+  if (body === null) throw new ReadError('not_found');
+  const attachment = unwrap(body);
+  if (typeof attachment.id !== 'string' || attachment.id !== attachmentId) {
+    throw new ReadError('not_found');
+  }
+  const raw = attachment.content;
+  const content =
+    raw === null || raw === undefined
+      ? ''
+      : typeof raw === 'string'
+        ? raw.replace(/\s+/g, '')
+        : null;
+  if (content === null || !BASE64.test(content) || content.length % 4 !== 0) {
+    throw new ReadError('bad_answer');
+  }
+  const padding = content.endsWith('==') ? 2 : content.endsWith('=') ? 1 : 0;
+  return {
+    channel_id: channelId,
+    message_id: count(args.message_id),
+    attachment_id: attachmentId,
+    type: str(attachment.type),
+    size_bytes: (content.length / 4) * 3 - padding,
+    content_base64: content,
+  };
+}
+
+/** M20 U7a: Mirth's query key of each content search type (read-calls.ts). */
+const CONTENT_SEARCH_KEY: Record<string, (typeof CONTENT_SEARCH_KEYS)[number]> = {
+  raw: 'rawContentSearch',
+  processed_raw: 'processedRawContentSearch',
+  transformed: 'transformedContentSearch',
+  encoded: 'encodedContentSearch',
+  sent: 'sentContentSearch',
+  response: 'responseContentSearch',
+  response_transformed: 'responseTransformedContentSearch',
+  processed_response: 'processedResponseContentSearch',
+  source_map: 'sourceMapContentSearch',
+  connector_map: 'connectorMapContentSearch',
+  channel_map: 'channelMapContentSearch',
+  response_map: 'responseMapContentSearch',
+  processing_error: 'processingErrorContentSearch',
+  postprocessor_error: 'postprocessorErrorContentSearch',
+  response_error: 'responseErrorContentSearch',
+};
+
+/** M20 U7a: the content search keys of a list read, or undefined when it has none. */
+function searchQuery(args: Args): Record<string, string> | undefined {
+  const query: Record<string, string> = {};
+  if (typeof args.text_search === 'string') {
+    query.textSearch = args.text_search;
+    if (args.text_search_regex === true) query.textSearchRegex = 'true';
+  }
+  const content = obj(args.content_search);
+  if (typeof content.text === 'string' && Array.isArray(content.types)) {
+    for (const type of content.types) {
+      const key = CONTENT_SEARCH_KEY[String(type)];
+      if (key !== undefined) query[key] = content.text;
+    }
+  }
+  const meta = obj(args.metadata_search);
+  if (typeof meta.column === 'string' && typeof meta.operator === 'string') {
+    query.metaDataSearch = `${meta.column} ${meta.operator} ${typeof meta.value === 'string' ? meta.value : ''}`;
+  }
+  return Object.keys(query).length === 0 ? undefined : query;
 }
 
 /**
@@ -982,7 +1178,17 @@ async function messageList(r: Reader, args: Args) {
   const maxId = int(args.max_message_id);
   if (minId !== null) query.minMessageId = String(minId);
   if (maxId !== null) query.maxMessageId = String(maxId);
-  const found = items(await r.json('messageList', { channelId }, query), 'message').map(obj);
+  // M20 U7a: with a content search, the search call (sensitive: only where content is on).
+  // The answer is built from the same named fields: metadata only.
+  const search = searchQuery(args);
+  const found = items(
+    await r.json(
+      search === undefined ? 'messageList' : 'messageSearch',
+      { channelId },
+      { ...query, ...search },
+    ),
+    'message',
+  ).map(obj);
   const messages = found.slice(0, limit).map((message) => {
     const connectors = list(obj(message.connectorMessages).entry)
       .map((entry) => obj(obj(entry).connectorMessage))
@@ -1102,6 +1308,8 @@ export async function runRead(
       return analyzeChannel(r, args, now);
     case 'read.message_content':
       return messageContent(r, args);
+    case 'read.message_attachment':
+      return messageAttachment(r, args);
     case 'read.channel_definition':
       return channelDefinitionRead(transport, r, args, limits);
     case 'read.message_list':

@@ -3,11 +3,15 @@
  *
  * Two calls, both on the runtime allow-list: `GET /api/channels/{id}` (the backup's read, for
  * the engine's current revision) and `PUT /api/channels/{id}` with no query and the stored
- * definition as JSON, its `revision` set to the one just read. The revision just read must be
+ * definition as XML (M20, writes/definition-write.ts), its `revision` set to the one just read. The revision just read must be
  * the one of the backup made just before the rollback (`expectedRevision`, M10 AC6b1): if the
  * channel was edited after that backup, nothing is sent. Fivo never sets Mirth's
  * `override`, so a channel that changed in between is refused by the engine (it answers
  * `false`), not overwritten. The PUT is sent once and never retried.
+ *
+ * M20: after a PUT the engine took, the definition is read once more (the backup's GET again)
+ * and compared with what was sent, without what the engine itself sets. A difference ends
+ * `stored_differs`; nothing is written again.
  *
  * Nothing here logs, and no error carries any part of a definition or of the engine's answer:
  * a fixed code only.
@@ -18,9 +22,24 @@ import { channelOf } from './reads/channel';
 import { str, unwrap } from './reads/mirth-json';
 import { ReadError } from './reads/run';
 import type { ReadTransport } from './reads/run';
+import {
+  DefinitionWriteError,
+  definitionWriteXml,
+  sendDefinition,
+  storedDiffers,
+} from './writes/definition-write';
+import type { DefinitionWriteCall } from './writes/definition-write';
 
 export type RollbackErrorCode =
-  'not_found' | 'answer_too_large' | 'bad_answer' | 'engine_error' | 'bad_definition';
+  | 'not_found'
+  | 'answer_too_large'
+  | 'bad_answer'
+  | 'engine_error'
+  | 'bad_definition'
+  /** M20: the definition holds a character XML 1.0 forbids. Nothing was sent. */
+  | 'forbidden_character'
+  /** M20: the engine took the write, and the read after it shows another definition. */
+  | 'stored_differs';
 
 /** A rollback that could not be sent or whose answer is not understood. A fixed code only. */
 export class RollbackError extends Error {
@@ -92,7 +111,8 @@ export interface UpdateTarget {
  * (`PUT /api/codeTemplates/{id}`, M10 AC6b2a; the same shape in the engine's OpenAPI
  * document: the only query it offers is `override`, which is never sent). The current
  * revision is read first with the backup's GET; another revision than `expectedRevision`
- * sends nothing. The PUT is sent once and never retried.
+ * sends nothing. The PUT is sent once, as XML, and never retried; then the backup's GET
+ * again, to see that the engine stored what was sent.
  */
 export async function runDefinitionUpdate(
   transport: ReadTransport,
@@ -116,40 +136,62 @@ export async function runDefinitionUpdate(
   const channel = isChannel ? channelOf(stored) : unwrap(stored);
   // A backup of another channel (or template) is never written over this one.
   if (str(channel.id, 64)?.toLowerCase() !== id) throw new RollbackError('bad_definition');
-
-  let revision: number | null;
-  try {
-    ({ revision } = isChannel
-      ? await runBackup(transport, 'backup.channel', { channel_id: id }, limits)
-      : await runBackup(transport, 'backup.code_template', { code_template_id: id }, limits));
-  } catch (error) {
-    if (error instanceof ReadError) {
-      // runBackup never throws definition_too_large (only the definition read does).
-      throw new RollbackError(
-        error.code === 'not_installed'
-          ? 'engine_error'
-          : error.code === 'definition_too_large'
-            ? 'answer_too_large'
-            : error.code,
-      );
+  const call: DefinitionWriteCall = isChannel ? 'update-channel' : 'update-code-template';
+  const maxBytes = limits.maxDefinitionBytes;
+  const refused = (error: unknown): never => {
+    if (error instanceof DefinitionWriteError) {
+      throw new RollbackError(error.code === 'too_large' ? 'bad_definition' : error.code);
     }
     throw error;
+  };
+  // Before any call: a definition that cannot be written as XML reads nothing and sends nothing.
+  try {
+    definitionWriteXml(call, definition, { maxBytes, revision: expectedRevision });
+  } catch (error) {
+    refused(error);
   }
+
+  const read = async (): Promise<{ revision: number | null; definition: string }> => {
+    try {
+      return isChannel
+        ? await runBackup(transport, 'backup.channel', { channel_id: id }, limits)
+        : await runBackup(transport, 'backup.code_template', { code_template_id: id }, limits);
+    } catch (error) {
+      if (error instanceof ReadError) {
+        // runBackup never throws definition_too_large (only the definition read does), nor
+        // content_too_large (only the content reads do).
+        throw new RollbackError(
+          error.code === 'not_installed'
+            ? 'engine_error'
+            : error.code === 'definition_too_large' || error.code === 'content_too_large'
+              ? 'answer_too_large'
+              : error.code,
+        );
+      }
+      throw error;
+    }
+  };
+  const { revision } = await read();
   if (revision === null) throw new RollbackError('bad_answer');
   // Edited since the pre-change backup: that edit has no backup, so it is not overwritten.
   if (revision !== expectedRevision) return { updated: false, revision };
-  channel.revision = revision;
 
-  // No query: `override` and `startEdit` are never sent.
-  const response = await transport.call({
-    method: 'PUT',
-    path: isChannel ? `/api/channels/${id}` : `/api/codeTemplates/${id}`,
-    body: { kind: isChannel ? 'channel-json' : 'code-template-json', text: JSON.stringify(stored) },
-  });
+  // The stored text itself, with the revision just read: it is not parsed and written again,
+  // so a number keeps its text. No query: `override` and `startEdit` are never sent.
+  const response = await sendDefinition(transport, { call, id }, definition, {
+    maxBytes,
+    revision,
+  }).catch(refused);
   if (response.status === 409) return { updated: false, revision };
   if (response.status === 404) throw new RollbackError('not_found');
   if (response.status !== 200) throw new RollbackError('engine_error');
   const updated = updatedOf(response.body);
   if (updated === undefined) throw new RollbackError('bad_answer');
+  if (!updated) return { updated, revision };
+  // M20: what the engine holds now must be what was sent. Never written again.
+  const after = await read();
+  if (storedDiffers(isChannel ? 'channel' : 'code_template', response.sent, after.definition)) {
+    throw new RollbackError('stored_differs');
+  }
   return { updated, revision };
 }

@@ -1,0 +1,16 @@
+<map>
+  <entry>
+    <string>made.up.host</string>
+    <com.mirth.connect.util.ConfigurationProperty>
+      <value>made up “quoted” Łódź é – 日 👍</value>
+      <comment>made up “quoted” Łódź é – 日 👍</comment>
+    </com.mirth.connect.util.ConfigurationProperty>
+  </entry>
+  <entry>
+    <string>made.up.port</string>
+    <com.mirth.connect.util.ConfigurationProperty>
+      <value>8081</value>
+      <comment></comment>
+    </com.mirth.connect.util.ConfigurationProperty>
+  </entry>
+</map>

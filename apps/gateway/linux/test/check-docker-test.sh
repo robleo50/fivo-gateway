@@ -35,6 +35,10 @@ ADDRESS='https://gw.fivo.example'
 SECRET='made-up-secret-5d2c8e1f7a3b9c40'
 
 work=$(mktemp -d)
+# The script's own temporary folder: only what it leaves there counts. A CI runner's /tmp is
+# shared with other jobs, whose tests make identity files of their own.
+scratch="$work/tmp"
+mkdir "$scratch"
 cleanup() {
   docker rm -f "$NAME" >/dev/null 2>&1 || true
   docker volume rm "$NAME" >/dev/null 2>&1 || true
@@ -52,7 +56,7 @@ docker run -d --name "$NAME" --user 1000:1000 -v "$NAME:$STATE" "$IMAGE" sleep 6
 check() {
   set +e
   # An empty test root: nothing of this machine's own folders is looked at.
-  sh "$script" --test-root "$work" >"$work/out" 2>"$work/err"
+  TMPDIR="$scratch" sh "$script" --test-root "$work" >"$work/out" 2>"$work/err"
   code=$?
   set -e
   out=$(cat "$work/out")
@@ -68,8 +72,7 @@ check() {
     printf '    expected: %s\n    got:      %s\n' "$2" "$out"
     cat "$work/err"
   fi
-  left=$(find "${TMPDIR:-/tmp}" -maxdepth 2 -name identity.json 2>/dev/null | grep -v "^$work" || true)
-  [ -z "$left" ] || fail "$1: a copy of the identity file was left behind"
+  [ -z "$(ls -A "$scratch")" ] || fail "$1: something was left behind in the temporary folder"
 }
 
 check 'a running container is found by container' \

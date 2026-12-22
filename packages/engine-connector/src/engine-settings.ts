@@ -15,13 +15,26 @@
  * query. Mirth has no revision for either, so a write is compare-before-write: read, compare
  * both digests, restore placeholders, PUT once (never retried), read again.
  *
+ * M20: both are read as XML and converted (reads/definition-read.ts), and written as XML
+ * (writes/definition-write.ts); the text kept as a backup is still the engine's JSON form. The
+ * read after a write must give the full digest of what was sent, or the write ends
+ * `stored_differs`; nothing is written again.
+ *
  * Nothing here logs, and no error carries any part of a script, a value or the engine's
  * answer: a fixed code only.
  */
 import { createHash } from 'node:crypto';
 import { MASK, maskCode, maskText } from './reads/mask';
+import { fetchDefinition } from './reads/definition-read';
+import { ReadError } from './reads/errors';
 import { isObj, mapEntries, obj } from './reads/mirth-json';
 import type { ReadTransport } from './reads/run';
+import {
+  DefinitionWriteError,
+  definitionWriteXml,
+  sendDefinition,
+} from './writes/definition-write';
+import type { DefinitionWriteCall } from './writes/definition-write';
 
 export type SettingsKind = 'global_scripts' | 'configuration_map';
 
@@ -52,7 +65,11 @@ export type SettingsErrorCode =
   | 'answer_too_large'
   | 'not_found'
   | 'engine_error'
-  | 'placeholder_unknown';
+  | 'placeholder_unknown'
+  /** M20: a script, a value or a comment holds a character XML 1.0 forbids. Nothing was sent. */
+  | 'forbidden_character'
+  /** M20: the engine took the write, and the read after it shows something else. */
+  | 'stored_differs';
 
 /** A fixed code only: never engine text, never a script or a value. */
 export class SettingsError extends Error {
@@ -198,29 +215,93 @@ export async function readSettings(
   kind: SettingsKind,
   limits: SettingsLimits,
 ): Promise<string> {
-  const response = await transport.call({ method: 'GET', path: SETTINGS_PATHS[kind] });
-  if (response.status === 404) throw new SettingsError('not_found');
-  if (response.status !== 200) throw new SettingsError('engine_error');
-  if (Buffer.byteLength(response.body, 'utf8') > limits.maxDefinitionBytes) {
-    throw new SettingsError('answer_too_large');
+  // M20: read as XML and converted; the text is the engine's own JSON form of it.
+  let read;
+  try {
+    read = await fetchDefinition(
+      transport,
+      kind === 'global_scripts' ? 'globalScripts' : 'configurationMap',
+      {},
+      limits.maxDefinitionBytes,
+    );
+  } catch (error) {
+    if (error instanceof ReadError) {
+      throw new SettingsError(
+        error.code === 'answer_too_large'
+          ? 'answer_too_large'
+          : error.code === 'engine_error'
+            ? 'engine_error'
+            : 'bad_answer',
+      );
+    }
+    throw error;
   }
-  parseJson(response.body, 'bad_answer');
-  return response.body;
+  if (read.kind === 'not_found') throw new SettingsError('not_found');
+  if (read.kind !== 'ok' || !isObj(read.value)) throw new SettingsError('bad_answer');
+  return read.json;
 }
 
-async function put(transport: ReadTransport, kind: SettingsKind, body: string): Promise<void> {
-  // No query: nothing but the body is sent. Sent once, never retried.
-  const response = await transport.call({
-    method: 'PUT',
-    path: SETTINGS_PATHS[kind],
-    body: {
-      kind: kind === 'global_scripts' ? 'global-scripts-json' : 'configuration-map-json',
-      text: body,
-    },
-  });
+const WRITE_CALLS: Record<SettingsKind, DefinitionWriteCall> = {
+  global_scripts: 'update-global-scripts',
+  configuration_map: 'update-configuration-map',
+};
+
+const refused = (error: unknown): never => {
+  if (error instanceof DefinitionWriteError) {
+    throw new SettingsError(error.code === 'too_large' ? 'bad_definition' : error.code);
+  }
+  throw error;
+};
+
+/** Throws when `body` cannot be written as XML. Called before any request of a write. */
+function checkWritable(kind: SettingsKind, body: string, limits: SettingsLimits): void {
+  try {
+    definitionWriteXml(WRITE_CALLS[kind], body, { maxBytes: limits.maxDefinitionBytes });
+  } catch (error) {
+    refused(error);
+  }
+}
+
+async function put(
+  transport: ReadTransport,
+  kind: SettingsKind,
+  body: string,
+  limits: SettingsLimits,
+): Promise<string> {
+  // No query: nothing but the body is sent, as XML. Sent once, never retried.
+  const response = await sendDefinition(transport, { call: WRITE_CALLS[kind] }, body, {
+    maxBytes: limits.maxDefinitionBytes,
+  }).catch(refused);
   if (response.status === 404) throw new SettingsError('not_found');
   if (response.status !== 204 && response.status !== 200) throw new SettingsError('engine_error');
+  // What was sent, as a read gives it back (the same converter as the read after the write).
+  return response.sent;
 }
+
+/**
+ * M20: the read after a write. Its full digest must be the digest of what was sent, or the
+ * engine stored something else: `stored_differs`. Answers the new view digest.
+ */
+async function readBack(
+  transport: ReadTransport,
+  kind: SettingsKind,
+  sent: string,
+  limits: SettingsLimits,
+): Promise<string> {
+  const after = await readSettings(transport, kind, limits);
+  if (settingsDigest(kind, after) !== settingsDigest(kind, sent)) {
+    throw new SettingsError('stored_differs');
+  }
+  return viewOf(kind, after);
+}
+
+/** The full digest of a text that is known to be the kind's JSON. */
+const settingsDigest = (kind: SettingsKind, definition: string): string => {
+  const parsed = parseJson(definition, 'bad_answer');
+  return kind === 'global_scripts'
+    ? globalScriptsSha256(parseGlobalScripts(parsed))
+    : configurationMapSha256(parseConfigurationMap(parsed));
+};
 
 const viewOf = (kind: SettingsKind, definition: string): string => {
   const parsed = parseJson(definition, 'bad_answer');
@@ -275,8 +356,8 @@ export async function runSettingsUpdate(
     }
     body = configurationMapBody(restoreConfigurationMap(update.entries, current));
   }
-  await put(transport, kind, body);
-  return { updated: true, viewSha256: viewOf(kind, await readSettings(transport, kind, limits)) };
+  const sent = await put(transport, kind, body, limits);
+  return { updated: true, viewSha256: await readBack(transport, kind, sent, limits) };
 }
 
 /**
@@ -292,8 +373,10 @@ export async function runSettingsRollback(
   limits: SettingsLimits,
 ): Promise<SettingsWriteAnswer> {
   settingsSha256(kind, definition);
+  // Before any call: a text that cannot be written as XML reads nothing and sends nothing.
+  checkWritable(kind, definition, limits);
   const before = await readSettings(transport, kind, limits);
   if (settingsSha256(kind, before) !== expectedSha256) return { updated: false };
-  await put(transport, kind, definition);
-  return { updated: true, viewSha256: viewOf(kind, await readSettings(transport, kind, limits)) };
+  const sent = await put(transport, kind, definition, limits);
+  return { updated: true, viewSha256: await readBack(transport, kind, sent, limits) };
 }

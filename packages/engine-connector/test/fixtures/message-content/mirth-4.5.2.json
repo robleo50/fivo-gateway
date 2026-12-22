@@ -1,0 +1,334 @@
+{
+  "_header": {
+    "note": "SYNTHETIC, NOT RECORDED. Made-up answers in the JSON shape Mirth 4.5.2 gives; fake HL7 and ids; no engine was read. See README.md.",
+    "version": "4.5.2"
+  },
+  "calls": {
+    "read-message-content": {
+      "status": 200,
+      "body": {
+        "message": {
+          "messageId": 42,
+          "serverId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+          "channelId": "11111111-2222-4333-8444-555555555555",
+          "receivedDate": {
+            "time": 1765390000000,
+            "timezone": "UTC"
+          },
+          "processed": true,
+          "originalId": 40,
+          "importId": null,
+          "connectorMessages": {
+            "entry": [
+              {
+                "int": 0,
+                "connectorMessage": {
+                  "messageId": 42,
+                  "metaDataId": 0,
+                  "channelId": "11111111-2222-4333-8444-555555555555",
+                  "channelName": "FAKE channel",
+                  "connectorName": "Source",
+                  "serverId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+                  "receivedDate": {
+                    "time": 1765390000000,
+                    "timezone": "UTC"
+                  },
+                  "status": "TRANSFORMED",
+                  "sendAttempts": 0,
+                  "errorCode": 0,
+                  "raw": {
+                    "channelId": "11111111-2222-4333-8444-555555555555",
+                    "messageId": 42,
+                    "metaDataId": 0,
+                    "contentType": "RAW",
+                    "content": "MSH|^~\\&|FAKE-SENDER|FAKE-FAC|FAKE-RECEIVER|FAKE-FAC|20261201120000||ORU^R01|FAKE-CTRL-0001|P|2.5.1\rPID|1||FAKE-ID-000||MADEUP^PERSON||19000101|U",
+                    "dataType": "HL7V2",
+                    "encrypted": false
+                  },
+                  "processedRaw": {
+                    "channelId": "11111111-2222-4333-8444-555555555555",
+                    "messageId": 42,
+                    "metaDataId": 0,
+                    "contentType": "PROCESSED_RAW",
+                    "content": "MSH|^~\\&|FAKE-SENDER|FAKE-FAC|FAKE-RECEIVER|FAKE-FAC|20261201120000||ORU^R01|FAKE-CTRL-0001|P|2.5.1\rPID|1||FAKE-ID-000||MADEUP^PERSON||19000101|U\rZFK|1|FAKE-PROCESSED",
+                    "dataType": "HL7V2",
+                    "encrypted": false
+                  },
+                  "transformed": {
+                    "channelId": "11111111-2222-4333-8444-555555555555",
+                    "messageId": 42,
+                    "metaDataId": 0,
+                    "contentType": "TRANSFORMED",
+                    "content": "<HL7Message><MSH><MSH.10>FAKE-CTRL-0001</MSH.10></MSH></HL7Message>",
+                    "dataType": "XML",
+                    "encrypted": false
+                  },
+                  "encoded": {
+                    "channelId": "11111111-2222-4333-8444-555555555555",
+                    "messageId": 42,
+                    "metaDataId": 0,
+                    "contentType": "ENCODED",
+                    "content": "MSH|^~\\&|FAKE-SENDER|FAKE-FAC|FAKE-RECEIVER|FAKE-FAC|20261201120000||ORU^R01|FAKE-CTRL-0001|P|2.5.1\rPID|1||FAKE-ID-000||MADEUP^PERSON||19000101|U",
+                    "dataType": "HL7V2",
+                    "encrypted": false
+                  },
+                  "response": {
+                    "channelId": "11111111-2222-4333-8444-555555555555",
+                    "messageId": 42,
+                    "metaDataId": 0,
+                    "contentType": "RESPONSE",
+                    "content": "FAKE-SOURCE-RESPONSE",
+                    "dataType": "RAW",
+                    "encrypted": false
+                  },
+                  "sourceMapContent": {
+                    "encrypted": false,
+                    "content": {
+                      "@class": "java.util.HashMap",
+                      "entry": [
+                        {
+                          "string": [
+                            "FAKE-SOURCE-KEY",
+                            "FAKE-SOURCE-VALUE"
+                          ]
+                        },
+                        {
+                          "string": "FAKE-NUMBER",
+                          "int": 7
+                        }
+                      ]
+                    }
+                  },
+                  "connectorMapContent": {
+                    "encrypted": false,
+                    "content": {}
+                  },
+                  "channelMapContent": {
+                    "encrypted": false,
+                    "content": {
+                      "@class": "java.util.HashMap",
+                      "entry": [
+                        {
+                          "string": [
+                            "FAKE-CHANNEL-KEY",
+                            "FAKE-CHANNEL-VALUE"
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  "responseMapContent": {
+                    "encrypted": false,
+                    "content": {
+                      "@class": "java.util.HashMap",
+                      "entry": [
+                        {
+                          "string": [
+                            "d1",
+                            "FAKE-RESPONSE-MAP-VALUE"
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  "processingErrorContent": {
+                    "encrypted": false,
+                    "content": null
+                  },
+                  "postProcessorErrorContent": {
+                    "encrypted": false,
+                    "content": "FAKE-POSTPROCESSOR-ERROR"
+                  },
+                  "responseErrorContent": {
+                    "encrypted": false
+                  }
+                }
+              },
+              {
+                "int": 1,
+                "connectorMessage": {
+                  "messageId": 42,
+                  "metaDataId": 1,
+                  "channelId": "11111111-2222-4333-8444-555555555555",
+                  "channelName": "FAKE channel",
+                  "connectorName": "FAKE destination",
+                  "serverId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+                  "receivedDate": {
+                    "time": 1765390000100,
+                    "timezone": "UTC"
+                  },
+                  "sendDate": {
+                    "time": 1765390000200,
+                    "timezone": "UTC"
+                  },
+                  "responseDate": {
+                    "time": 1765390000300,
+                    "timezone": "UTC"
+                  },
+                  "status": "ERROR",
+                  "sendAttempts": 3,
+                  "errorCode": 1,
+                  "raw": {
+                    "channelId": "11111111-2222-4333-8444-555555555555",
+                    "messageId": 42,
+                    "metaDataId": 0,
+                    "contentType": "RAW",
+                    "content": "<HL7Message/>",
+                    "dataType": "XML",
+                    "encrypted": false
+                  },
+                  "transformed": {
+                    "channelId": "11111111-2222-4333-8444-555555555555",
+                    "messageId": 42,
+                    "metaDataId": 0,
+                    "contentType": "TRANSFORMED",
+                    "content": "<HL7Message/>",
+                    "dataType": "XML",
+                    "encrypted": false
+                  },
+                  "encoded": {
+                    "channelId": "11111111-2222-4333-8444-555555555555",
+                    "messageId": 42,
+                    "metaDataId": 0,
+                    "contentType": "ENCODED",
+                    "content": "MSH|^~\\&|FAKE-SENDER|FAKE-FAC|FAKE-RECEIVER|FAKE-FAC|20261201120000||ORU^R01|FAKE-CTRL-0001|P|2.5.1\rPID|1||FAKE-ID-000||MADEUP^PERSON||19000101|U",
+                    "dataType": "HL7V2",
+                    "encrypted": false
+                  },
+                  "sent": {
+                    "channelId": "11111111-2222-4333-8444-555555555555",
+                    "messageId": 42,
+                    "metaDataId": 0,
+                    "contentType": "SENT",
+                    "content": "<com.mirth.connect.connectors.tcp.TcpDispatcherProperties><remoteAddress>fake.example.invalid</remoteAddress></com.mirth.connect.connectors.tcp.TcpDispatcherProperties>",
+                    "dataType": "XML",
+                    "encrypted": false
+                  },
+                  "response": {
+                    "channelId": "11111111-2222-4333-8444-555555555555",
+                    "messageId": 42,
+                    "metaDataId": 0,
+                    "contentType": "RESPONSE",
+                    "content": "MSA|AE|FAKE-CTRL-0001",
+                    "dataType": "HL7V2",
+                    "encrypted": false
+                  },
+                  "responseTransformed": {
+                    "channelId": "11111111-2222-4333-8444-555555555555",
+                    "messageId": 42,
+                    "metaDataId": 0,
+                    "contentType": "RESPONSE_TRANSFORMED",
+                    "content": "<ack>FAKE</ack>",
+                    "dataType": "XML",
+                    "encrypted": false
+                  },
+                  "processedResponse": {
+                    "channelId": "11111111-2222-4333-8444-555555555555",
+                    "messageId": 42,
+                    "metaDataId": 0,
+                    "contentType": "PROCESSED_RESPONSE",
+                    "content": "FAKE-PROCESSED-RESPONSE",
+                    "dataType": "RAW",
+                    "encrypted": false
+                  },
+                  "connectorMapContent": {
+                    "encrypted": false,
+                    "content": {
+                      "@class": "java.util.HashMap",
+                      "entry": [
+                        {
+                          "string": [
+                            "FAKE-CONNECTOR-KEY",
+                            "FAKE-CONNECTOR-VALUE"
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  "processingErrorContent": {
+                    "encrypted": false,
+                    "content": "FAKE-PROCESSING-ERROR: made-up stack line"
+                  },
+                  "responseErrorContent": {
+                    "encrypted": false,
+                    "content": "FAKE-RESPONSE-ERROR"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "read-message-attachments": {
+      "status": 200,
+      "body": {
+        "list": {
+          "attachment": [
+            {
+              "id": "made-up-att-1",
+              "messageId": 42,
+              "type": "text/plain",
+              "encrypt": false
+            },
+            {
+              "id": "made-up-att-2",
+              "messageId": 42,
+              "type": "application/pdf",
+              "encrypt": false
+            }
+          ]
+        }
+      }
+    },
+    "read-message-attachment": {
+      "status": 200,
+      "body": {
+        "attachment": {
+          "id": "made-up-att-1",
+          "messageId": 42,
+          "type": "text/plain",
+          "content": "RkFLRS1BVFRBQ0hNRU5ULUJZVEVTIG1hZGUgdXA=",
+          "encrypt": false
+        }
+      }
+    },
+    "read-message-search": {
+      "status": 200,
+      "body": {
+        "list": {
+          "message": [
+            {
+              "messageId": 42,
+              "serverId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+              "receivedDate": {
+                "time": 1765390000000,
+                "timezone": "UTC"
+              },
+              "processed": true,
+              "connectorMessages": {
+                "entry": {
+                  "int": 0,
+                  "connectorMessage": {
+                    "metaDataId": 0,
+                    "connectorName": "Source",
+                    "status": "TRANSFORMED",
+                    "raw": {
+                      "channelId": "11111111-2222-4333-8444-555555555555",
+                      "messageId": 42,
+                      "metaDataId": 0,
+                      "contentType": "RAW",
+                      "content": "FAKE-SEARCH-HIT-CONTENT",
+                      "dataType": "HL7V2",
+                      "encrypted": false
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}
