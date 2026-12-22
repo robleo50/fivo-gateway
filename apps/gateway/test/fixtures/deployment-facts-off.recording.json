@@ -743,7 +743,10 @@
         "GET /api/channels/statistics",
         "GET /api/channels/statuses",
         "GET /api/channels/statuses",
-        "GET /api/channels/statuses"
+        "GET /api/channels/statuses",
+        "GET /api/server/version",
+        "GET /api/server/version",
+        "GET /api/server/version"
       ],
       "logs": []
     },
@@ -785,7 +788,9 @@
         "GET /api/channels/statistics",
         "GET /api/channels/statistics",
         "GET /api/channels/statuses",
-        "GET /api/channels/statuses"
+        "GET /api/channels/statuses",
+        "GET /api/server/version",
+        "GET /api/server/version"
       ],
       "logs": []
     },
@@ -827,7 +832,9 @@
         "GET /api/channels/statistics",
         "GET /api/channels/statistics",
         "GET /api/channels/statuses",
-        "GET /api/channels/statuses"
+        "GET /api/channels/statuses",
+        "GET /api/server/version",
+        "GET /api/server/version"
       ],
       "logs": []
     },
@@ -846,7 +853,13 @@
         "GET /api/channels/statuses",
         "GET /api/channels/statuses",
         "GET /api/channels/statuses",
-        "GET /api/channels/statuses"
+        "GET /api/channels/statuses",
+        "GET /api/server/version",
+        "GET /api/server/version",
+        "GET /api/server/version",
+        "GET /api/server/version",
+        "GET /api/server/version",
+        "GET /api/server/version"
       ],
       "logs": []
     },
@@ -1539,6 +1552,8 @@
         "GET /api/server/channelMetadata",
         "GET /api/server/channelTags",
         "GET /api/server/channelTags",
+        "GET /api/server/version",
+        "GET /api/server/version",
         "GET /api/system/stats",
         "GET /api/system/stats",
         "GET /api/users",

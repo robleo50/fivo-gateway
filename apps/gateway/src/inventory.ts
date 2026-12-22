@@ -7,6 +7,11 @@
  * last sent it. The first pass after a start reads every channel; a quiet engine costs the
  * list read and nothing else. Once a day every channel is read again.
  *
+ * A channel whose detail read failed is read again on the next pass, once, so a passing fault
+ * recovers fast; while it keeps failing with the same change key it is then read at most once
+ * every 60 minutes (2026-12-21). A changed key, `forget()` and the daily full pass read it at
+ * once, and a read that works clears what was remembered.
+ *
  * Read-only GETs on the runtime allow-list. The definitions are parsed into facts by
  * @fivo/engine-connector (filter and mask included) and dropped; what is sent is checked
  * against the strict facts schema and cut into `facts` frames. Only ids, counts and fixed
@@ -18,7 +23,7 @@ import {
   readChannelFacts,
   readInventoryList,
 } from '@fivo/engine-connector';
-import type { EngineSession } from '@fivo/engine-connector';
+import type { EngineSession, ReadTransport } from '@fivo/engine-connector';
 import {
   CHANNEL_DETAIL_SPEC,
   CHANNEL_LIST_SPEC,
@@ -46,6 +51,11 @@ import type { ProbeChannel } from './tls-probe';
 export const FACTS_INTERVAL_MS = 300_000;
 /** Every channel is read again this often, whatever the list says. */
 export const FULL_REFRESH_MS = 24 * 60 * 60 * 1000;
+
+/** A channel that keeps failing with the same change key is read again this often at most. */
+export const FAILED_RETRY_MS = 60 * 60 * 1000;
+/** The most failed channels one pass lists in the log, each on its own line. */
+export const FAILED_LOG_MAX = 50;
 
 type Row = Record<string, unknown>;
 
@@ -121,6 +131,13 @@ interface Memory {
   enabled: Map<string, boolean>;
   /** M17 F1: channel id -> last-modified time, as the last pass read the list. */
   modified?: Map<string, number | null>;
+  /**
+   * Channel id -> the detail reads that failed in a row for one change key, and when the last
+   * one was. Recorded only by a pass whose frames went out, like `sent`.
+   */
+  failing: Map<string, { key: string; count: number; at: number }>;
+  /** The pass `request` asked for that has not started yet, when there is one. */
+  requested?: Promise<void> | undefined;
   pass: number;
   fullAt: number;
   timer: NodeJS.Timeout | undefined;
@@ -172,6 +189,7 @@ export class InventorySync {
       const memory: Memory = this.#engines.get(id) ?? {
         sent: new Map(),
         enabled: new Map(),
+        failing: new Map(),
         pass: 0,
         fullAt: 0,
         timer: undefined,
@@ -193,7 +211,10 @@ export class InventorySync {
   /** Forgets what was sent (of one engine, or of all): the next pass reads every channel. */
   forget(engineId?: string): void {
     for (const [id, memory] of this.#engines) {
-      if (engineId === undefined || engineId === id) memory.sent.clear();
+      if (engineId === undefined || engineId === id) {
+        memory.sent.clear();
+        memory.failing.clear();
+      }
     }
   }
 
@@ -215,6 +236,26 @@ export class InventorySync {
     if (memory === undefined) return Promise.resolve();
     memory.busy = memory.busy.then(() => this.#run(engineId, memory)).catch(() => undefined);
     return memory.busy;
+  }
+
+  /**
+   * Asks for one pass of one engine, soon: it runs after the pass in hand. While a pass asked
+   * for this way has not started, asking again adds none, so an engine that goes down and
+   * comes back many times never has more than one pass waiting.
+   */
+  request(engineId: string): Promise<void> {
+    const memory = this.#engines.get(engineId);
+    if (memory === undefined) return Promise.resolve();
+    if (memory.requested !== undefined) return memory.requested;
+    const pass = memory.busy
+      .then(() => {
+        memory.requested = undefined;
+        return this.#run(engineId, memory);
+      })
+      .catch(() => undefined);
+    memory.requested = pass;
+    memory.busy = pass;
+    return pass;
   }
 
   async #run(engineId: string, memory: Memory): Promise<void> {
@@ -240,14 +281,38 @@ export class InventorySync {
     );
     const startedAt = now();
     const full = startedAt - memory.fullAt >= FULL_REFRESH_MS;
-    const reader = inventoryReader(session, READ_LIMITS, true);
+    // The HTTP status of the detail read in hand, for the log: a number, never a body.
+    let answered: number | undefined;
+    const watched: ReadTransport = {
+      call: async (spec) => {
+        const response = await session.call(spec);
+        answered = response.status;
+        return response;
+      },
+    };
+    const reader = inventoryReader(watched, READ_LIMITS, true);
     const details: EngineFacts['details'] = [];
     const read = new Map<string, string>();
     const probeChannels: ProbeChannel[] = [];
     let failed = 0;
+    let waiting = 0;
     const failedIds: string[] = [];
+    const failures: { channel_id: string; code: string; status: number | null }[] = [];
     for (const [channelId, key] of list.changeKeys) {
       if (!full && memory.sent.get(channelId) === key) continue;
+      const before = memory.failing.get(channelId);
+      if (
+        !full &&
+        before !== undefined &&
+        before.key === key &&
+        before.count >= 2 &&
+        startedAt - before.at < FAILED_RETRY_MS
+      ) {
+        // It failed, and failed again on the quick retry: it waits for its hour.
+        waiting++;
+        continue;
+      }
+      answered = undefined;
       try {
         const facts = await readChannelFacts(reader, channelId);
         if (facts === undefined) throw new ReadError('bad_answer');
@@ -261,10 +326,27 @@ export class InventorySync {
           connectors: row.connectors,
         });
         read.set(channelId, key);
-      } catch {
-        // This channel is read again on the next pass; the rest of the pass still goes out.
+      } catch (error) {
+        // This channel is read again later; the rest of the pass still goes out.
         failed++;
         failedIds.push(channelId);
+        failures.push({
+          channel_id: channelId,
+          code: error instanceof ReadError ? error.code : failureCode(error),
+          status: answered ?? null,
+        });
+      }
+    }
+    if (failed > 0 || waiting > 0) {
+      // Ids, fixed codes and status numbers only: never a name, a body or an error text.
+      log.warn('facts.detail_failed', {
+        engine_id: engineId,
+        failed,
+        waiting,
+        listed: Math.min(failed, FAILED_LOG_MAX),
+      });
+      for (const failure of failures.slice(0, FAILED_LOG_MAX)) {
+        log.warn('facts.detail_failed_channel', { engine_id: engineId, ...failure });
       }
     }
     let frames: Payload<'facts'>[];
@@ -331,10 +413,26 @@ export class InventorySync {
     for (const id of [...memory.enabled.keys()]) {
       if (!list.changeKeys.has(id)) memory.enabled.delete(id);
     }
-    for (const [id, key] of read) memory.sent.set(id, key);
-    // A channel whose read failed must be read again on the next pass: forget what an earlier
-    // pass recorded for it, or its unchanged key would make the next pass skip it.
-    for (const id of failedIds) memory.sent.delete(id);
+    for (const id of [...memory.failing.keys()]) {
+      if (!list.changeKeys.has(id)) memory.failing.delete(id);
+    }
+    for (const [id, key] of read) {
+      memory.sent.set(id, key);
+      memory.failing.delete(id);
+    }
+    // A channel whose read failed must be read again: forget what an earlier pass recorded
+    // for it, or its unchanged key would make every later pass skip it. How soon it is read
+    // again is counted per change key: the next pass once, then once every 60 minutes.
+    for (const id of failedIds) {
+      memory.sent.delete(id);
+      const key = list.changeKeys.get(id) ?? '';
+      const before = memory.failing.get(id);
+      memory.failing.set(id, {
+        key,
+        count: before !== undefined && before.key === key ? before.count + 1 : 1,
+        at: startedAt,
+      });
+    }
     if (full) memory.fullAt = startedAt;
     log.info('facts.sent', {
       engine_id: engineId,

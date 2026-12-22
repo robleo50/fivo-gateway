@@ -175,7 +175,7 @@ describe('link', () => {
     expect(hub.proofs).toBe(0);
   });
 
-  it('snapshot then deltas: a full snapshot on connect, then only the changed channel, two bulk calls per poll', async () => {
+  it('snapshot then deltas: a full snapshot on connect, then only the changed channel, two bulk calls and the version read per poll', async () => {
     await running();
     const snapshot = await hub.waitFor('snapshot', (s) => s.engine_id === 'eng-1');
     expect(snapshot.channels?.map((c) => c.channel_id).sort()).toEqual([A, B]);
@@ -191,6 +191,8 @@ describe('link', () => {
     expect(engine.requests.slice(before).map((r) => r.path)).toEqual([
       '/api/channels/statuses',
       '/api/channels/statistics',
+      // The version is read on every poll (2026-12-21): an upgraded engine shows at once.
+      '/api/server/version',
     ]);
     // Nothing changed: the delta carries the engine's health and no channel (2026-12-15).
     const quiet = await hub.waitFor('delta', (d) => d.engine_id === 'eng-1');

@@ -49,7 +49,13 @@ function bench() {
   const engine = {
     reachable: true,
     statuses: [status(CHANNEL_A, 'STARTED'), status(CHANNEL_B, 'STARTED')],
+    /** What GET /server/version answers; 'fail' makes that one read throw. */
+    version: '4.5.2' as string,
+    versionReads: 0,
   };
+  /** The engines a facts pass was asked for, in order. */
+  const factsAsked: string[] = [];
+  const facts = { fails: false };
   const link = { up: true };
   const sent: Sent[] = [];
   const logged: { event: string; fields?: LogFields }[] = [];
@@ -60,7 +66,11 @@ function bench() {
       return engine.statuses;
     },
     channelStatistics: async (): Promise<ChannelStatistics[]> => [],
-    version: async () => '4.5.2',
+    version: async () => {
+      engine.versionReads += 1;
+      if (engine.version === 'fail') throw new Error('made-up version read failure');
+      return engine.version;
+    },
   } as unknown as EngineSession;
   const note = (event: string, fields?: LogFields): void =>
     void logged.push(fields === undefined ? { event } : { event, fields });
@@ -74,11 +84,15 @@ function bench() {
     queue,
     now: () => (clock += 1000),
     log: { info: note, warn: note, error: note },
+    requestFacts: async (id) => {
+      factsAsked.push(id);
+      if (facts.fails) throw new Error('made-up facts pass failure');
+    },
   });
   poller.configure([config]);
   // The tests poll by hand: the interval timer is not used.
   poller.stop();
-  return { poller, queue, engine, link, sent, logged, dir };
+  return { poller, queue, engine, link, sent, logged, dir, factsAsked, facts };
 }
 
 describe('the poller reports the engine’s health on every poll', () => {
@@ -191,5 +205,199 @@ describe('the poller reports the engine’s health on every poll', () => {
     expect(drained.engine).toBeUndefined();
     expect(drained.changed.map((c) => c.state)).toEqual(['STOPPED']);
     expect(queue.size).toBe(0);
+  });
+});
+
+describe('the poller reads the engine’s version on every poll', () => {
+  const dirs: string[] = [];
+  const make = () => {
+    const made = bench();
+    dirs.push(made.dir);
+    return made;
+  };
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const versions = (sent: Sent[]) => sent.map((m) => m.payload.engine?.version);
+  const changes = (logged: { event: string; fields?: LogFields }[]) =>
+    logged.filter((l) => l.event === 'engine.version_changed');
+
+  it('an engine upgraded while the gateway runs: the next frame carries the new version', async () => {
+    const { poller, engine, sent, logged } = make();
+    await poller.poll(ENGINE, true);
+    await poller.poll(ENGINE);
+    engine.version = '4.6.0';
+    await poller.poll(ENGINE);
+    expect(versions(sent)).toEqual(['4.5.2', '4.5.2', '4.6.0']);
+    expect(engine.versionReads).toBe(3);
+    expect(changes(logged)).toEqual([
+      {
+        event: 'engine.version_changed',
+        fields: { engine_id: ENGINE, from: '4.5.2', to: '4.6.0' },
+      },
+    ]);
+    // The first version a gateway reads is not a change.
+    expect(sent[2]!.payload.engine).toMatchObject({ reachable: true, code: 'ok' });
+  });
+
+  it('a version read that fails or answers blank keeps the engine up with the last known version', async () => {
+    const { poller, engine, sent, logged, factsAsked } = make();
+    await poller.poll(ENGINE, true);
+    for (const answer of ['fail', '', '   ']) {
+      engine.version = answer;
+      await poller.poll(ENGINE);
+    }
+    expect(versions(sent)).toEqual(['4.5.2', '4.5.2', '4.5.2', '4.5.2']);
+    for (const frame of sent) {
+      expect(frame.payload.engine).toMatchObject({ reachable: true, code: 'ok' });
+    }
+    expect(logged.filter((l) => l.event === 'engine.health')).toHaveLength(1);
+    expect(changes(logged)).toEqual([]);
+    expect(factsAsked).toEqual([]);
+    // The read works again with the same version: nothing changed, nothing is asked for.
+    engine.version = '4.5.2';
+    await poller.poll(ENGINE);
+    expect(changes(logged)).toEqual([]);
+    expect(factsAsked).toEqual([]);
+  });
+
+  it('a version read that fails on the very first poll leaves the version unknown, the engine up', async () => {
+    const { poller, engine, sent, logged, factsAsked } = make();
+    engine.version = 'fail';
+    await poller.poll(ENGINE, true);
+    expect(sent[0]!.payload.engine).toMatchObject({ reachable: true, code: 'ok', version: null });
+    engine.version = '4.5.2';
+    await poller.poll(ENGINE);
+    expect(versions(sent)).toEqual([null, '4.5.2']);
+    // Unknown to known is not a change of version.
+    expect(changes(logged)).toEqual([]);
+    expect(factsAsked).toEqual([]);
+  });
+
+  it('the logged and sent version is cut to 64 characters', async () => {
+    const { poller, engine, sent, logged } = make();
+    await poller.poll(ENGINE, true);
+    engine.version = '9'.repeat(200);
+    await poller.poll(ENGINE);
+    expect(sent[1]!.payload.engine?.version).toBe('9'.repeat(64));
+    expect(changes(logged)[0]?.fields).toEqual({
+      engine_id: ENGINE,
+      from: '4.5.2',
+      to: '9'.repeat(64),
+    });
+  });
+});
+
+describe('the poller asks for a facts pass when an engine comes back or its version changed', () => {
+  const dirs: string[] = [];
+  const make = () => {
+    const made = bench();
+    dirs.push(made.dir);
+    return made;
+  };
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('the first poll and quiet polls ask for none', async () => {
+    const { poller, factsAsked } = make();
+    await poller.poll(ENGINE, true);
+    for (let i = 0; i < 3; i += 1) await poller.poll(ENGINE);
+    expect(factsAsked).toEqual([]);
+  });
+
+  it('an engine that was never reached asks for none when it first answers', async () => {
+    const { poller, engine, factsAsked } = make();
+    engine.reachable = false;
+    await poller.poll(ENGINE, true);
+    await poller.poll(ENGINE);
+    engine.reachable = true;
+    await poller.poll(ENGINE);
+    expect(factsAsked).toEqual([]);
+  });
+
+  it('recovery with the same version asks for one pass, after the poll’s own frame went out', async () => {
+    const { poller, engine, sent, factsAsked } = make();
+    await poller.poll(ENGINE, true);
+    engine.reachable = false;
+    await poller.poll(ENGINE);
+    await poller.poll(ENGINE);
+    expect(factsAsked).toEqual([]);
+    engine.reachable = true;
+    const framesBefore = sent.length;
+    await poller.poll(ENGINE);
+    expect(factsAsked).toEqual([ENGINE]);
+    expect(sent.length).toBe(framesBefore + 1);
+    expect(sent.at(-1)!.payload.engine).toMatchObject({ reachable: true, version: '4.5.2' });
+    // The polls after the recovery ask for nothing more.
+    await poller.poll(ENGINE);
+    await poller.poll(ENGINE);
+    expect(factsAsked).toEqual([ENGINE]);
+  });
+
+  it('a version change without an outage asks for one pass', async () => {
+    const { poller, engine, factsAsked } = make();
+    await poller.poll(ENGINE, true);
+    engine.version = '4.6.0';
+    await poller.poll(ENGINE);
+    expect(factsAsked).toEqual([ENGINE]);
+    await poller.poll(ENGINE);
+    expect(factsAsked).toEqual([ENGINE]);
+  });
+
+  it('a recovery that is also a version change asks for one pass, not two', async () => {
+    const { poller, engine, factsAsked } = make();
+    await poller.poll(ENGINE, true);
+    engine.reachable = false;
+    await poller.poll(ENGINE);
+    engine.reachable = true;
+    engine.version = '4.6.0';
+    await poller.poll(ENGINE);
+    expect(factsAsked).toEqual([ENGINE]);
+  });
+
+  it('a facts request that fails is swallowed and logged with a fixed code; the poll is unharmed', async () => {
+    const { poller, engine, sent, logged, facts, factsAsked } = make();
+    await poller.poll(ENGINE, true);
+    facts.fails = true;
+    engine.version = '4.6.0';
+    await poller.poll(ENGINE);
+    await poller.poll(ENGINE);
+    expect(factsAsked).toEqual([ENGINE]);
+    expect(sent).toHaveLength(3);
+    expect(logged.filter((l) => l.event === 'facts.request_failed')).toEqual([
+      { event: 'facts.request_failed', fields: { engine_id: ENGINE } },
+    ]);
+  });
+
+  it('the poll does not wait for the pass it asked for', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fivo-poller-test-'));
+    dirs.push(dir);
+    let version = '4.5.2';
+    let asked = 0;
+    const session = {
+      channelStatuses: async () => [],
+      channelStatistics: async () => [],
+      version: async () => version,
+    } as unknown as EngineSession;
+    const poller = new Poller({
+      session: () => session,
+      send: async () => true,
+      queue: new DiskQueue(new StateDir(dir)),
+      now: () => 1,
+      log: { info: () => undefined, warn: () => undefined, error: () => undefined },
+      // A pass that never ends.
+      requestFacts: () => {
+        asked += 1;
+        return new Promise<void>(() => undefined);
+      },
+    });
+    poller.configure([config]);
+    poller.stop();
+    await poller.poll(ENGINE, true);
+    version = '4.6.0';
+    await poller.poll(ENGINE);
+    await poller.poll(ENGINE);
+    expect(asked).toBe(1);
   });
 });

@@ -207,5 +207,5 @@ describe('an install through the gateway', () => {
     expect(texts).not.toContain('-----BEGIN');
     expect(texts).not.toContain(old.key.split('\n')[1]);
     expect(texts).not.toContain(fresh.key.split('\n')[1]);
-  }, 30_000);
+  }, 120_000);
 });

@@ -196,6 +196,8 @@ export class Gateway {
       log,
       afterPoll: (id, statuses, tookMs, snapshot) =>
         this.deployments.observe(id, statuses, tookMs, snapshot),
+      // The engine came back or runs another version: one facts pass now, not at the timer.
+      requestFacts: (id) => this.inventory.request(id),
     });
     this.tlsProbe = new TlsProbeSync({
       send: (payload) => this.link.send('tls_probes', payload),

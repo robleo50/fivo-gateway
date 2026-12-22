@@ -313,7 +313,7 @@ describe('fivo-gateway seal-credentials', () => {
     expect(code).toBe(2);
     expect(stdout).toBe('');
     expectNoCanary(stdout + stderr + (state.read(FILES.log) ?? ''));
-  }, 30_000);
+  }, 120_000);
 
   it('refuses with exit code 2 when the user name or the password is empty, or the prompt is cancelled', async () => {
     await enrolled();

@@ -18,7 +18,7 @@ import {
   stripUrl,
 } from '@fivo/engine-connector';
 import { FACTS_MAX_PARTS, FACTS_PART_CHARS, engineFactsSchema, splitFacts } from '@fivo/protocol';
-import { FULL_REFRESH_MS } from '../src/inventory';
+import { FAILED_LOG_MAX, FAILED_RETRY_MS, FULL_REFRESH_MS } from '../src/inventory';
 import {
   FakeInventoryEngine,
   PLANTED,
@@ -636,7 +636,7 @@ describe('a channel whose definition read fails', () => {
   /** The channel ids whose definition was read since `from`. */
   const readSince = (engine: FakeInventoryEngine, from: number) => engine.detailIds.slice(from);
 
-  it('a: a full pass with one failure advances the mark; the next pass reads only the failed and changed channels', async () => {
+  it('a: a full pass with one failure advances the mark; the next pass reads only the failed channel, the one after only a changed one', async () => {
     const engine = new FakeInventoryEngine(3);
     engine.failingChannels.add(b);
     const inventory = inventoryOf(engine, ENGINE);
@@ -649,10 +649,12 @@ describe('a channel whose definition read fails', () => {
     expect(readSince(engine, from)).toEqual([b]);
     expect(second.facts?.details).toEqual([]);
 
+    // b failed twice in a row: it now waits (2026-12-21). The mark still advanced, so only
+    // the changed channel is read.
     engine.save(c);
     from = engine.detailIds.length;
     await inventory.pass();
-    expect(readSince(engine, from)).toEqual([b, c]);
+    expect(readSince(engine, from)).toEqual([c]);
     inventory.stop();
   });
 
@@ -675,29 +677,34 @@ describe('a channel whose definition read fails', () => {
     inventory.stop();
   });
 
-  it('c: a channel that fails on every pass is read on every pass; the others wait for a change or 24 hours', async () => {
+  it('c: a channel that fails on every pass is read on pass 1 and pass 2, then once every 60 minutes; the others wait for a change or 24 hours', async () => {
     const engine = new FakeInventoryEngine(3);
     engine.failingChannels.add(b);
     const inventory = inventoryOf(engine, ENGINE);
-    await inventory.pass();
-    for (let n = 0; n < 3; n++) {
+    const passAt = async (advance: number) => {
+      inventory.clock.now += advance;
       const from = engine.detailIds.length;
-      inventory.clock.now += 300_000;
       await inventory.pass();
-      expect(readSince(engine, from)).toEqual([b]);
-    }
-    engine.save(a);
-    let from = engine.detailIds.length;
-    await inventory.pass();
-    expect(readSince(engine, from)).toEqual([a, b]);
+      return readSince(engine, from);
+    };
+    expect(await passAt(0)).toEqual([a, b, c]);
+    // The quick retry: a passing fault recovers on the next pass.
+    expect(await passAt(300_000)).toEqual([b]);
+    // Eleven more five-minute passes, up to 55 minutes after the retry: not read.
+    for (let n = 0; n < 11; n++) expect(await passAt(300_000)).toEqual([]);
+    // 60 minutes after the retry it is read once, and then waits again.
+    expect(await passAt(300_000)).toEqual([b]);
+    for (let n = 0; n < 11; n++) expect(await passAt(300_000)).toEqual([]);
+    expect(await passAt(300_000)).toEqual([b]);
 
-    inventory.clock.now += FULL_REFRESH_MS;
-    from = engine.detailIds.length;
-    await inventory.pass();
-    expect(readSince(engine, from)).toEqual([a, b, c]);
-    from = engine.detailIds.length;
-    await inventory.pass();
-    expect(readSince(engine, from)).toEqual([b]);
+    // Another channel's change is read at once; the waiting one stays waiting.
+    engine.save(a);
+    expect(await passAt(300_000)).toEqual([a]);
+
+    // The daily full pass reads every channel at once, the waiting one too, and advances
+    // its mark although b failed: the pass after it reads nothing.
+    expect(await passAt(FULL_REFRESH_MS)).toEqual([a, b, c]);
+    expect(await passAt(300_000)).toEqual([]);
     inventory.stop();
   });
 
@@ -737,6 +744,212 @@ describe('a channel whose definition read fails', () => {
     const quiet = await inventory.pass();
     expect(readSince(engine, from)).toEqual([]);
     expect(quiet.facts?.details).toEqual([]);
+    inventory.stop();
+  });
+
+  it('f: a changed key reads a waiting channel at once, with one quick retry for the new key', async () => {
+    const engine = new FakeInventoryEngine(3);
+    engine.failingChannels.add(b);
+    const inventory = inventoryOf(engine, ENGINE);
+    const pass = async () => {
+      inventory.clock.now += 300_000;
+      const from = engine.detailIds.length;
+      await inventory.pass();
+      return readSince(engine, from);
+    };
+    await pass();
+    expect(await pass()).toEqual([b]);
+    expect(await pass()).toEqual([]);
+    engine.save(b);
+    expect(await pass()).toEqual([b]);
+    expect(await pass()).toEqual([b]);
+    expect(await pass()).toEqual([]);
+    inventory.stop();
+  });
+
+  it('g: forget() reads a waiting channel at once', async () => {
+    const engine = new FakeInventoryEngine(3);
+    engine.failingChannels.add(b);
+    const inventory = inventoryOf(engine, ENGINE);
+    await inventory.pass();
+    await inventory.pass();
+    let from = engine.detailIds.length;
+    await inventory.pass();
+    expect(readSince(engine, from)).toEqual([]);
+    inventory.sync.forget(ENGINE);
+    from = engine.detailIds.length;
+    await inventory.pass();
+    expect(readSince(engine, from)).toEqual([a, b, c]);
+    inventory.stop();
+  });
+
+  it('h: a success clears what was remembered: a later failure gets its quick retry again', async () => {
+    const engine = new FakeInventoryEngine(3);
+    engine.failingChannels.add(b);
+    const inventory = inventoryOf(engine, ENGINE);
+    const pass = async (advance = 300_000) => {
+      inventory.clock.now += advance;
+      const from = engine.detailIds.length;
+      const result = await inventory.pass();
+      return { read: readSince(engine, from), details: result.facts?.details ?? [] };
+    };
+    await pass();
+    expect((await pass()).read).toEqual([b]);
+    expect((await pass()).read).toEqual([]);
+    // The fault ends while the channel waits: its hour comes, the read works, it is sent.
+    engine.failingChannels.delete(b);
+    const recovered = await pass(FAILED_RETRY_MS);
+    expect(recovered.read).toEqual([b]);
+    expect(recovered.details.map((d) => d.channel_id)).toEqual([b]);
+    expect((await pass()).read).toEqual([]);
+    // It fails again with the same key (the daily full pass finds it): the count starts
+    // over, so it is retried once on the next pass and then waits.
+    engine.failingChannels.add(b);
+    expect((await pass(FULL_REFRESH_MS)).read).toEqual([a, b, c]);
+    expect((await pass()).read).toEqual([b]);
+    expect((await pass()).read).toEqual([]);
+    inventory.stop();
+  });
+
+  it('i: the log says which channels failed and why: ids, fixed codes and status numbers only', async () => {
+    const engine = new FakeInventoryEngine(3);
+    engine.failingChannels.add(b);
+    // c answers 200 with a body that is not JSON: another fixed code, with its status.
+    const session = engine.session;
+    const broken = {
+      call: async (spec: { path: string }) => {
+        const answer = await session.call(spec as never);
+        return spec.path.endsWith(`/channels/${c}`)
+          ? { ...answer, body: `${PLANTED}not-json Made-up feed 3` }
+          : answer;
+      },
+    };
+    Object.defineProperty(engine, 'session', { get: () => broken });
+    const inventory = inventoryOf(engine, ENGINE);
+    const lines = (from: number) =>
+      inventory.logs
+        .slice(from)
+        .map((line) => JSON.parse(line) as { event: string; fields: Record<string, unknown> })
+        .filter((line) => line.event.startsWith('facts.detail_failed'));
+
+    await inventory.pass();
+    expect(lines(0)).toEqual([
+      {
+        event: 'facts.detail_failed',
+        fields: { engine_id: ENGINE, failed: 2, waiting: 0, listed: 2 },
+      },
+      {
+        event: 'facts.detail_failed_channel',
+        fields: { engine_id: ENGINE, channel_id: b, code: 'engine_error', status: 500 },
+      },
+      {
+        event: 'facts.detail_failed_channel',
+        fields: { engine_id: ENGINE, channel_id: c, code: 'bad_answer', status: 200 },
+      },
+    ]);
+    await inventory.pass();
+    // Both wait now: the pass says how many it skipped and lists none.
+    const from = inventory.logs.length;
+    await inventory.pass();
+    expect(lines(from)).toEqual([
+      {
+        event: 'facts.detail_failed',
+        fields: { engine_id: ENGINE, failed: 0, waiting: 2, listed: 0 },
+      },
+    ]);
+    const all = inventory.logs.join('\n');
+    expect(all).not.toContain('Made-up');
+    expect(all).not.toContain(PLANTED);
+    inventory.stop();
+  });
+
+  it('j: a request that got no answer is logged with its code and no status; a healthy pass writes no such line', async () => {
+    const healthy = inventoryOf(new FakeInventoryEngine(2), ENGINE);
+    await healthy.pass();
+    expect(healthy.logs.join('\n')).not.toContain('facts.detail_failed');
+    healthy.stop();
+
+    const engine = new FakeInventoryEngine(2);
+    const session = engine.session;
+    const dropping = {
+      call: async (spec: { path: string }) => {
+        if (spec.path.endsWith(`/channels/${a}`)) throw new Error('made-up socket hang up');
+        return session.call(spec as never);
+      },
+    };
+    Object.defineProperty(engine, 'session', { get: () => dropping });
+    const inventory = inventoryOf(engine, ENGINE);
+    await inventory.pass();
+    const failed = inventory.logs
+      .map((line) => JSON.parse(line) as { event: string; fields: Record<string, unknown> })
+      .filter((line) => line.event === 'facts.detail_failed_channel');
+    expect(failed).toEqual([
+      {
+        event: 'facts.detail_failed_channel',
+        fields: { engine_id: ENGINE, channel_id: a, code: 'unreachable', status: null },
+      },
+    ]);
+    expect(inventory.logs.join('\n')).not.toContain('socket hang up');
+    inventory.stop();
+  });
+
+  it('k: at most 50 failed channels are listed, and the count stays whole', async () => {
+    const engine = new FakeInventoryEngine(FAILED_LOG_MAX + 5);
+    for (const id of engine.channels.keys()) engine.failingChannels.add(id);
+    const inventory = inventoryOf(engine, ENGINE);
+    await inventory.pass();
+    const lines = inventory.logs.map(
+      (line) => JSON.parse(line) as { event: string; fields: Record<string, unknown> },
+    );
+    expect(lines.filter((line) => line.event === 'facts.detail_failed_channel')).toHaveLength(
+      FAILED_LOG_MAX,
+    );
+    expect(lines.find((line) => line.event === 'facts.detail_failed')?.fields).toEqual({
+      engine_id: ENGINE,
+      failed: FAILED_LOG_MAX + 5,
+      waiting: 0,
+      listed: FAILED_LOG_MAX,
+    });
+    inventory.stop();
+  });
+});
+
+describe('a pass that is asked for', () => {
+  it('runs after the pass in hand, and asking again while it waits adds none', async () => {
+    const engine = new FakeInventoryEngine(1);
+    // The list read of the first pass is held open, so the passes asked for must wait.
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const session = engine.session;
+    let listReads = 0;
+    let hold = true;
+    const slow = {
+      call: async (spec: { path: string }) => {
+        if (spec.path === '/api/channels/idsAndNames') {
+          listReads += 1;
+          if (hold) await held;
+        }
+        return session.call(spec as never);
+      },
+    };
+    Object.defineProperty(engine, 'session', { get: () => slow });
+    const inventory = inventoryOf(engine, ENGINE);
+    const running = inventory.sync.run(ENGINE);
+    // The engine goes down and comes back five times while the pass is in hand.
+    const asked = Array.from({ length: 5 }, () => inventory.sync.request(ENGINE));
+    expect(new Set(asked).size).toBe(1);
+    hold = false;
+    release();
+    await running;
+    await Promise.all(asked);
+    // The pass in hand and one asked-for pass: two list reads, not six.
+    expect(listReads).toBe(2);
+    // Once that pass has started, a new request is a new pass.
+    await inventory.sync.request(ENGINE);
+    expect(listReads).toBe(3);
+    // An engine this gateway does not have is nothing to do.
+    await inventory.sync.request('00000000-0000-7000-8000-00000000e999');
+    expect(listReads).toBe(3);
     inventory.stop();
   });
 });

@@ -5,6 +5,11 @@
  * found nothing changed still sends its health, so the hub's check time is renewed). A full
  * `snapshot` goes out on every connect and on request. While the link is down the channel
  * changes wait in the disk queue, coalesced per channel; a health-only delta never waits.
+ *
+ * The engine's version is read again on every poll that reached the engine (2026-12-21): an
+ * engine upgraded while the gateway runs is reported with its new version on the next poll.
+ * When an engine comes back after a failed poll, or its version changed, one facts pass of
+ * that engine is asked for at once (`requestFacts`), instead of waiting for its timer.
  */
 import { EngineBackoffError, EngineCallError, PinMismatchError } from '@fivo/engine-connector';
 import type { ChannelStatistics, DashboardStatus, EngineSession } from '@fivo/engine-connector';
@@ -29,6 +34,8 @@ interface EngineState {
   /** False until the engine has answered once. */
   known: boolean;
   version: string | null;
+  /** True when the poll that just ran found a reason to ask for a facts pass. */
+  wantFacts: boolean;
   seq: number;
   timer: NodeJS.Timeout | undefined;
   busy: Promise<void>;
@@ -52,7 +59,17 @@ export interface PollerDeps {
     tookMs: number,
     snapshot: boolean,
   ) => Promise<void>;
+  /**
+   * Asks for one facts (inventory) pass of the engine, at most once per poll: when the engine
+   * answered again after a failed poll, or its version changed between two polls. Never on
+   * the first poll after a start. Called after the poll's own frames went out and not waited
+   * for; a failure is logged with the engine id only.
+   */
+  requestFacts?: (engineId: string) => Promise<void>;
 }
+
+/** The longest version text kept, sent and logged (the health schema's limit). */
+const VERSION_MAX = 64;
 
 export function failureCode(error: unknown): string {
   if (error instanceof EngineBackoffError) return 'login_backoff';
@@ -104,6 +121,7 @@ export class Poller {
         health: { reachable: false, code: 'not_polled', version: null, checked_at: 0 },
         known: false,
         version: null,
+        wantFacts: false,
         seq: 0,
         timer: undefined,
         busy: Promise.resolve(),
@@ -144,6 +162,7 @@ export class Poller {
     if (state === undefined) return Promise.resolve();
     state.busy = state.busy
       .then(() => this.#poll(engineId, state, snapshot))
+      .then(() => this.#askFacts(engineId, state))
       .then(() => this.#after(engineId, state))
       .catch(() => undefined);
     return state.busy;
@@ -157,6 +176,41 @@ export class Poller {
     await this.#deps.afterPoll(engineId, last.statuses, last.tookMs, last.snapshot);
   }
 
+  /** Asks for the facts pass the poll that just ended wanted. Never waited for. */
+  #askFacts(engineId: string, state: EngineState): void {
+    if (!state.wantFacts) return;
+    state.wantFacts = false;
+    const { requestFacts, log } = this.#deps;
+    if (requestFacts === undefined) return;
+    const failed = (): void => log.warn('facts.request_failed', { engine_id: engineId });
+    try {
+      void requestFacts(engineId).catch(failed);
+    } catch {
+      failed();
+    }
+  }
+
+  /**
+   * Reads the engine's version after a poll that reached the engine. A read that fails or
+   * answers blank changes nothing: the last known version stays and the engine stays up.
+   * True when the version is not the one the poll before knew.
+   */
+  async #readVersion(engineId: string, state: EngineState, session: EngineSession) {
+    let read: string;
+    try {
+      read = (await session.version()).trim().slice(0, VERSION_MAX);
+    } catch {
+      return false;
+    }
+    const from = state.version;
+    if (read === '' || read === from) return false;
+    state.version = read;
+    // The first version this gateway reads is not a change.
+    if (from === null) return false;
+    this.#deps.log.info('engine.version_changed', { engine_id: engineId, from, to: read });
+    return true;
+  }
+
   async #poll(engineId: string, state: EngineState, snapshot: boolean): Promise<void> {
     const { send, queue, now, log } = this.#deps;
     const session = this.#deps.session(engineId);
@@ -164,11 +218,13 @@ export class Poller {
     let code = 'ok';
     const began = Date.now();
     state.last = { statuses: undefined, tookMs: 0, snapshot };
+    state.wantFacts = false;
+    let versionChanged = false;
     try {
       if (session === undefined) throw new Error('no session');
       const statuses = await session.channelStatuses();
       const statistics = await session.channelStatistics();
-      state.version ??= await session.version();
+      versionChanged = await this.#readVersion(engineId, state, session);
       const byId = new Map(statistics.map((row) => [row.channelId, row]));
       current = new Map(
         statuses.map((status) => [
@@ -190,6 +246,10 @@ export class Poller {
     const healthChanged = health.reachable !== state.health.reachable || code !== state.health.code;
     if (healthChanged)
       log.info('engine.health', { engine_id: engineId, reachable: health.reachable, code });
+    // Back after a failed poll (only an engine that had answered before), or another version:
+    // what the engine holds may have changed, so its facts are asked for now.
+    const recovered = health.reachable && state.known && !state.health.reachable;
+    state.wantFacts = recovered || versionChanged;
     state.health = health;
 
     const changed: ChannelState[] = [];
