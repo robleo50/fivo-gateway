@@ -305,3 +305,93 @@ describe('discoverEngine', () => {
     expect(fake.bytesReceived).toBe(0);
   });
 });
+
+describe('M23: the certificate a login was sealed for', () => {
+  const logins = (fake: FakeMirth): number =>
+    fake.requests.filter((r) => r.path === '/api/users/_login').length;
+  const other = Array.from({ length: 32 }, () => '0A').join(':');
+
+  it('the expected certificate, in either case: discovered as before, exactly one login', async () => {
+    for (const write of [
+      (text: string) => text.toUpperCase(),
+      (text: string) => text.toLowerCase(),
+    ]) {
+      const fake = await mirth();
+      const found = await discoverEngine({
+        baseUrl: fake.url,
+        credentials: { username: fake.user, password: fake.password },
+        expectedFingerprint: write(fake.fingerprint),
+      });
+      expect(found.fingerprint).toBe(fake.fingerprint.toUpperCase());
+      expect(found.serverId).toBe(fake.serverId);
+      expect(logins(fake)).toBe(1);
+    }
+  });
+
+  it('another certificate: cert_mismatch after one TLS contact, and no request at all', async () => {
+    const fake = await mirth();
+    expect(other).not.toBe(fake.fingerprint.toUpperCase());
+    const error = await failure(
+      discoverEngine({
+        baseUrl: fake.url,
+        credentials: { username: fake.user, password: fake.password },
+        expectedFingerprint: other,
+      }),
+    );
+    expect(error.code).toBe('cert_mismatch');
+    expect(error.message).toBe('discovery failed: cert_mismatch');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    // One connection, on which the certificate was read. The gateway closes it the moment
+    // it has the certificate, so the server may not count the handshake as finished.
+    expect(fake.connections).toBe(1);
+    expect(fake.tlsConnections).toBeLessThanOrEqual(1);
+    expect(fake.requests).toEqual([]);
+    expect(fake.bytesReceived).toBe(0);
+    expect(logins(fake)).toBe(0);
+
+    // Positive control: the same server and login without the lock are discovered, and the
+    // counters see it.
+    await discoverEngine({
+      baseUrl: fake.url,
+      credentials: { username: fake.user, password: fake.password },
+    });
+    expect(logins(fake)).toBe(1);
+    expect(fake.connections).toBeGreaterThan(1);
+    expect(fake.tlsConnections).toBeGreaterThan(0);
+    expect(fake.bytesReceived).toBeGreaterThan(0);
+  });
+
+  it('an expected certificate that cannot be read is a mismatch, never no lock', async () => {
+    for (const unreadable of ['', 'not-a-fingerprint', 'AB:CD', `${other}:0A`, other.slice(1)]) {
+      const fake = await mirth();
+      const error = await failure(
+        discoverEngine({
+          baseUrl: fake.url,
+          credentials: { username: fake.user, password: fake.password },
+          expectedFingerprint: unreadable,
+        }),
+      );
+      expect(error.code, unreadable).toBe('cert_mismatch');
+      expect(fake.requests, unreadable).toEqual([]);
+    }
+  });
+
+  it('one attempt: a refused login is not tried again', async () => {
+    const fake = await mirth();
+    const error = await failure(
+      discoverEngine({
+        baseUrl: fake.url,
+        credentials: { username: fake.user, password: 'made-up-wrong' },
+        expectedFingerprint: fake.fingerprint,
+      }),
+    );
+    expect(error.code).toBe('login_refused');
+    expect(logins(fake)).toBe(1);
+  });
+
+  it('both M23 codes are fixed failure codes', () => {
+    expect(DISCOVER_FAILURES).toContain('address_mismatch');
+    expect(DISCOVER_FAILURES).toContain('cert_mismatch');
+    expect(DISCOVER_FAILURES).toHaveLength(7);
+  });
+});

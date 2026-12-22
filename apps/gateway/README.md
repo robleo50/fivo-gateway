@@ -206,6 +206,24 @@ to this gateway's key, and the gateway finds the engine's certificate, server id
 version itself (`gateway.discover_engine`). Use `seal-credentials` on the host only for a
 gateway older than 8g, or when the login must not be typed into a browser.
 
+**The address lock (M23).** A sealed login can carry the address it was sealed for, and the
+certificate. The web form and `fivo-gateway seal-credentials` (for an engine that is in the
+gateway's configuration) seal the address in. A lock that is there is always enforced; a
+login without one works as before.
+
+- When an engine is added, the gateway compares the sealed address with the address in the
+  command before it connects or looks up a name. Another address answers `address_mismatch`.
+  A sealed certificate is compared with the one the server shows, before the login is sent;
+  another one answers `cert_mismatch`. One attempt, nothing is tried again.
+- After that, a stored login is sent only while the engine's address in the signed
+  configuration is the address it was sealed for. If the two differ the gateway sends
+  nothing to the engine and shows it as not answering with the code
+  `credentials_unreadable`; its log has one `engine.login_withheld` line with the engine id
+  and the code `address_mismatch`. Seal the login again for the engine to fix it.
+- Two addresses are the same when scheme, host (in any case, with or without a closing dot),
+  and port are the same; `https://host` is port 443. The sealed certificate is not compared
+  after registration: the pin in the configuration rules, and a certificate renewal changes it.
+
 ### tools/seal-credentials (for the test engine)
 
 `tools/seal-credentials` seals from a local file with the ids and key given by hand. It is

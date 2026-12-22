@@ -360,6 +360,7 @@ const AlertKind = z.enum([
   'compliance_finding',
   'audit_chain_broken',
   'agent_breaker_open',
+  'agent_engine_added',
 ]);
 const AlertSeverity = z.enum(['warning', 'critical']);
 const AlertStatus = z.enum(['pending', 'firing', 'acknowledged', 'resolved']);

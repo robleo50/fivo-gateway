@@ -191,14 +191,31 @@ async function openBound(
 export interface EngineCredentials {
   username: string;
   password: string;
+  /**
+   * M23: the engine address (`https://host:port`) this login was sealed for. When it is
+   * there, the gateway sends the login to no other address. A login sealed before M23 has none.
+   */
+  baseUrl?: string;
+  /** M23: the only certificate (SHA-256, `AA:BB:...`) the login may be sent to, when known. */
+  certSha256?: string;
 }
 
+/**
+ * Seals a login. The address and the expected certificate, when given, go inside the sealed
+ * text, so nobody who relays it can send it to another server. A gateway built before M23
+ * ignores both: the hub checks the gateway feature `sealed_address` first where it matters.
+ */
 export function sealCredentials(
   recipientPublicKey: Uint8Array,
   binding: SealBinding,
   credentials: EngineCredentials,
 ): Promise<Sealed> {
-  const text = JSON.stringify({ username: credentials.username, password: credentials.password });
+  const text = JSON.stringify({
+    username: credentials.username,
+    password: credentials.password,
+    ...(credentials.baseUrl === undefined ? {} : { base_url: credentials.baseUrl }),
+    ...(credentials.certSha256 === undefined ? {} : { cert_sha256: credentials.certSha256 }),
+  });
   return seal(recipientPublicKey, binding, new TextEncoder().encode(text));
 }
 
@@ -208,9 +225,22 @@ export async function openCredentials(
   sealed: Sealed,
 ): Promise<EngineCredentials> {
   const text = new TextDecoder().decode(await open(recipientPrivateKey, binding, sealed));
-  const value = JSON.parse(text) as Partial<EngineCredentials>;
-  if (typeof value.username !== 'string' || typeof value.password !== 'string') {
+  const value = JSON.parse(text) as Record<string, unknown>;
+  const { username, password, base_url: baseUrl, cert_sha256: certSha256 } = value;
+  if (typeof username !== 'string' || typeof password !== 'string') {
     throw new SealError('the sealed blob does not hold credentials');
   }
-  return { username: value.username, password: value.password };
+  // A lock that is there but unreadable is never treated as no lock.
+  if (
+    (baseUrl !== undefined && typeof baseUrl !== 'string') ||
+    (certSha256 !== undefined && typeof certSha256 !== 'string')
+  ) {
+    throw new SealError('the sealed blob does not hold credentials');
+  }
+  return {
+    username,
+    password,
+    ...(baseUrl === undefined ? {} : { baseUrl }),
+    ...(certSha256 === undefined ? {} : { certSha256 }),
+  };
 }

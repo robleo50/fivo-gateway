@@ -9,9 +9,11 @@ import {
   FACTS_REJECTED,
   configBodySchema,
   makeEnvelope,
+  SealError,
   openCredentials,
+  sameEngineAddress,
 } from '@fivo/protocol';
-import type { AnyEnvelope, ConfigBody, Envelope } from '@fivo/protocol';
+import type { AnyEnvelope, ConfigBody, EngineCredentials, Envelope } from '@fivo/protocol';
 import { importSigningPublicKey, openSigned } from '@fivo/protocol/signing';
 import { CommandRunner } from './commands';
 import { MessageWriteRunner } from './message-writes';
@@ -137,6 +139,8 @@ export class Gateway {
   readonly #journals: InstallJournals;
   /** Engine id -> the one sender of the store PUTs of that engine's session. */
   readonly #storeWriters = new Map<string, CertificateStoreWriter>();
+  /** M23: engines whose stored login is held back (sealed for another address), for the log. */
+  readonly #loginWithheld = new Set<string>();
   /** `gateway.update`, held back while an install or roll back of a certificate is open. */
   readonly #update: GuardedUpdate;
   readonly #recoveries = new Set<string>();
@@ -617,16 +621,9 @@ export class Gateway {
           [],
         // Opened in memory at each login, bound to this organization, gateway and engine.
         credentials: async () => {
-          const sealed = this.#config?.engines.find(
-            (e) => e.engine_id === engine.engine_id,
-          )?.credentials;
-          if (!sealed) throw new NoCredentialsError('no credentials for this engine');
-          const binding = {
-            orgId: config.org_id,
-            gatewayId: config.gateway_id,
-            engineId: engine.engine_id,
-          };
-          return openCredentials(state.sealingPrivateKey(), binding, sealed);
+          const login = await this.#openLogin(engine.engine_id);
+          if (login === undefined) throw new NoCredentialsError('no credentials for this engine');
+          return login;
         },
       });
     }
@@ -649,12 +646,50 @@ export class Gateway {
    * credentials in memory for one comparison. Never logged, never sent.
    */
   async #ownUsername(engineId: string): Promise<string | undefined> {
+    return (await this.#openLogin(engineId))?.username;
+  }
+
+  /**
+   * The one place the running gateway opens an engine's stored login: in memory, bound to
+   * this organization, gateway and engine, from the config as it is now. Undefined when the
+   * engine has no login.
+   *
+   * M23, the address lock: a login that carries the address it was sealed for is handed out
+   * only while the engine's address in the signed config is that same address
+   * (sameEngineAddress). When it differs this throws a SealError before the session has the
+   * login, so nothing is sent: no sign-in is tried, the engine reads as not reachable with
+   * the fixed code `credentials_unreadable` (the stored login cannot be used for this
+   * engine; sealing the login again for the address is the remedy), and no backoff is
+   * started, so the next poll after a config whose address matches signs in at once. A
+   * login without an address works as before.
+   *
+   * The login's `certSha256` is not compared here: after registration the pin in the config
+   * rules (every connection is pinned to it before anything is sent), and a certificate
+   * renewal changes that pin while the stored login keeps the old value.
+   */
+  async #openLogin(engineId: string): Promise<EngineCredentials | undefined> {
     const config = this.#config;
-    const sealed = config?.engines.find((e) => e.engine_id === engineId)?.credentials;
-    if (config === undefined || !sealed) return undefined;
+    const engine = config?.engines.find((e) => e.engine_id === engineId);
+    if (config === undefined || engine === undefined || !engine.credentials) return undefined;
     const binding = { orgId: config.org_id, gatewayId: config.gateway_id, engineId };
-    return (await openCredentials(this.#options.state.sealingPrivateKey(), binding, sealed))
-      .username;
+    const login = await openCredentials(
+      this.#options.state.sealingPrivateKey(),
+      binding,
+      engine.credentials,
+    );
+    if (login.baseUrl !== undefined && !sameEngineAddress(login.baseUrl, engine.base_url)) {
+      // Logged once per engine until its address matches again: the id and a fixed code.
+      if (!this.#loginWithheld.has(engineId)) {
+        this.#loginWithheld.add(engineId);
+        this.#options.log.warn('engine.login_withheld', {
+          engine_id: engineId,
+          code: 'address_mismatch',
+        });
+      }
+      throw new SealError('the login was sealed for another address');
+    }
+    this.#loginWithheld.delete(engineId);
+    return login;
   }
 
   async #readStatus(engineId: string): Promise<Record<string, unknown>> {

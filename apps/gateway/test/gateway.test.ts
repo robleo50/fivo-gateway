@@ -1938,3 +1938,146 @@ describe('M20 U8a: an engine’s global scripts and configuration map', () => {
     ]);
   });
 });
+
+describe('M23: the address a stored login was sealed for', () => {
+  /** The engine's login, sealed for `engineId` with the given lock inside. */
+  const lockedLogin = (engineId: string, lock: { baseUrl?: string; certSha256?: string }) =>
+    sealCredentials(
+      fromBase64Url(hub.sealingPublicKey),
+      { orgId: hub.orgId, gatewayId: hub.gatewayId, engineId },
+      { username: engine.user, password: engine.password, ...lock },
+    );
+  const withheld = (): Record<string, unknown>[] =>
+    (state.read(FILES.log) ?? '')
+      .split('\n')
+      .filter((line) => line.includes('engine.login_withheld'))
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+
+  it('sends nothing while the configured address is not the locked one, and signs in when it matches again', async () => {
+    await enrolled();
+    // The address the login was sealed for: a second engine that would take the same login.
+    const other = await FakeEngine.start(NAMES);
+    try {
+      hub.setConfig([
+        await engineConfig('eng-1', {
+          credentials: await lockedLogin('eng-1', { baseUrl: other.url }),
+        }),
+      ]);
+      await startGateway();
+      const held = await hub.waitFor('snapshot', (s) => s.engine_id === 'eng-1');
+      expect(held.engine).toMatchObject({ reachable: false, code: 'credentials_unreadable' });
+      expect(held.channels).toBeNull();
+      // Several polls later still nothing was asked of the configured engine, and the other
+      // address was never contacted.
+      await sleep(300);
+      expect(engine.loginAttempts).toBe(0);
+      expect(engine.requests).toEqual([]);
+      expect(other.connections).toBe(0);
+      expect(gateway?.status().engines).toMatchObject([{ engine_id: 'eng-1', answering: false }]);
+      // The log says why once, with the engine id and a fixed code: never an address.
+      expect(withheld()).toHaveLength(1);
+      expect(withheld()[0]).toMatchObject({ engine_id: 'eng-1', code: 'address_mismatch' });
+      const logged = state.read(FILES.log) ?? '';
+      for (const never of [engine.url, other.url, engine.user, engine.password]) {
+        expect(logged).not.toContain(never);
+      }
+
+      // The address matches again (the same one, written differently): the next poll signs in.
+      const from = hub.received.length;
+      const port = new URL(engine.url).port;
+      hub.setConfig([
+        await engineConfig('eng-1', {
+          credentials: await lockedLogin('eng-1', { baseUrl: `HTTPS://127.0.0.1:0${port}/` }),
+        }),
+      ]);
+      const back = await hub.waitFor(
+        'snapshot',
+        (s) => s.engine_id === 'eng-1' && s.channels !== null,
+        from,
+      );
+      expect(back.engine).toMatchObject({ reachable: true, code: 'ok' });
+      expect(engine.loginAttempts).toBe(1);
+      expect(engine.logins).toBe(1);
+      expect(other.connections).toBe(0);
+    } finally {
+      await other.close();
+    }
+  });
+
+  it('a config that moves the engine to another address does not take the locked login with it', async () => {
+    await enrolled();
+    const other = await FakeEngine.start(NAMES);
+    try {
+      const credentials = await lockedLogin('eng-1', { baseUrl: engine.url });
+      hub.setConfig([await engineConfig('eng-1', { credentials })]);
+      await startGateway();
+      await hub.waitFor('snapshot', (s) => s.engine_id === 'eng-1' && s.channels !== null);
+      expect(engine.logins).toBe(1);
+
+      // The same sealed login beside another address, which has the same server id and
+      // would accept the login.
+      const from = hub.received.length;
+      hub.setConfig([
+        await engineConfig('eng-1', {
+          credentials,
+          base_url: other.url,
+          fingerprint: other.fingerprint,
+        }),
+      ]);
+      const moved = await hub.waitFor(
+        'snapshot',
+        (s) => s.engine_id === 'eng-1' && !s.engine.reachable,
+        from,
+      );
+      expect(moved.engine.code).toBe('credentials_unreadable');
+      await sleep(300);
+      expect(other.loginAttempts).toBe(0);
+      expect(other.requests).toEqual([]);
+      expect(engine.loginAttempts).toBe(1);
+
+      // Positive control: a login without a lock goes with the address, as before M23.
+      const next = hub.received.length;
+      hub.setConfig([
+        await engineConfig('eng-1', {
+          credentials: await lockedLogin('eng-1', {}),
+          base_url: other.url,
+          fingerprint: other.fingerprint,
+        }),
+      ]);
+      await hub.waitFor('snapshot', (s) => s.engine_id === 'eng-1' && s.channels !== null, next);
+      expect(other.logins).toBe(1);
+    } finally {
+      await other.close();
+    }
+  });
+
+  it('after a certificate renewal the stored login still works: its certSha256 is the old one, the pin in the config rules', async () => {
+    await enrolled();
+    // What a renewal leaves behind: the config pins the certificate the engine has now, and
+    // the login sealed at registration still names the one it had then.
+    const oldCertificate = engine.fingerprint.replace(
+      /^../,
+      engine.fingerprint.startsWith('00') ? '11' : '00',
+    );
+    hub.setConfig([
+      await engineConfig('eng-1', {
+        credentials: await lockedLogin('eng-1', {
+          baseUrl: engine.url,
+          certSha256: oldCertificate,
+        }),
+      }),
+      // A login without any lock, as every login before M23.
+      await engineConfig('eng-2'),
+    ]);
+    await startGateway();
+    for (const id of ['eng-1', 'eng-2']) {
+      const snapshot = await hub.waitFor(
+        'snapshot',
+        (s) => s.engine_id === id && s.channels !== null,
+      );
+      expect(snapshot.engine).toMatchObject({ reachable: true, code: 'ok' });
+    }
+    expect(engine.logins).toBe(2);
+    expect(withheld()).toEqual([]);
+  });
+});

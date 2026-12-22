@@ -105,6 +105,9 @@ export class FakeEngine {
   password = 'made-up-pass phrase&=1';
   logins = 0;
   loginAttempts = 0;
+  /** M23: every TCP connection that arrived, and every one that finished its TLS handshake. */
+  connections = 0;
+  tlsConnections = 0;
   /** Status reads that still show the old state after a control. */
   settleReads = 0;
   /** Hold each login this long, to prove logins are not sent in parallel. */
@@ -146,6 +149,8 @@ export class FakeEngine {
         });
       },
     );
+    this.#server.on('connection', () => void this.connections++);
+    this.#server.on('secureConnection', () => void this.tlsConnections++);
   }
 
   static async start(channels: Record<string, string> = {}): Promise<FakeEngine> {

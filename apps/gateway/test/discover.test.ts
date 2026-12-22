@@ -331,3 +331,248 @@ describe('gateway.discover_engine', () => {
     }
   });
 });
+
+describe('M23: gateway.discover_engine and the address a login was sealed for', () => {
+  const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 100));
+  const login = (lock: { baseUrl?: string; certSha256?: string } = {}) => ({
+    username: engine.user,
+    password: engine.password,
+    ...lock,
+  });
+  const otherCert = Array.from({ length: 32 }, () => '0A').join(':');
+
+  it('another address after sealing: address_mismatch, and neither server sees a connection', async () => {
+    // The swapped address is a second engine that takes the same login: it would work.
+    const swapped = await FakeEngine.start();
+    try {
+      const to = runner();
+      const result = await send(to, {
+        engine_id: ENGINE,
+        base_url: swapped.url,
+        credentials: await sealed(login({ baseUrl: engine.url })),
+      });
+      expect(result).toMatchObject({ status: 'failed', reason: 'address_mismatch' });
+      expect(result.data).toBeUndefined();
+      await settle();
+      expect(swapped.connections).toBe(0);
+      expect(swapped.requests).toEqual([]);
+      expect(swapped.loginAttempts).toBe(0);
+      expect(engine.connections).toBe(0);
+
+      // Positive control: the same command with a login that has no lock reaches the
+      // swapped address and signs in there, and the counters see it.
+      const open = await send(to, {
+        engine_id: ENGINE,
+        base_url: swapped.url,
+        credentials: await sealed(),
+      });
+      expect(open.status).toBe('ok');
+      expect(swapped.connections).toBeGreaterThan(0);
+      expect(swapped.loginAttempts).toBe(1);
+    } finally {
+      await swapped.close();
+    }
+  });
+
+  it('a mismatch never reaches the discovery: no connection, no name lookup', async () => {
+    let calls = 0;
+    const to = runner({
+      discover: () => {
+        calls++;
+        return Promise.reject(new DiscoverError('unreachable'));
+      },
+    });
+    const sealedFor = 'https://engine.made-up.example:8443';
+    for (const other of [
+      // Another port, another host, a host that only looks the same, a longer name.
+      'https://engine.made-up.example:8444',
+      'https://engine2.made-up.example:8443',
+      'https://engine.made-up.examp1e:8443',
+      'https://engine.made-up.example.evil.example:8443',
+      'https://192.0.2.10:8443',
+    ]) {
+      const result = await send(to, {
+        engine_id: ENGINE,
+        base_url: other,
+        credentials: await sealed(login({ baseUrl: sealedFor })),
+      });
+      expect(result, other).toMatchObject({ status: 'failed', reason: 'address_mismatch' });
+    }
+    // A sealed address that cannot be read, or hides the host, matches nothing.
+    for (const lock of [
+      '',
+      'engine.made-up.example:8443',
+      'http://engine.made-up.example:8443',
+      'https://engine.made-up.example:8443/api',
+      'https://engine.made-up.example:8443@192.0.2.10:8443',
+      'https://\u0435ngine.made-up.example:8443',
+    ]) {
+      const result = await send(to, {
+        engine_id: ENGINE,
+        base_url: sealedFor,
+        credentials: await sealed(login({ baseUrl: lock })),
+      });
+      expect(result, lock).toMatchObject({ status: 'failed', reason: 'address_mismatch' });
+    }
+    expect(calls).toBe(0);
+
+    // Positive control: the same address goes on to the discovery.
+    await send(to, {
+      engine_id: ENGINE,
+      base_url: sealedFor,
+      credentials: await sealed(login({ baseUrl: sealedFor })),
+    });
+    expect(calls).toBe(1);
+  });
+
+  it('the same address written differently is accepted', async () => {
+    const seen: string[] = [];
+    const to = runner({
+      discover: (options) => {
+        seen.push(options.baseUrl);
+        return Promise.reject(new DiscoverError('unreachable'));
+      },
+    });
+    const cases: [string, string][] = [
+      ['https://Engine.Made-Up.Example:8443', 'https://engine.made-up.example:8443'],
+      ['HTTPS://engine.made-up.example:8443/', 'https://engine.made-up.example:8443'],
+      ['https://engine.made-up.example.:08443', 'https://engine.made-up.example:8443'],
+      ['https://engine.made-up.example', 'https://engine.made-up.example:443'],
+      ['https://[2001:0DB8:0:0:0:0:0:1]:8443', 'https://[2001:db8::1]:8443'],
+    ];
+    for (const [lock, address] of cases) {
+      const result = await send(to, {
+        engine_id: ENGINE,
+        base_url: address,
+        credentials: await sealed(login({ baseUrl: lock })),
+      });
+      // It went on to the discovery (which here answers that nothing is there).
+      expect(result, lock).toMatchObject({ status: 'failed', reason: 'unreachable' });
+    }
+    // The connection is made to the command's address, as it was written there.
+    expect(seen).toEqual(cases.map(([, address]) => address));
+  });
+
+  it('the right address and certificate: registered as before, exactly one login', async () => {
+    const port = new URL(engine.url).port;
+    const result = await send(runner(), {
+      engine_id: ENGINE,
+      base_url: engine.url,
+      credentials: await sealed(
+        // The same address in another spelling, and the certificate in lower case.
+        login({
+          baseUrl: `HTTPS://127.0.0.1:0${port}/`,
+          certSha256: engine.fingerprint.toLowerCase(),
+        }),
+      ),
+    });
+    expect(result.status).toBe('ok');
+    expect(result.data).toMatchObject({
+      fingerprint: engine.fingerprint.toUpperCase(),
+      server_id: engine.serverId,
+    });
+    expect(engine.loginAttempts).toBe(1);
+    expect(engine.logins).toBe(1);
+  });
+
+  it('another certificate than the sealed one: cert_mismatch after one TLS contact, no login', async () => {
+    const to = runner();
+    const result = await send(to, {
+      engine_id: ENGINE,
+      base_url: engine.url,
+      credentials: await sealed(login({ baseUrl: engine.url, certSha256: otherCert })),
+    });
+    expect(result).toMatchObject({ status: 'failed', reason: 'cert_mismatch' });
+    expect(result.data).toBeUndefined();
+    await settle();
+    // One connection, on which the certificate was read. The gateway closes it the moment
+    // it has the certificate, so the server may not count the handshake as finished.
+    expect(engine.connections).toBe(1);
+    expect(engine.tlsConnections).toBeLessThanOrEqual(1);
+    expect(engine.requests).toEqual([]);
+    expect(engine.loginAttempts).toBe(0);
+
+    // Positive control: the same server with its own certificate sealed in signs in once.
+    const right = await send(to, {
+      engine_id: ENGINE,
+      base_url: engine.url,
+      credentials: await sealed(login({ certSha256: engine.fingerprint })),
+    });
+    expect(right.status).toBe('ok');
+    expect(engine.loginAttempts).toBe(1);
+  });
+
+  it('the address is compared first: a wrong address and a wrong certificate is address_mismatch', async () => {
+    const result = await send(runner(), {
+      engine_id: ENGINE,
+      base_url: engine.url,
+      credentials: await sealed(
+        login({ baseUrl: 'https://192.0.2.10:8443', certSha256: otherCert }),
+      ),
+    });
+    expect(result).toMatchObject({ status: 'failed', reason: 'address_mismatch' });
+    await settle();
+    expect(engine.connections).toBe(0);
+  });
+
+  it('only the login and the expected certificate go on to the discovery', async () => {
+    const seen: Record<string, unknown>[] = [];
+    const to = runner({
+      discover: (options) => {
+        seen.push(options as unknown as Record<string, unknown>);
+        return Promise.reject(new DiscoverError('unreachable'));
+      },
+    });
+    await send(to, {
+      engine_id: ENGINE,
+      base_url: engine.url,
+      credentials: await sealed(login({ baseUrl: engine.url, certSha256: otherCert })),
+    });
+    await send(to, { engine_id: ENGINE, base_url: engine.url, credentials: await sealed() });
+    expect(seen[0]).toEqual({
+      baseUrl: engine.url,
+      credentials: { username: engine.user, password: engine.password },
+      expectedFingerprint: otherCert,
+      timeoutMs: 60_000,
+    });
+    // A login without a lock: as before M23, no expected certificate.
+    expect(seen[1]).toEqual({
+      baseUrl: engine.url,
+      credentials: { username: engine.user, password: engine.password },
+      timeoutMs: 60_000,
+    });
+  });
+
+  it('logs the fixed code only: neither address, nor the certificate', async () => {
+    const swapped = 'https://192.0.2.77:8443';
+    const to = runner();
+    await send(to, {
+      engine_id: ENGINE,
+      base_url: engine.url,
+      credentials: await sealed(login({ baseUrl: swapped })),
+    });
+    await send(to, {
+      engine_id: ENGINE,
+      base_url: engine.url,
+      credentials: await sealed(login({ certSha256: otherCert })),
+    });
+    const finished = lines
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter((line) => line.event === 'discover.finished');
+    expect(finished.map((line) => line.code)).toEqual(['address_mismatch', 'cert_mismatch']);
+    const text = `${lines.join('\n')}\n${JSON.stringify(results)}`;
+    for (const never of [
+      swapped,
+      '192.0.2.77',
+      engine.url,
+      '127.0.0.1',
+      otherCert,
+      engine.fingerprint,
+      engine.fingerprint.toUpperCase(),
+      engine.user,
+      engine.password,
+    ]) {
+      expect(text, never).not.toContain(never);
+    }
+  });
+});

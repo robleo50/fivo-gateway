@@ -289,6 +289,10 @@ export const DISCOVERY_FAILURE_CODES = [
   'not_mirth',
   'login_refused',
   'timeout',
+  /** M23: the login was sealed for another address. No connection was opened. */
+  'address_mismatch',
+  /** M23: not the certificate the login was sealed for. The login was not sent. */
+  'cert_mismatch',
 ] as const;
 export type DiscoveryFailureCode = (typeof DISCOVERY_FAILURE_CODES)[number];
 

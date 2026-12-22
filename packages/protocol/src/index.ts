@@ -28,6 +28,9 @@ export function buildSha(env: Record<string, string | undefined> = process.env):
 // so this entry stays usable in a browser (the web app seals credentials with it in M6).
 export * from './canonical';
 export * from './messages';
+export * from './add-engine';
+// M23: the one compare of two engine addresses (the gateway and Fivo Connect).
+export * from './engine-address';
 // M11 IS1: the inventory facts of an engine and the `facts` frame.
 export * from './inventory';
 // M13 CC3: certificate metadata and the `certificates` frame.
@@ -202,6 +205,8 @@ export const FRESH_CHECK_ACTIONS = [
   'engine_tab_save',
   'definition_rollback',
   'message_write',
+  // M23: a standing permission for an agent to add engines.
+  'agent_engine_permission_give',
 ] as const;
 export type FreshCheckAction = (typeof FRESH_CHECK_ACTIONS)[number];
 
@@ -861,7 +866,8 @@ export const EngineDiscoveryParamsSchema = z.object({
  * GET /orgs/:orgId/gateways/:gatewayId/engine-discoveries/:commandId: how a discovery is
  * going. `working` until the gateway has answered and the engine is registered; then `added`
  * (with the engine) or `failed` (with a fixed `code`: one of the gateway's failure codes
- * `unreachable`, `tls_failed`, `not_mirth`, `login_refused`, `timeout`, or `too_old`,
+ * `unreachable`, `tls_failed`, `not_mirth`, `login_refused`, `timeout`, `address_mismatch`,
+ * `cert_mismatch` (M23: the login was sealed for another address or certificate), or `too_old`,
  * `bad_args`, `expired`, `cancelled`, `server_id_conflict`, `name_taken`, `not_registered`).
  * Never the sealed login, never the Mirth user name.
  */
@@ -1240,8 +1246,26 @@ export const ALERT_KINDS = [
   'compliance_finding',
   'audit_chain_broken',
   'agent_breaker_open',
+  'agent_engine_added',
 ] as const;
 export const AlertKindSchema = z.enum(ALERT_KINDS);
+
+/**
+ * The words people read about an agent_engine_added alert (0121, M23 E1), in the app and in
+ * a notification. Fixed sentences: never the engine's address, its login, the approval
+ * reference or the agent's reason.
+ */
+export const AGENT_ENGINE_ADDED_ALERT_TEXT = {
+  added:
+    'An agent added this engine to Fivo by itself, under its standing permission to add ' +
+    'engines. This is for your information: nothing waits for you and nothing is held up.',
+  action:
+    'If you did not expect it, withdraw the agent’s permission on the Agents page in ' +
+    'Settings and retire the engine.',
+  resolved: 'This notice is closed: it was acknowledged, a week went by, or the engine is gone.',
+} as const;
+/** An agent_engine_added alert stays open at most this many days after the registration. */
+export const AGENT_ENGINE_ADDED_DAYS = 7;
 
 /**
  * The words people read about an agent_breaker_open alert (0085), in the app and in a
@@ -1359,6 +1383,11 @@ export const AlertRuleParamsSchemas = {
    * decide. Organization scope only; one alert per agent and engine.
    */
   agent_breaker_open: z.strictObject({}),
+  /**
+   * M23 E1 (0121): an agent added an engine under its standing permission. No numbers: the
+   * registration decides. Organization scope only; one alert per engine, once.
+   */
+  agent_engine_added: z.strictObject({}),
 } as const;
 export type AlertRuleParams = {
   [K in AlertKindName]: z.infer<(typeof AlertRuleParamsSchemas)[K]>;
@@ -1404,7 +1433,7 @@ export const AlertSummarySchema = z.strictObject({
   findingId: Uuid.nullable(),
   /** That finding's check id; null when the finding is not the caller's to read. */
   checkId: z.string().max(64).nullable(),
-  /** An agent_breaker_open alert: the agent it is about. Null for every other kind. */
+  /** An agent_breaker_open or agent_engine_added alert: its agent. Null for every other kind. */
   agentId: Uuid.nullable(),
   /** That agent's name; null when the agent is not the caller's to read. */
   agentName: z.string().max(200).nullable(),

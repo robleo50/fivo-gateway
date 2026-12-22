@@ -168,6 +168,12 @@ export async function runSealPrompt(
     say(`note: engine ${engineId} is not in this gateway's stored configuration (yet).`);
     say('Check the id against the Engines tab; the sealed login opens for that id only.');
   }
+  // M23: where the engine's address is known (it is in the stored configuration), it goes
+  // inside the sealed login, and the gateway sends the login to no other address. Where it
+  // is not known the login is sealed without one, as before.
+  const baseUrl = stored.success
+    ? stored.data.engines.find((engine) => engine.engine_id === engineId)?.base_url
+    : undefined;
 
   let username: string;
   let password: string;
@@ -195,7 +201,7 @@ export async function runSealPrompt(
     const sealed = await sealCredentials(
       fromBase64Url(publicKey),
       { orgId: identity.org_id, gatewayId: identity.gateway_id, engineId },
-      { username, password },
+      { username, password, ...(baseUrl === undefined ? {} : { baseUrl }) },
     );
     io.out(JSON.stringify({ enc: sealed.enc, ct: sealed.ct }));
   } catch {
@@ -204,5 +210,8 @@ export async function runSealPrompt(
     return 1;
   }
   say('Sealed. The line above is safe to send: it opens only on this gateway, for this engine.');
+  if (baseUrl !== undefined) {
+    say("It is sealed for the engine's address in this gateway's configuration as well.");
+  }
   return 0;
 }

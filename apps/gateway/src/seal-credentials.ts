@@ -4,6 +4,10 @@
  * with HPKE bound to the organization, gateway and engine, and only the sealed JSON is
  * written out. The user name and password are never printed, logged or put in an error.
  *
+ * M23: this tool is not told the engine's address, so the login it seals carries none; the
+ * gateway accepts such a login as before (`fivo-gateway seal-credentials` and the web form
+ * seal the address in).
+ *
  * Run it through tools/seal-credentials (see apps/gateway/README.md).
  */
 import fs from 'node:fs';

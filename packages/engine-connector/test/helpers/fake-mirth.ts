@@ -47,6 +47,8 @@ export class FakeMirth {
   /** Bytes of application data received, across all connections. */
   bytesReceived = 0;
   tlsConnections = 0;
+  /** M23: every TCP connection that arrived, whether or not TLS followed. */
+  connections = 0;
   readonly channels = new Map<string, FakeChannel>();
   readonly certificate: TestCertificate;
   readonly serverId: string;
@@ -74,6 +76,7 @@ export class FakeMirth {
         request.on('end', () => this.#handle(request, Buffer.concat(chunks).toString(), response));
       },
     );
+    this.#server.on('connection', () => void this.connections++);
     this.#server.on('secureConnection', (socket) => {
       this.tlsConnections++;
       socket.on('data', (chunk: Buffer) => (this.bytesReceived += chunk.length));

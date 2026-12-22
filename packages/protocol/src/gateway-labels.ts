@@ -81,13 +81,21 @@ export const GATEWAY_FEATURE_MINIMUMS = [
    * a person (`tool_not_allowed`). gateway-v0.1.27, M20 gate 3.
    */
   { feature: 'channel_create', version: '0.1.27' },
+  /**
+   * Enforces the address and the certificate a login was sealed for (M23): a discovery
+   * answers `address_mismatch` or `cert_mismatch` before the login is used, and a stored
+   * login is not sent to an engine whose configured address differs. A gateway without it
+   * ignores both locks, so the hub checks this feature first where a lock is needed.
+   * gateway-v0.1.28, the release the M23 gate publishes.
+   */
+  { feature: 'sealed_address', version: '0.1.28' },
 ] as const satisfies readonly { feature: string; version: string }[];
 
 /**
  * Features whose minimum is a placeholder until their release is published. They are in
  * the list above, so the hub can ask for them by name, but they are kept out of the
- * `below_minimum` label: a version no gateway has would label every linked gateway. Empty since
- * the third M20 gate.
+ * `below_minimum` label: a version no gateway has would label every linked gateway.
+ * Empty since the M23 gate: every feature above is released.
  */
 export const GATEWAY_FEATURES_NOT_RELEASED: readonly string[] = [];
 

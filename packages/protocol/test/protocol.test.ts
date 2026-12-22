@@ -523,6 +523,8 @@ describe('gateway.discover_engine (M8g)', () => {
       'not_mirth',
       'login_refused',
       'timeout',
+      'address_mismatch',
+      'cert_mismatch',
     ]);
   });
 });

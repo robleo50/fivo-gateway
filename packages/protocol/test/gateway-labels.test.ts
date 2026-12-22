@@ -66,12 +66,12 @@ describe('gateway feature minimums', () => {
       version: '0.1.21',
     });
     expect(gatewayFeatureMinimum('channel_definition')).toBe('0.1.21');
-    expect(GATEWAY_FEATURE_MINIMUMS).toHaveLength(15);
-    // Task 4.1 of m20-channel-definition-read: released, so both are in the label and a
-    // linked gateway below 0.1.21 is labelled `below_minimum`. So is every feature since the
-    // third M20 gate.
+    expect(GATEWAY_FEATURE_MINIMUMS).toHaveLength(16);
+    expect(GATEWAY_FEATURE_MINIMUMS[15]).toEqual({ feature: 'sealed_address', version: '0.1.28' });
+    // Every feature up to the M23 gate is released and in the label: a linked gateway below
+    // one of them is labelled `below_minimum`.
     expect(GATEWAY_FEATURES_NOT_RELEASED).toEqual([]);
-    expect(GATEWAY_LABEL_MINIMUMS).toEqual([...GATEWAY_FEATURE_MINIMUMS]);
+    expect(GATEWAY_LABEL_MINIMUMS).toEqual(GATEWAY_FEATURE_MINIMUMS);
     expect(gatewayVersionAtLeast('0.1.20', gatewayFeatureMinimum('message_list'))).toBe(false);
     expect(gatewayVersionAtLeast('0.1.21', gatewayFeatureMinimum('message_list'))).toBe(true);
   });
@@ -109,7 +109,18 @@ describe('gateway feature minimums', () => {
     for (const version of ['0.1.27', 'gateway-v0.1.27', '0.2.0']) {
       expect(gatewayVersionAtLeast(version, gatewayFeatureMinimum(feature))).toBe(true);
     }
-    expect(highestGatewayMinimum()).toBe('0.1.27');
+  });
+
+  it('sealed_address (M23) is gateway-v0.1.28, released at the M23 gate and in the label', () => {
+    expect(GATEWAY_LABEL_MINIMUMS.map((entry) => entry.feature)).toContain('sealed_address');
+    // 0.1.27 is released without it and would ignore the address inside a sealed login.
+    for (const version of ['0.1.21', '0.1.27', 'gateway-v0.1.27', 'test-1', undefined]) {
+      expect(gatewayVersionAtLeast(version, gatewayFeatureMinimum('sealed_address'))).toBe(false);
+    }
+    for (const version of ['0.1.28', 'gateway-v0.1.28', '0.2.0']) {
+      expect(gatewayVersionAtLeast(version, gatewayFeatureMinimum('sealed_address'))).toBe(true);
+    }
+    expect(highestGatewayMinimum()).toBe('0.1.28');
   });
 
   it('SYSTEM_ISSUER_MIN_GATEWAY_VERSION is read from the list', () => {
@@ -118,7 +129,7 @@ describe('gateway feature minimums', () => {
   });
 
   it('the highest minimum is by version, not by position', () => {
-    expect(highestGatewayMinimum()).toBe('0.1.27');
+    expect(highestGatewayMinimum()).toBe('0.1.28');
     const of = (...versions: string[]) =>
       highestGatewayMinimum(versions.map((version, n) => ({ feature: `made_up_${n}`, version })));
     expect(of('0.1.6', '0.2.0', '0.1.10')).toBe('0.2.0');

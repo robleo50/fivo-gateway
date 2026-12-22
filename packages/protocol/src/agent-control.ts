@@ -214,3 +214,53 @@ export type SetEngineAgentLevelRequest = z.infer<typeof SetEngineAgentLevelReque
 /** PUT /orgs/:orgId/agents/:agentId/ceiling (an admin of the organization). */
 export const SetAgentCeilingRequestSchema = z.strictObject({ ceiling: AgentCeilingSchema });
 export type SetAgentCeilingRequest = z.infer<typeof SetAgentCeilingRequestSchema>;
+
+// M23 E1 (D-187): an agent's standing permission to add engines.
+const permissionUuid = z
+  .string()
+  .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+
+/** What the engines are: a customer's, or the organization's own or test engines. */
+export const ENGINE_PERMISSION_KINDS = ['customer', 'own'] as const;
+export type EnginePermissionKind = (typeof ENGINE_PERMISSION_KINDS)[number];
+
+/** POST /orgs/:orgId/agents/:agentId/engine-permissions (an admin; asks for the fresh check). */
+export const GiveAgentEnginePermissionRequestSchema = z.strictObject({
+  gatewayIds: z.array(permissionUuid).min(1).max(50),
+  /** Required, at most one year ahead. */
+  endsAt: z.iso.datetime(),
+  engineKind: z.enum(ENGINE_PERMISSION_KINDS).optional(),
+  controls: z.boolean().optional(),
+  agentLevel: z.enum(['off', 'operate']).optional(),
+});
+export type GiveAgentEnginePermissionRequest = z.infer<
+  typeof GiveAgentEnginePermissionRequestSchema
+>;
+
+export const AgentEnginePermissionSchema = z.strictObject({
+  id: permissionUuid,
+  agentId: permissionUuid,
+  agentName: z.string(),
+  gateways: z.array(z.strictObject({ id: permissionUuid, name: z.string() })),
+  endsAt: z.string(),
+  engineKind: z.enum(ENGINE_PERMISSION_KINDS),
+  controls: z.boolean(),
+  agentLevel: z.enum(['off', 'operate']),
+  givenByUserId: permissionUuid,
+  givenAt: z.string(),
+  withdrawnAt: z.string().nullable(),
+  state: z.enum(['open', 'ended', 'withdrawn']),
+});
+export type AgentEnginePermissionResponse = z.infer<typeof AgentEnginePermissionSchema>;
+
+/** GET /orgs/:orgId/agent-engine-permissions: every permission not withdrawn, newest first. */
+export const AgentEnginePermissionsResponseSchema = z.strictObject({
+  permissions: z.array(AgentEnginePermissionSchema),
+});
+export type AgentEnginePermissionsResponse = z.infer<typeof AgentEnginePermissionsResponseSchema>;
+
+export const AgentEnginePermissionParamsSchema = z.object({
+  orgId: permissionUuid,
+  agentId: permissionUuid,
+  permissionId: permissionUuid,
+});

@@ -7,14 +7,22 @@
  * it. Every request after that goes through the pinned client with that fingerprint, so the
  * login is only ever sent to the server whose certificate was read.
  *
- * The answer is three values and the family evidence (M22 O1). A failure is one of five fixed codes. Nothing else the server
- * said is returned, put in an error or logged, and neither is the login.
+ * M23: a login may be sealed for one certificate. The caller passes it as
+ * `expectedFingerprint`; the certificate read on first contact is compared with it before
+ * the login is sent, and another certificate ends the discovery as `cert_mismatch` with one
+ * TLS contact made and nothing written. The address lock is the caller's (the gateway
+ * compares the sealed address with the command's before it calls this, so that no
+ * connection and no name lookup happens); `address_mismatch` is in the list for it.
+ *
+ * The answer is three values and the family evidence (M22 O1). A failure is one of seven
+ * fixed codes. Nothing else the server said is returned, put in an error or logged, and
+ * neither is the login.
  */
 import tls from 'node:tls';
 import { MirthClient, parseTarget } from './client';
 import { engineFamilyFromConnectors } from './engine-family';
 import type { EngineFamilyEvidence } from './engine-family';
-import { PinMismatchError } from './pin';
+import { PinMismatchError, normalizeFingerprint } from './pin';
 import { RuntimeAllowList } from './runtime-allowlist';
 
 export const DISCOVER_FAILURES = [
@@ -23,6 +31,10 @@ export const DISCOVER_FAILURES = [
   'not_mirth',
   'login_refused',
   'timeout',
+  /** M23: the login was sealed for another address. No connection was opened. */
+  'address_mismatch',
+  /** M23: not the certificate the login was sealed for. The login was not sent. */
+  'cert_mismatch',
 ] as const;
 export type DiscoverFailure = (typeof DISCOVER_FAILURES)[number];
 
@@ -41,6 +53,12 @@ export interface DiscoverOptions {
   /** `https://host:port` */
   baseUrl: string;
   credentials: { username: string; password: string };
+  /**
+   * M23: the only certificate (SHA-256, colon-separated hex in either case) the login may
+   * be sent to. When it is given and the server presents another one, or this text is not
+   * a fingerprint at all, the discovery fails as `cert_mismatch` before the login is sent.
+   */
+  expectedFingerprint?: string;
   /** The cap on the whole discovery. Default 60 s. */
   timeoutMs?: number;
   /** The cap on one connection or request. Default 15 s, never more than `timeoutMs`. */
@@ -155,6 +173,16 @@ async function familyOf(client: MirthClient): Promise<EngineFamilyEvidence> {
   }
 }
 
+/** True when `expected` is a SHA-256 fingerprint and the same one as `actual`. */
+function sameFingerprint(expected: string, actual: string): boolean {
+  try {
+    return normalizeFingerprint(expected) === normalizeFingerprint(actual);
+  } catch {
+    // A lock that cannot be read is never treated as no lock.
+    return false;
+  }
+}
+
 async function discover(options: DiscoverOptions, stepMs: number): Promise<DiscoveredEngine> {
   let target: { host: string; port: number };
   try {
@@ -164,6 +192,13 @@ async function discover(options: DiscoverOptions, stepMs: number): Promise<Disco
   }
   // 1. The certificate, with nothing sent.
   const fingerprint = await readPeerFingerprint(target.host, target.port, stepMs);
+  // M23: a login sealed for one certificate goes to no other. Nothing has been sent yet.
+  if (
+    options.expectedFingerprint !== undefined &&
+    !sameFingerprint(options.expectedFingerprint, fingerprint)
+  ) {
+    throw new DiscoverError('cert_mismatch', fingerprint);
+  }
   // 2. Everything else pinned to it, through the same allow-list as the running gateway.
   const client = new MirthClient({
     target: options.baseUrl,

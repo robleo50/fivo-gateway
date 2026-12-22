@@ -365,6 +365,53 @@ describe('fivo-gateway seal-credentials', () => {
     expect(run.err).toContain("engine eng-typo is not in this gateway's stored configuration");
     expectNoCanary(everythingWritten(run));
   });
+
+  it('M23: seals the address in when the engine is in the stored configuration, and no address when it is not', async () => {
+    const fake = await enrolled();
+    const address = 'https://192.0.2.20:8443';
+    // The stored configuration as the gateway keeps it (made-up values; nothing connects).
+    const body = {
+      org_id: fake.orgId,
+      gateway_id: fake.gatewayId,
+      seq: 1,
+      issued_at: Date.now(),
+      engines: [
+        {
+          engine_id: ENGINE,
+          base_url: address,
+          fingerprint: Array.from({ length: 32 }, () => 'AB').join(':'),
+          server_id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+        },
+      ],
+    };
+    state.write(FILES.config, JSON.stringify({ body }), 0o600);
+    const key = state.sealingPrivateKey();
+    const open = (engineId: string, line: string) =>
+      openCredentials(
+        key,
+        { orgId: fake.orgId, gatewayId: fake.gatewayId, engineId },
+        UploadEngineCredentialsRequestSchema.parse(JSON.parse(line)),
+      );
+
+    const known = await seal(['--engine', ENGINE], `${USER}\r${PASSWORD}\r`);
+    expect(known.code).toBe(0);
+    expect(await open(ENGINE, known.out[0] ?? '')).toEqual({
+      username: USER,
+      password: PASSWORD,
+      baseUrl: address,
+    });
+    expect(known.err).toContain("sealed for the engine's address");
+    expectNoCanary(everythingWritten(known));
+
+    // An engine the configuration does not have: sealed without an address, as before.
+    const unknown = await seal(['--engine', 'eng-2'], `${USER}\r${PASSWORD}\r`);
+    expect(unknown.code).toBe(0);
+    expect(await open('eng-2', unknown.out[0] ?? '')).toEqual({
+      username: USER,
+      password: PASSWORD,
+    });
+    expect(unknown.err).not.toContain("sealed for the engine's address");
+  });
 });
 
 describe('the certificate chain on the link', () => {

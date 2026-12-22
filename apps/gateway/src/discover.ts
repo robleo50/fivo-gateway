@@ -12,6 +12,17 @@
  * server id and the version, log out; 60 s at most. The answer is those three values or one
  * fixed code. The login is opened in memory, used once and not kept.
  *
+ * M23, the address lock: the address travels beside the sealed login in the command, so a
+ * login may carry the address it was sealed for, and the certificate. A lock that is there
+ * is always enforced; a login without one works as before.
+ *  - `baseUrl` in the login: compared with the command's `base_url` (sameEngineAddress)
+ *    before anything else. Another address answers `failed`, `address_mismatch`: no
+ *    connection is opened and no name is looked up.
+ *  - `certSha256` in the login: handed to the discovery, which compares it with the
+ *    certificate read on first contact, before the login is sent. Another certificate
+ *    answers `failed`, `cert_mismatch`: one TLS contact, nothing written.
+ * One attempt each; nothing is tried again.
+ *
  * Logged: the command id, the engine id and the result code. Never the address, the user
  * name, the password or anything the host answered.
  */
@@ -21,8 +32,9 @@ import {
   discoveryPort,
   isDiscoveryPort,
   openCredentials,
+  sameEngineAddress,
 } from '@fivo/protocol';
-import type { Payload, RefusalReason } from '@fivo/protocol';
+import type { EngineCredentials, Payload, RefusalReason } from '@fivo/protocol';
 import type { Logger } from './log';
 
 export const DISCOVER_CAP_MS = 60_000;
@@ -73,7 +85,7 @@ export class Discoverer {
       });
       return outcome;
     };
-    let credentials: { username: string; password: string };
+    let credentials: EngineCredentials;
     try {
       credentials = await openCredentials(
         this.#options.sealingKey(),
@@ -84,10 +96,19 @@ export class Discoverer {
       // Not sealed for this organization, this gateway and this engine id (or not a login).
       return finish({ status: 'refused', reason: 'bad_args' });
     }
+    // M23: a login sealed for an address goes to no other one. Before any connection, a
+    // name lookup included: nothing below runs.
+    if (credentials.baseUrl !== undefined && !sameEngineAddress(credentials.baseUrl, baseUrl)) {
+      return finish({ status: 'failed', reason: 'address_mismatch' });
+    }
     try {
       const found = await (this.#options.discover ?? discoverEngine)({
         baseUrl,
-        credentials,
+        // Only the login itself goes on: the locks are checked here and by the option below.
+        credentials: { username: credentials.username, password: credentials.password },
+        ...(credentials.certSha256 === undefined
+          ? {}
+          : { expectedFingerprint: credentials.certSha256 }),
         timeoutMs: this.#options.capMs ?? DISCOVER_CAP_MS,
       });
       return finish({
