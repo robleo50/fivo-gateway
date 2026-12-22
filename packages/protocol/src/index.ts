@@ -112,6 +112,8 @@ export const ErrorResponseSchema = z.object({
     'invalid_credentials',
     'unauthenticated',
     'password_change_required',
+    'second_factor_setup_required',
+    'fresh_check_required',
     'forbidden',
     'origin',
     'not_found',
@@ -129,6 +131,124 @@ export const SignInRequestSchema = z.strictObject({
   password: z.string().min(1).max(1024),
 });
 export type SignInRequest = z.infer<typeof SignInRequestSchema>;
+
+// M21 S1: the second sign-in step (authenticator app).
+
+/**
+ * The cookie between the right password and the code. It opens nothing but
+ * POST /auth/sign-in/code: it is not a session and no other route reads it.
+ */
+export const SIGN_IN_STEP_COOKIE_NAME = '__Host-fivo_step';
+/** The cookie of a remembered browser: it skips the code at sign-in, nothing else. */
+export const REMEMBER_COOKIE_NAME = '__Host-fivo_remember';
+
+/** The 202 answer of POST /auth/sign-in when a code is needed. No session exists yet. */
+export const SignInStepResponseSchema = z.strictObject({
+  secondFactor: z.literal('code_required'),
+});
+export type SignInStepResponse = z.infer<typeof SignInStepResponseSchema>;
+
+/** POST /auth/sign-in/code: a 6-digit code from the app, or a backup code. */
+export const SignInCodeRequestSchema = z.strictObject({
+  code: z.string().min(1).max(64),
+  /** Remember this browser (SECOND_FACTOR_REMEMBER_HOURS). */
+  remember: z.boolean().optional(),
+});
+export type SignInCodeRequest = z.infer<typeof SignInCodeRequestSchema>;
+
+/** GET /auth/second-factor. */
+export const SecondFactorStatusResponseSchema = z.strictObject({
+  required: z.boolean(),
+  enrolled: z.boolean(),
+  backupCodesLeft: z.number().int().min(0),
+  keyAvailable: z.boolean(),
+  rememberHours: z.number().int().min(0),
+  /** M21 S2: wrong codes and wrong passwords inside a session in the last 24 hours. */
+  wrongTries: z.number().int().min(0),
+});
+
+// M21 S2: a fresh check (the password, and a code when the person has an app) before a
+// sensitive action. A guarded route answers 403 `fresh_check_required` until the session
+// holds a check that is at most FRESH_CHECK_MINUTES old.
+
+export const FRESH_CHECK_MINUTES = 10;
+
+/** At this many wrong tries in 24 hours the Members screen and "Your account" say so. */
+export const WRONG_TRIES_NOTICE = 10;
+
+/**
+ * The one list of actions that need a fresh check. The name goes into the audit row of the
+ * check. See "Fresh check" in the design of openspec change m21-authenticator-sign-in.
+ */
+export const FRESH_CHECK_ACTIONS = [
+  'sign_in_reset',
+  'agent_token_issue',
+  'member_add',
+  'member_role_change',
+  'agent_ceiling_raise',
+  'engine_agent_level_raise',
+  'approval_tier_3_4',
+  'message_open',
+  'content_viewer_name',
+  'content_switch_on',
+] as const;
+export type FreshCheckAction = (typeof FRESH_CHECK_ACTIONS)[number];
+
+/** POST /auth/fresh-check. `code` only for a person who has an authenticator app. */
+export const FreshCheckRequestSchema = z.strictObject({
+  password: z.string().min(1).max(1024),
+  code: z.string().min(1).max(64).optional(),
+  action: z.enum(FRESH_CHECK_ACTIONS),
+});
+export type FreshCheckRequest = z.infer<typeof FreshCheckRequestSchema>;
+
+/** Its answer: until when the check holds for this session. */
+export const FreshCheckResponseSchema = z.strictObject({ until: z.string() });
+export type FreshCheckResponse = z.infer<typeof FreshCheckResponseSchema>;
+export type SecondFactorStatusResponse = z.infer<typeof SecondFactorStatusResponseSchema>;
+
+/**
+ * POST /auth/second-factor/setup. Empty for a first setup; replacing an app needs the
+ * current password and a current code from that app.
+ */
+export const SecondFactorSetupRequestSchema = z.strictObject({
+  currentPassword: z.string().min(1).max(1024).optional(),
+  code: z.string().min(1).max(64).optional(),
+});
+export type SecondFactorSetupRequest = z.infer<typeof SecondFactorSetupRequestSchema>;
+
+/** Its answer, once: the key and the setup address the browser draws as a QR image. */
+export const SecondFactorSetupResponseSchema = z.strictObject({
+  secret: z.string(),
+  otpauthUri: z.string(),
+  expiresAt: z.string(),
+});
+export type SecondFactorSetupResponse = z.infer<typeof SecondFactorSetupResponseSchema>;
+
+/** POST /auth/second-factor/setup/confirm. */
+export const SecondFactorConfirmRequestSchema = z.strictObject({
+  code: z.string().min(1).max(64),
+});
+export type SecondFactorConfirmRequest = z.infer<typeof SecondFactorConfirmRequestSchema>;
+
+/** POST /auth/second-factor/backup-codes: the current password and a current code. */
+export const BackupCodesRequestSchema = z.strictObject({
+  currentPassword: z.string().min(1).max(1024),
+  code: z.string().min(1).max(64),
+});
+export type BackupCodesRequest = z.infer<typeof BackupCodesRequestSchema>;
+
+/** Eight backup codes, shown once (after a setup, and after new ones were asked for). */
+export const BackupCodesResponseSchema = z.strictObject({
+  backupCodes: z.array(z.string()),
+});
+export type BackupCodesResponse = z.infer<typeof BackupCodesResponseSchema>;
+
+/** The answer of POST /orgs/:orgId/members/:membershipId/sign-in-reset, once. */
+export const SignInResetResponseSchema = z.strictObject({
+  oneTimePassword: z.string(),
+});
+export type SignInResetResponse = z.infer<typeof SignInResetResponseSchema>;
 
 /** The answer of POST /auth/sign-in, GET /auth/session and POST /auth/org. */
 export const SessionResponseSchema = z.object({
@@ -149,6 +269,11 @@ export const SessionResponseSchema = z.object({
       facilityId: Uuid.nullable(),
     }),
   ),
+  /**
+   * The person's second sign-in step (M21). setupRequired: SECOND_FACTOR is required and
+   * there is no app yet, so every route but the setup refuses.
+   */
+  secondFactor: z.object({ enrolled: z.boolean(), setupRequired: z.boolean() }).optional(),
 });
 export type SessionResponse = z.infer<typeof SessionResponseSchema>;
 
@@ -175,6 +300,11 @@ export const MemberSchema = z.strictObject({
   level: z.enum(['organization', 'facility']),
   facilityId: Uuid.nullable(),
   role: MembershipRoleSchema,
+  /**
+   * M21 S2: true when the person had WRONG_TRIES_NOTICE or more wrong codes or session
+   * passwords in the last 24 hours and the asking admin covers every membership of the person.
+   */
+  manyWrongTries: z.boolean().optional(),
 });
 export type MemberResponse = z.infer<typeof MemberSchema>;
 
