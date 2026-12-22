@@ -86,7 +86,14 @@ describe('agent tools', () => {
       period_too_long: 'the period is at most 366 days',
       period_in_future: 'the period must not end after today',
     });
-    expect(Object.keys(AGENT_TOOL_ERRORS)).toHaveLength(13);
+    // M14 CC8 fix round 2: why no draft pack could be built, instead of "internal error".
+    expect(AGENT_TOOL_ERRORS).toMatchObject({
+      pack_unbuildable:
+        'a stored value does not fit the pack format, so no pack can be built; a Fivo administrator has to look at it',
+      pack_timed_out:
+        'a read for this pack ran out of time, so no pack was built; try again, or a shorter period',
+    });
+    expect(Object.keys(AGENT_TOOL_ERRORS)).toHaveLength(15);
   });
 
   // M18 (openspec change mcp-instructions-name-action-tools): one text for every agent. The

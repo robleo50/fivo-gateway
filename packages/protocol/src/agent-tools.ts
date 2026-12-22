@@ -160,6 +160,15 @@ export const AGENT_TOOL_ERRORS = {
   period_invalid: 'the period must be two dates, the end on or after the start',
   period_too_long: 'the period is at most 366 days',
   period_in_future: 'the period must not end after today',
+  /**
+   * The evidence pack tool could not build a draft, and why (CC8). Neither is the agent's
+   * input to fix; both used to answer `internal_error`. An error answer is `isError` and
+   * this one sentence: no output schema lists the codes, so a client sees a new sentence.
+   */
+  pack_unbuildable:
+    'a stored value does not fit the pack format, so no pack can be built; a Fivo administrator has to look at it',
+  pack_timed_out:
+    'a read for this pack ran out of time, so no pack was built; try again, or a shorter period',
 } as const;
 export type AgentToolErrorCode = keyof typeof AGENT_TOOL_ERRORS;
 

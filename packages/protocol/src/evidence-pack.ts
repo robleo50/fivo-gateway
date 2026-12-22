@@ -771,6 +771,7 @@ export const EVIDENCE_REFUSALS = {
   format_unreadable:
     'The stored document matches its hash but this version of Fivo can no longer read its format.',
   pack_unbuildable: 'A stored value does not fit the pack format, so no pack can be built.',
+  pack_timed_out: 'A read for this pack ran out of time, so no pack was built.',
   hash_differs: 'The hash sent is not the hash of this pack.',
   already_signed: 'This pack is already signed off.',
 } as const;
