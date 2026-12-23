@@ -451,6 +451,29 @@ describe('the facts pass', () => {
     inventory.stop();
   });
 
+  it('an engine without a channel sends its facts with an empty list, as Mirth 4.5.2 and OIE 4.7.0 answer', async () => {
+    // Found live on 2026-12-22: both answer `{"map":null}` for the names and the metadata.
+    const engine = new FakeInventoryEngine(0);
+    const inventory = inventoryOf(engine, ENGINE);
+    const { facts } = await inventory.pass();
+    expect(facts?.channels).toEqual([]);
+    expect(facts?.details).toEqual([]);
+    expect(facts?.engine).toMatchObject({ about_channel_count: 0 });
+    expect(inventory.logs.join('\n')).not.toContain('facts.failed');
+    // The rule stays: names that are empty beside metadata of a channel are not believed,
+    // nor is an empty list of an engine that counts channels.
+    engine.overrides.set('read-channel-metadata', {
+      map: { entry: [{ string: channelId(1), channelMetadata: { enabled: true } }] },
+    });
+    expect((await inventory.pass()).frames).toEqual([]);
+    engine.overrides.clear();
+    engine.overrides.set('read-server-about', {
+      map: { entry: [{ string: 'channelCount', int: 4 }] },
+    });
+    expect((await inventory.pass()).frames).toEqual([]);
+    inventory.stop();
+  });
+
   it('sends 300 channels with 3 connectors each in parts that join again', async () => {
     const engine = new FakeInventoryEngine(300, 2);
     const inventory = inventoryOf(engine, ENGINE);

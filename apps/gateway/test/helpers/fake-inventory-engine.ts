@@ -333,8 +333,11 @@ export class FakeInventoryEngine {
     const first = all[0]?.id;
     switch (id) {
       case 'read-channel-ids-and-names':
+        // A real engine without a channel writes the wrapper alone (4.5.2 and OIE 4.7.0).
+        if (all.length === 0) return { map: null };
         return { map: { entry: all.map((channel) => ({ string: [channel.id, channel.name] })) } };
       case 'read-channel-metadata':
+        if (all.length === 0) return { map: null };
         return {
           map: {
             entry: all

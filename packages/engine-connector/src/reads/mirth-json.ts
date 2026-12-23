@@ -82,6 +82,16 @@ export function mapEntries(body: unknown): { key: string; value: unknown }[] {
       ? outer['linked-hash-map']
       : undefined;
   if (map === undefined) {
+    // An empty map is written as the wrapper alone, `{"map":null}` (seen on Mirth 4.5.2 and OIE
+    // 4.7.0 without a channel): no entry, never one entry named "map".
+    const names = Object.keys(outer);
+    if (
+      names.length === 1 &&
+      (names[0] === 'map' || names[0] === 'linked-hash-map') &&
+      (outer[names[0]] === null || outer[names[0]] === '')
+    ) {
+      return [];
+    }
     return Object.entries(outer).map(([key, value]) => ({ key, value }));
   }
   const result: { key: string; value: unknown }[] = [];
