@@ -982,6 +982,20 @@ export const AuditEventSchema = z.strictObject({
   outcome: z.string(),
   durationMs: z.number().int().nullable(),
   correlationId: Uuid.nullable(),
+  /**
+   * M27 U2: the names of what the event was done to, read at request time as the caller and
+   * only for an admin of the organization; an auditor's answer has no such field. Optional
+   * so that the web app and the api may deploy a minute apart. Names and a command's tool
+   * code only: never a reason, an argument, an address, a setting's value or an e-mail.
+   */
+  target: z
+    .strictObject({
+      name: z.string().nullable(),
+      channel: z.string().nullable(),
+      engine: z.string().nullable(),
+      tool: z.string().nullable(),
+    })
+    .optional(),
 });
 export type AuditEventResponse = z.infer<typeof AuditEventSchema>;
 
