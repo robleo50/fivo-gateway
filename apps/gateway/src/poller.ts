@@ -113,7 +113,30 @@ export function failureCode(error: unknown): string {
   return 'unreachable';
 }
 
-export function toChannelState(status: DashboardStatus, stats?: ChannelStatistics): ChannelState {
+/**
+ * M27: the engine's lifetime counters, from the status answer the poll already read (no call
+ * of its own). A status the engine gave no count for is null.
+ */
+function lifetimeOf(status: DashboardStatus) {
+  const of = (name: string): number | null =>
+    status.lifetimeStatistics.find((entry) => entry.status === name)?.count ?? null;
+  return {
+    lifetime_received: of('RECEIVED'),
+    lifetime_sent: of('SENT'),
+    lifetime_error: of('ERROR'),
+    lifetime_filtered: of('FILTERED'),
+  };
+}
+
+/**
+ * `lifetime`: only for an engine whose signed config says `lifetime_counters`. Without it the
+ * state is what it was before M27, key for key.
+ */
+export function toChannelState(
+  status: DashboardStatus,
+  stats?: ChannelStatistics,
+  lifetime = false,
+): ChannelState {
   return {
     channel_id: status.channelId,
     name: status.name,
@@ -123,6 +146,7 @@ export function toChannelState(status: DashboardStatus, stats?: ChannelStatistic
     sent: stats?.sent ?? null,
     error: stats?.error ?? null,
     filtered: stats?.filtered ?? null,
+    ...(lifetime ? lifetimeOf(status) : {}),
     connectors: status.connectors.map((connector) => ({
       meta_data_id: connector.metaDataId,
       name: connector.name,
@@ -279,7 +303,11 @@ export class Poller {
       current = new Map(
         statuses.map((status) => [
           status.channelId,
-          toChannelState(status, byId.get(status.channelId)),
+          toChannelState(
+            status,
+            byId.get(status.channelId),
+            state.config.lifetime_counters === true,
+          ),
         ]),
       );
       state.last.statuses = statuses;

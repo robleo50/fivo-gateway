@@ -103,6 +103,13 @@ export const engineConfigSchema = z.strictObject({
    * to a gateway at the release that knows it (`lifecycle_events` in gateway-labels.ts).
    */
   lifecycle_events: z.boolean().optional(),
+  /**
+   * M27 (m27-deploy-facts): each channel state carries the engine's lifetime counters
+   * (`lifetime_*` of channelStateSchema), read from the status answer the poller already
+   * has. Absent means off, as above: the hub sends it only to a gateway at the release that
+   * knows it (`lifetime_counters` in gateway-labels.ts).
+   */
+  lifetime_counters: z.boolean().optional(),
   credentials: sealedSchema.nullable().default(null),
 });
 export type EngineConfig = z.infer<typeof engineConfigSchema>;
@@ -394,6 +401,14 @@ export const channelStateSchema = z.strictObject({
   sent: z.number().int().nullable(),
   error: z.number().int().nullable(),
   filtered: z.number().int().nullable(),
+  /**
+   * M27: the engine's lifetime counters, only from a gateway whose signed config says
+   * `lifetime_counters` for the engine. Absent: not reported. Null: the engine gave none.
+   */
+  lifetime_received: z.number().int().nullable().optional(),
+  lifetime_sent: z.number().int().nullable().optional(),
+  lifetime_error: z.number().int().nullable().optional(),
+  lifetime_filtered: z.number().int().nullable().optional(),
   connectors: z.array(connectorStateSchema),
 });
 export type ChannelState = z.infer<typeof channelStateSchema>;

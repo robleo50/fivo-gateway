@@ -534,6 +534,28 @@ export const ChannelSchema = z.strictObject({
   updatedAt: IsoTime.nullable(),
   /** M17 F8: null for a channel in no group (the engine's Default Group), never told by name. */
   group: ChannelGroupRefSchema.nullable(),
+  /**
+   * M27 (m27-deploy-facts): the channel's current deployment as its engine's gateway reported
+   * it. Each is null when it is not known: the channel is not deployed, or the gateway reports
+   * no deployments. Null never means 0.
+   */
+  /** The engine's own deployment time. */
+  deployedAt: IsoTime.nullable(),
+  /** The saved revision that is deployed; null also while the gateway could not prove it. */
+  deployedRevision: z.number().int().nullable(),
+  /** Saves since the deployment (the engine's revision delta). */
+  savesSinceDeploy: z.number().int().nullable(),
+  /** A code template the channel uses was saved after the deployment. */
+  codeTemplatesChanged: z.boolean().nullable(),
+  /** The engine's lifetime counters; null when its gateway reports none. */
+  lifetime: z
+    .strictObject({
+      received: z.number().nullable(),
+      filtered: z.number().nullable(),
+      sent: z.number().nullable(),
+      errored: z.number().nullable(),
+    })
+    .nullable(),
 });
 export type ChannelResponse = z.infer<typeof ChannelSchema>;
 

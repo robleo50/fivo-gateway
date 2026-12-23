@@ -103,6 +103,11 @@ describe('@fivo/protocol M5b live schemas', () => {
     queued: 0,
     updatedAt: time,
     group: null,
+    deployedAt: null,
+    deployedRevision: null,
+    savesSinceDeploy: null,
+    codeTemplatesChanged: null,
+    lifetime: null,
   };
 
   it('M17 F8: a channel row carries its group as id and name, or null; never without the key', () => {
@@ -114,6 +119,24 @@ describe('@fivo/protocol M5b live schemas', () => {
     expect(ChannelSchema.safeParse(unnamed).success).toBe(true);
     const described = { ...channel, group: { id: 'g', name: 'n', description: 'made-up' } };
     expect(ChannelSchema.safeParse(described).success).toBe(false);
+    // M27: a deployment and lifetime counters, each a value or null; a lifetime counter may
+    // be null by itself; the keys are never left out.
+    const deployed = {
+      ...channel,
+      deployedAt: '2026-12-20T10:00:00.000Z',
+      deployedRevision: 5,
+      savesSinceDeploy: 2,
+      codeTemplatesChanged: true,
+      lifetime: { received: 10, filtered: 0, sent: 9, errored: null },
+    };
+    expect(ChannelSchema.safeParse(deployed).success).toBe(true);
+    expect(ChannelSchema.safeParse({ ...deployed, deployedRevision: null }).success).toBe(true);
+    const { lifetime: _lifetime, ...noLifetime } = deployed;
+    void _lifetime;
+    expect(ChannelSchema.safeParse(noLifetime).success).toBe(false);
+    expect(ChannelSchema.safeParse({ ...deployed, lifetime: { received: 10 } }).success).toBe(
+      false,
+    );
     const { group: _group, ...without } = channel;
     void _group;
     expect(ChannelSchema.safeParse(without).success).toBe(false);

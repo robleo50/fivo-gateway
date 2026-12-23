@@ -66,17 +66,49 @@ describe('gateway feature minimums', () => {
       version: '0.1.21',
     });
     expect(gatewayFeatureMinimum('channel_definition')).toBe('0.1.21');
-    expect(GATEWAY_FEATURE_MINIMUMS).toHaveLength(18);
+    expect(GATEWAY_FEATURE_MINIMUMS).toHaveLength(20);
     expect(GATEWAY_FEATURE_MINIMUMS[15]).toEqual({ feature: 'sealed_address', version: '0.1.28' });
     // Task 4.1 of m20-channel-definition-read: released, so both are in the label and a
     // linked gateway below 0.1.21 is labelled `below_minimum`. So is every feature since,
     // up to the last M20 gate.
-    // The last M20 gate gave the last two placeholders their number: no feature waits.
-    expect(GATEWAY_FEATURES_NOT_RELEASED).toEqual([]);
-    expect(GATEWAY_LABEL_MINIMUMS).toEqual(GATEWAY_FEATURE_MINIMUMS);
+    // The last M20 gate gave the last two placeholders their number. M27 added one that
+    // waits for its release: `lifetime_counters`, kept out of the label until then.
+    expect(GATEWAY_FEATURES_NOT_RELEASED).toEqual(['lifetime_counters']);
+    expect(GATEWAY_LABEL_MINIMUMS).toEqual(
+      GATEWAY_FEATURE_MINIMUMS.filter((entry) => entry.feature !== 'lifetime_counters'),
+    );
     expect(GATEWAY_FEATURE_MINIMUMS.map((entry): string => entry.version)).not.toContain('999.0.0');
     expect(gatewayVersionAtLeast('0.1.20', gatewayFeatureMinimum('message_list'))).toBe(false);
     expect(gatewayVersionAtLeast('0.1.21', gatewayFeatureMinimum('message_list'))).toBe(true);
+  });
+
+  it('M27: deployment_facts is gateway-v0.1.18 and in the label; lifetime_counters is a placeholder no gateway has', () => {
+    // Proved from the public release tags: gateway-v0.1.17 lacks the config key and the
+    // tracker, gateway-v0.1.18 has both.
+    expect(GATEWAY_FEATURE_MINIMUMS[18]).toEqual({
+      feature: 'deployment_facts',
+      version: '0.1.18',
+    });
+    expect(GATEWAY_LABEL_MINIMUMS.map((entry) => entry.feature)).toContain('deployment_facts');
+    for (const version of ['0.1.6', '0.1.17', 'test-1', undefined]) {
+      expect(gatewayVersionAtLeast(version, gatewayFeatureMinimum('deployment_facts'))).toBe(false);
+    }
+    for (const version of ['0.1.18', 'gateway-v0.1.18', '0.1.33']) {
+      expect(gatewayVersionAtLeast(version, gatewayFeatureMinimum('deployment_facts'))).toBe(true);
+    }
+    // Not released: the hub sends the switch to no released gateway, and the label ignores it.
+    expect(GATEWAY_FEATURE_MINIMUMS[19]).toEqual({
+      feature: 'lifetime_counters',
+      version: '99999.0.0',
+    });
+    expect(GATEWAY_LABEL_MINIMUMS.map((entry) => entry.feature)).not.toContain('lifetime_counters');
+    for (const version of ['0.1.18', '0.1.33', '0.1.34', '9.9.9', undefined]) {
+      expect(gatewayVersionAtLeast(version, gatewayFeatureMinimum('lifetime_counters'))).toBe(
+        false,
+      );
+    }
+    // The label's cut-off is unchanged by both.
+    expect(highestGatewayMinimum()).toBe('0.1.31');
   });
 
   it('lifecycle_events (M20) is gateway-v0.1.23, released at M20 gate 2', () => {

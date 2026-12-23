@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canonicalJson, configBodySchema } from '../src/index';
+import { canonicalJson, channelStateSchema, configBodySchema } from '../src/index';
 
 // M17 F1 (gateway-deployment-facts, task 1.1): a config without `deployment_facts` and
 // `keep_versions` stays byte for byte what it was. This file uses nothing the change added,
@@ -48,6 +48,40 @@ describe('a config without the M17 F1 switches', () => {
     for (const engine of parsed.engines) {
       expect(Object.keys(engine)).not.toContain('deployment_facts');
       expect(Object.keys(engine)).not.toContain('keep_versions');
+      // M27: nor the lifetime switch.
+      expect(Object.keys(engine)).not.toContain('lifetime_counters');
     }
+  });
+
+  it('M27: the lifetime switch parses when given; a channel state without lifetime fields is key for key what it was', () => {
+    const on = configBodySchema.parse({
+      ...body,
+      engines: [{ ...body.engines[0], deployment_facts: true, lifetime_counters: true }],
+    });
+    expect(on.engines[0]).toMatchObject({ deployment_facts: true, lifetime_counters: true });
+    const state = {
+      channel_id: 'made-up-channel',
+      name: 'Made-up channel',
+      state: 'STARTED',
+      queued: 0,
+      received: 5,
+      sent: 4,
+      error: 1,
+      filtered: 0,
+      connectors: [],
+    };
+    expect(canonicalJson(channelStateSchema.parse(state))).toBe(
+      '{"channel_id":"made-up-channel","connectors":[],"error":1,"filtered":0,"name":"Made-up channel","queued":0,"received":5,"sent":4,"state":"STARTED"}',
+    );
+    const withLifetime = {
+      ...state,
+      lifetime_received: 50,
+      lifetime_sent: 40,
+      lifetime_error: null,
+      lifetime_filtered: 0,
+    };
+    expect(channelStateSchema.parse(withLifetime)).toEqual(withLifetime);
+    expect(channelStateSchema.safeParse({ ...state, lifetime_queued: 1 }).success).toBe(false);
+    expect(channelStateSchema.safeParse({ ...state, lifetime_received: 1.5 }).success).toBe(false);
   });
 });

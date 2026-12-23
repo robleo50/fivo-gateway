@@ -318,6 +318,26 @@ const AgentChannel = z.strictObject({
   lastSeenAt: Time,
   /** M17 F8: the channel's group on its engine; null for a channel in no group. */
   group: AgentChannelGroup,
+  /**
+   * M27: the current deployment as the engine's gateway reported it. Each is null when it is
+   * not known (not deployed, or the gateway reports no deployments); null never means 0.
+   */
+  deployedAt: Time.nullable(),
+  /** The saved revision that is deployed; null also while it could not be proven. */
+  deployedRevision: z.number().int().nullable(),
+  /** Saves since the deployment. 0: what is deployed is what is saved. */
+  savesSinceDeploy: z.number().int().nullable(),
+  /** A code template the channel uses was saved after the deployment. */
+  codeTemplatesChanged: z.boolean().nullable(),
+  /** The engine's lifetime counters; null when its gateway reports none. */
+  lifetime: z
+    .strictObject({
+      received: Count.nullable(),
+      filtered: Count.nullable(),
+      sent: Count.nullable(),
+      errored: Count.nullable(),
+    })
+    .nullable(),
 });
 
 /**

@@ -102,15 +102,30 @@ export const GATEWAY_FEATURE_MINIMUMS = [
    * (`gateway_too_old`) and both views stay read only.
    */
   { feature: 'engine_alert_settings_save', version: '0.1.31' },
+  /**
+   * Knows the config switch `deployment_facts` and sends the `deployments` frame (M17 F1,
+   * gateway half): gateway-v0.1.18. Proved from the public release tags on 2026-12-23
+   * (m27-deploy-facts): the tree of gateway-v0.1.17 has neither the key in
+   * `engineConfigSchema` nor the tracker, the tree of gateway-v0.1.18 has both. Below it the
+   * hub leaves the switch out of the config.
+   */
+  { feature: 'deployment_facts', version: '0.1.18' },
+  /**
+   * Knows the config switch `lifetime_counters` and sends the `lifetime_*` fields of a channel
+   * state (M27, openspec/changes/m27-deploy-facts). A placeholder no gateway has until the
+   * release that carries it is published (task 7.1 of that change sets it): until then the
+   * hub sends the switch to no gateway.
+   */
+  { feature: 'lifetime_counters', version: '99999.0.0' },
 ] as const satisfies readonly { feature: string; version: string }[];
 
 /**
  * Features whose minimum is a placeholder until their release is published. They are in
  * the list above, so the hub can ask for them by name, but they are kept out of the
  * `below_minimum` label: a version no gateway has would label every linked gateway.
- * Empty since the last M20 gate: every feature has its release number.
+ * `lifetime_counters` (M27) waits for the release its gate publishes.
  */
-export const GATEWAY_FEATURES_NOT_RELEASED: readonly string[] = [];
+export const GATEWAY_FEATURES_NOT_RELEASED: readonly string[] = ['lifetime_counters'];
 
 /** The minimums the `below_minimum` label is computed from: the released features. */
 export const GATEWAY_LABEL_MINIMUMS: readonly { feature: string; version: string }[] =
