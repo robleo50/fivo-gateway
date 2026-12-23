@@ -74,6 +74,8 @@ export * from './engine-read-tools';
 export * from './people-engine-reads';
 // M20 U7a: message content for named content viewers (routes, switch, viewers, refusals).
 export * from './message-content';
+// M26: what Setup, Roles reads and sets.
+export * from './roles-access';
 // M10 AC5: backup commands (whole definitions, gateway -> hub only, encrypted at the hub).
 export * from './engine-backups';
 // M10 AC6b1: enable, initial state, reprocess and clear statistics (agents only).
@@ -1267,8 +1269,8 @@ export const AGENT_ENGINE_ADDED_ALERT_TEXT = {
     'An agent added this engine to Fivo by itself, under its standing permission to add ' +
     'engines. This is for your information: nothing waits for you and nothing is held up.',
   action:
-    'If you did not expect it, withdraw the agent’s permission on the Agents page in ' +
-    'Settings and retire the engine.',
+    'If you did not expect it, withdraw the agent’s permission in Setup, Roles, ' +
+    'Agents, and retire the engine.',
   resolved: 'This notice is closed: it was acknowledged, a week went by, or the engine is gone.',
 } as const;
 /** An agent_engine_added alert stays open at most this many days after the registration. */
@@ -1284,8 +1286,8 @@ export const AGENT_BREAKER_ALERT_TEXT = {
     'refuses its changes to channel definitions and code on this engine. Starts, stops, ' +
     'backups and reads still work, and so does everything on other engines.',
   action:
-    'Look at the agent’s failed commands in the audit log, then reset the breaker on the ' +
-    'Agents page in Settings. Only a person can reset it.',
+    'Look at the agent’s failed commands in the audit log, then reset the breaker in ' +
+    'Setup, Roles, Agents. Only a person can reset it.',
   resolved: 'The breaker is closed again: a person reset it, or the agent or the engine is gone.',
 } as const;
 
