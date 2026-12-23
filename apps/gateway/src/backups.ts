@@ -106,6 +106,14 @@ export class BackupRunner {
     args: Record<string, unknown>,
     issuedBy?: CommandIssuer,
   ): RefusalReason | ReadRefusalReason | undefined {
+    // M20 U8c: the named server settings are backed up for a person only, never for an
+    // agent or the system, whatever the engine's level.
+    if (
+      (command === 'backup.server_settings' || command === 'backup.engine_alert') &&
+      issuedBy !== undefined
+    ) {
+      return 'tool_not_allowed';
+    }
     // The inventory sync's backup (M11 IS1b, `system`) passes the same gate as an agent's.
     if (issuedBy === 'agent' || issuedBy === 'system') {
       // M17 F1: only the sync's copy of a channel, and only where the signed config keeps versions.

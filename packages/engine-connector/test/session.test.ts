@@ -65,6 +65,12 @@ describe('runtime allow-list', () => {
       'update-code-template',
       'update-global-scripts',
       'update-configuration-map',
+      'update-server-settings',
+      // M20 U8c: one engine alert: change or rollback, create, and the two switches.
+      'update-engine-alert',
+      'create-engine-alert',
+      'enable-engine-alert',
+      'disable-engine-alert',
       'create-channel',
       // M10 AC6b1: an agent's enable, initial state, reprocess and clear statistics.
       'set-channel-enabled',

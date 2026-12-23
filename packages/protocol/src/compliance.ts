@@ -231,6 +231,24 @@ export const EngineAccessResponseSchema = z.strictObject({
 });
 export type EngineAccessResponse = z.infer<typeof EngineAccessResponseSchema>;
 
+/**
+ * GET /orgs/:orgId/engines/:engineId/engine-users (M20 U8c): the engine's own users for the
+ * Settings card. A user name, the last sign-in and when the list was read, and nothing else
+ * about a person: no first or last name, no role text, no e-mail, no phone, no id.
+ */
+export const EngineUsersResponseSchema = z.strictObject({
+  users: z.array(
+    z.strictObject({
+      username: z.string(),
+      /** Null when the engine has no sign-in of the user. */
+      lastLoginAt: IsoTime.nullable(),
+    }),
+  ),
+  /** When the gateway last read the engine's user list; null before the first list. */
+  asOf: IsoTime.nullable(),
+});
+export type EngineUsersResponse = z.infer<typeof EngineUsersResponseSchema>;
+
 /** Minutes of the day in the organization's time zone, and a bit per day (bit 0 Sunday). */
 export const BusinessHoursSchema = z.strictObject({
   start: z.number().int().min(0).max(1440),

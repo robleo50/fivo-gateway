@@ -20,9 +20,15 @@
 //                       Answer: the new message id as `{"long": n}` with 201 (recorded on
 //                       Mirth 4.5.2: test/fixtures/mirth-4.5.2/phase-b/b17-send-message-1.json).
 //
+//   import (M20 U7c)    POST   /channels/{id}/messages/_import                  (l. 228-236)
+//                       no query; body application/xml, one `<message>` as an engine
+//                       exported it. Answer: 204, no body. The engine reads an XML body as
+//                       UTF-8 whatever its default charset is (XmlMessageBodyReader.java).
+//
 // `overwrite`, `imported`, `originalMessageId` and `sourceMapEntry` of the send have no rule,
 // so none can be sent. Not on the list at all: `_reprocessWithFilter`, `_remove` (filter
-// bodies), `_removeAllMessages` (many channels), `_import`, `_importFromPath`, every export.
+// bodies), `_removeAllMessages` (many channels), `_importFromPath` (it would make the engine's
+// host read a file a browser user names), every export.
 //
 // The text of a send goes as `text/plain; charset=UTF-8`, its bytes exactly the UTF-8 of the
 // text: the charset is named so that a JVM whose default charset is windows-1252 cannot read
@@ -118,6 +124,7 @@ const CALLS: readonly WriteCall[] = [
     'destinationMetaDataId',
     'message-text-utf8',
   ),
+  write('messages-import', 'POST', `${CH}/messages/_import`, {}, undefined, 'message-xml'),
 ];
 
 /** The message write calls, for reports and tests. */

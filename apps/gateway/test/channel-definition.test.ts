@@ -205,7 +205,9 @@ describe('read.channel_definition on the gateway (M20 U3a)', () => {
     it(`${version}: the answer, and the one log line (id, revision, size, count only)`, async () => {
       const { result, lines } = await throughRunner(JSON.stringify(fixture(version)), version);
       const data = result.data as Record<string, number | string>;
-      expect(data.revision).toBe(5);
+      expect(data.revision).toBe(
+        (fixture(version) as { channel: { revision: number } }).channel.revision,
+      );
       expect(data.engineVersion).toBe(version);
       expect(data.sizeBytes).toBe(Buffer.byteLength(String(data.definition), 'utf8'));
       const logged = lines.map((line) => JSON.parse(line)).filter((l) => l.event === READ);
@@ -214,7 +216,7 @@ describe('read.channel_definition on the gateway (M20 U3a)', () => {
           level: 'info',
           event: READ,
           channel_id: CH,
-          revision: 5,
+          revision: data.revision,
           size_bytes: data.sizeBytes,
           masked_fields: data.maskedFields,
         },

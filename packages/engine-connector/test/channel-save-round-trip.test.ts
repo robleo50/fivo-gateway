@@ -127,14 +127,13 @@ describe.each(['4.0.1', '4.5.2'])('the JSON round trip of a save, Mirth %s', (ve
     const plugin = Object.values(
       two.channel.sourceConnector.properties.pluginProperties,
     )[0] as Json;
-    plugin.credentialsMap.entry = [
+    plugin.credentials.entry = [
       { string: ['fake-user-a', 'fake-pass-801'] },
       { string: ['fake-user-b', 'fake-pass-802'] },
     ];
     const held = JSON.stringify(two);
     const entries = (channel: Json): Json =>
-      (Object.values(channel.sourceConnector.properties.pluginProperties)[0] as Json)
-        .credentialsMap;
+      (Object.values(channel.sourceConnector.properties.pluginProperties)[0] as Json).credentials;
     const save = async (change: (channel: Json) => void) => {
       const fake = engine(held);
       const outcome = await runChannelSave(
@@ -154,7 +153,7 @@ describe.each(['4.0.1', '4.5.2'])('the JSON round trip of a save, Mirth %s', (ve
     const kept = await save((channel) => (channel.description = 'Made-up new description'));
     expect(kept.outcome).toBe('saved');
     expect(entries((JSON.parse(kept.puts[0] as string) as Json).channel).entry).toEqual(
-      plugin.credentialsMap.entry,
+      plugin.credentials.entry,
     );
     // The first one removed: which one is left cannot be told, so nothing is written (before
     // this rule the other user's credentials were kept, silently).

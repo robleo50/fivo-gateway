@@ -89,13 +89,26 @@ export const GATEWAY_FEATURE_MINIMUMS = [
    * gateway-v0.1.28, the release the M23 gate publishes.
    */
   { feature: 'sealed_address', version: '0.1.28' },
+  /**
+   * Knows `messages.import` (M20 U7c: one message of a person's confirmed import):
+   * gateway-v0.1.31, the release the last M20 gate publishes (the M25 gate publishes 0.1.30
+   * without it). Below it no import is sent (`gateway_too_old`).
+   */
+  { feature: 'message_import', version: '0.1.31' },
+  /**
+   * M20 U8c: knows `read.server_settings`, `backup.server_settings`, `server_settings.update`
+   * and `server_settings.rollback`, and the read, backup, create, update, switch and rollback of
+   * one engine alert. gateway-v0.1.31, the last M20 gate. Below it the hub sends none of them
+   * (`gateway_too_old`) and both views stay read only.
+   */
+  { feature: 'engine_alert_settings_save', version: '0.1.31' },
 ] as const satisfies readonly { feature: string; version: string }[];
 
 /**
  * Features whose minimum is a placeholder until their release is published. They are in
  * the list above, so the hub can ask for them by name, but they are kept out of the
  * `below_minimum` label: a version no gateway has would label every linked gateway.
- * Empty since the M23 gate: every feature above is released.
+ * Empty since the last M20 gate: every feature has its release number.
  */
 export const GATEWAY_FEATURES_NOT_RELEASED: readonly string[] = [];
 

@@ -238,3 +238,25 @@ export async function sendMessage(
     return null;
   }
 }
+
+/**
+ * M20 U7c: import one message, as an engine exported it. Sent once; success is the engine's
+ * 204 (it names no new id). The engine stores it under a new id and sets RECEIVED, QUEUED and
+ * PENDING to ERROR: it processes nothing and sends nothing onward. The text is never returned
+ * or logged; the caller has checked it (message-import-xml.ts).
+ */
+export async function importMessage(
+  session: EngineSession,
+  channelId: string,
+  xml: string,
+): Promise<void> {
+  await ok(
+    session,
+    {
+      method: 'POST',
+      path: `/api/channels/${channelId}/messages/_import`,
+      body: { kind: 'message-xml', text: xml },
+    },
+    [204],
+  );
+}

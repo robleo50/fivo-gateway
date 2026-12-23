@@ -1,9 +1,11 @@
 # Channel definition fixture, Mirth 4.0.1 (made up, derived from 4.5.2)
 
-SYNTHETIC, NOT RECORDED, AND NOT FROM A 4.0.1 ENGINE. No recording from a Mirth 4.0.1 engine
-exists and none may be made (the only 4.0.1 engine Fivo knows of is a customer's live engine).
-This fixture is `../channel-definition-4.5.2` with every `@version` value changed from `4.5.2`
-to `4.0.1`, and nothing else.
+SYNTHETIC, NOT RECORDED, AND NOT FROM A 4.0.1 ENGINE. Mirth 4.0.1 is not a supported version
+and will not become one (D-183). The files stay because tests still read them.
+
+This fixture is the earlier hand-made 4.5.2 fixture with every `@version` value changed from
+`4.5.2` to `4.0.1`, and nothing else. `../channel-definition-4.5.2` has since been replaced by a
+recording, so the two no longer match.
 
 ## Why nothing else changed
 
@@ -31,5 +33,4 @@ No public note read here shows a change between 4.0.1 and 4.5.2 in the channel's
 or in `GET /api/channels/{channelId}`. The 4.1.0 and 4.2.0 notes could not be read in this
 session; a difference found there later is added to this fixture with its source.
 
-Every `fake-pass-N` value is a planted fake secret, as in the 4.5.2 fixture. Supported engine
-versions are unchanged (D-156: 4.0.1 joins only after tests and Rob's say-so).
+Every `fake-pass-N` value is a planted fake secret, as in the 4.5.2 fixture.

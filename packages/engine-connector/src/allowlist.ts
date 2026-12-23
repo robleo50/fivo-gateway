@@ -10,9 +10,15 @@ export type BodyKind =
   // M20 U8a: the bodies of an engine's global scripts and configuration map writes. XML.
   | 'global-scripts-xml'
   | 'configuration-map-xml'
+  // M20 U8c: the named server settings, the changed fields only (server-settings.ts). XML.
+  | 'server-settings-xml'
+  // M20 U8c: one engine alert, whole: the engine's own XML with the named fields put in.
+  | 'engine-alert-xml'
   | 'message-text'
   // M20 U7b: a person's sent message, as UTF-8 with the charset named (message-writes.ts).
   | 'message-text-utf8'
+  // M20 U7c: one exported message a person imports, relayed as it is (message-writes.ts).
+  | 'message-xml'
   // M10 AC6b1: the body of clear statistics, exactly one channel id (runtime-allowlist.ts).
   | 'connector-map-xml'
   // M15: a whole certificate store of the plugin, for the install and rollback runner only
@@ -43,6 +49,11 @@ export interface RequestSpec {
    */
   queryList?: Readonly<Record<string, readonly string[]>>;
   body?: { kind: Exclude<BodyKind, 'none'>; text: string };
+  /**
+   * M20 U8c: asks for the XML reader of a path that also has a JSON reader (the server
+   * settings). Only a read call marked `whenAsked` matches it, and only it.
+   */
+  accept?: 'application/xml';
 }
 
 /** Thrown before any network activity when a request is not on the phase allow-list. */

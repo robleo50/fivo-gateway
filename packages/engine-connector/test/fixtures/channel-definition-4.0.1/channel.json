@@ -18,7 +18,7 @@
       "@version": "4.0.1",
       "authType": "BASIC",
       "realm": "fake",
-      "credentialsMap": {
+      "credentials": {
        "@class": "linked-hash-map",
        "entry": [
         {

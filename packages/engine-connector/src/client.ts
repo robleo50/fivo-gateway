@@ -225,8 +225,11 @@ const CONTENT_TYPES = {
   'code-template-xml': 'application/xml',
   'global-scripts-xml': 'application/xml',
   'configuration-map-xml': 'application/xml',
+  'server-settings-xml': 'application/xml',
+  'engine-alert-xml': 'application/xml',
   'message-text': 'text/plain',
   'message-text-utf8': 'text/plain; charset=UTF-8',
+  'message-xml': 'application/xml',
   'connector-map-xml': 'application/xml',
   'tls-store-json': 'application/json',
 } as const;

@@ -5,7 +5,7 @@
   "nextMetaDataId": 12,
   "name": "Fake definition channel",
   "description": "Made up for the definition read. No real names.",
-  "revision": 5,
+  "revision": 1,
   "sourceConnector": {
    "@version": "4.5.2",
    "metaDataId": 0,
@@ -18,40 +18,180 @@
       "@version": "4.5.2",
       "authType": "BASIC",
       "realm": "fake",
-      "credentialsMap": {
+      "credentials": {
        "@class": "linked-hash-map",
-       "entry": [
-        {
-         "string": [
-          "fake-listener-user",
-          "fake-pass-19"
-         ]
-        }
-       ]
+       "entry": {
+        "string": [
+         "fake-listener-user",
+         "fake-pass-19"
+        ]
+       }
       },
       "isUseCredentialsVariable": false,
-      "credentialsVariable": ""
+      "credentialsVariable": "fake basic users"
      }
     },
     "listenerConnectorProperties": {
      "@version": "4.5.2",
      "host": "0.0.0.0",
-     "port": "8081"
+     "port": 8081
     },
     "sourceConnectorProperties": {
      "@version": "4.5.2",
      "responseVariable": "None",
+     "respondAfterProcessing": true,
+     "processBatch": false,
+     "firstResponse": false,
+     "processingThreads": 1,
+     "resourceIds": {
+      "@class": "linked-hash-map",
+      "entry": {
+       "string": [
+        "Default Resource",
+        "[Default Resource]"
+       ]
+      }
+     },
      "queueBufferSize": 1000
     },
-    "contextPath": "/fake"
+    "xmlBody": false,
+    "parseMultipart": true,
+    "includeMetadata": false,
+    "binaryMimeTypes": "application/.*(?<!json|xml)$|image/.*|video/.*|audio/.*",
+    "binaryMimeTypesRegex": true,
+    "responseContentType": "text/plain",
+    "responseDataTypeBinary": false,
+    "responseStatusCode": null,
+    "responseHeaders": {
+     "@class": "linked-hash-map",
+     "entry": {
+      "string": "X-Made-Up",
+      "list": {
+       "string": "one"
+      }
+     }
+    },
+    "responseHeadersVariable": null,
+    "useResponseHeadersVariable": false,
+    "charset": "UTF-8",
+    "contextPath": "/fake",
+    "timeout": 30000,
+    "staticResources": null
    },
    "transformer": {
     "@version": "4.5.2",
     "elements": null,
+    "inboundTemplate": {
+     "@encoding": "base64",
+     "$": "TVNIfF5+XCZ8RkFLRS1TQU1QTEU="
+    },
+    "outboundTemplate": {
+     "@encoding": "base64"
+    },
     "inboundDataType": "HL7V2",
     "outboundDataType": "HL7V2",
-    "inboundTemplate": "MSH|^~\\&|FAKE-SAMPLE",
-    "outboundTemplate": ""
+    "inboundProperties": {
+     "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+     "@version": "4.5.2",
+     "serializationProperties": {
+      "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+      "@version": "4.5.2",
+      "handleRepetitions": true,
+      "handleSubcomponents": true,
+      "useStrictParser": false,
+      "useStrictValidation": false,
+      "stripNamespaces": false,
+      "segmentDelimiter": "\\r",
+      "convertLineBreaks": true
+     },
+     "deserializationProperties": {
+      "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+      "@version": "4.5.2",
+      "useStrictParser": false,
+      "useStrictValidation": false,
+      "segmentDelimiter": "\\r"
+     },
+     "batchProperties": {
+      "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+      "@version": "4.5.2",
+      "splitType": "MSH_Segment",
+      "batchScript": null
+     },
+     "responseGenerationProperties": {
+      "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+      "@version": "4.5.2",
+      "segmentDelimiter": "\\r",
+      "successfulACKCode": "AA",
+      "successfulACKMessage": null,
+      "errorACKCode": "AE",
+      "errorACKMessage": "An Error Occurred Processing Message.",
+      "rejectedACKCode": "AR",
+      "rejectedACKMessage": "Message Rejected.",
+      "msh15ACKAccept": false,
+      "dateFormat": "yyyyMMddHHmmss.SSS"
+     },
+     "responseValidationProperties": {
+      "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+      "@version": "4.5.2",
+      "successfulACKCode": "AA,CA",
+      "errorACKCode": "AE,CE",
+      "rejectedACKCode": "AR,CR",
+      "validateMessageControlId": true,
+      "originalMessageControlId": "Destination_Encoded",
+      "originalIdMapVariable": null
+     }
+    },
+    "outboundProperties": {
+     "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+     "@version": "4.5.2",
+     "serializationProperties": {
+      "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+      "@version": "4.5.2",
+      "handleRepetitions": true,
+      "handleSubcomponents": true,
+      "useStrictParser": false,
+      "useStrictValidation": false,
+      "stripNamespaces": false,
+      "segmentDelimiter": "\\r",
+      "convertLineBreaks": true
+     },
+     "deserializationProperties": {
+      "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+      "@version": "4.5.2",
+      "useStrictParser": false,
+      "useStrictValidation": false,
+      "segmentDelimiter": "\\r"
+     },
+     "batchProperties": {
+      "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+      "@version": "4.5.2",
+      "splitType": "MSH_Segment",
+      "batchScript": null
+     },
+     "responseGenerationProperties": {
+      "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+      "@version": "4.5.2",
+      "segmentDelimiter": "\\r",
+      "successfulACKCode": "AA",
+      "successfulACKMessage": null,
+      "errorACKCode": "AE",
+      "errorACKMessage": "An Error Occurred Processing Message.",
+      "rejectedACKCode": "AR",
+      "rejectedACKMessage": "Message Rejected.",
+      "msh15ACKAccept": false,
+      "dateFormat": "yyyyMMddHHmmss.SSS"
+     },
+     "responseValidationProperties": {
+      "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+      "@version": "4.5.2",
+      "successfulACKCode": "AA,CA",
+      "errorACKCode": "AE,CE",
+      "rejectedACKCode": "AR,CR",
+      "validateMessageControlId": true,
+      "originalMessageControlId": "Destination_Encoded",
+      "originalIdMapVariable": null
+     }
+    }
    },
    "filter": {
     "@version": "4.5.2",
@@ -71,26 +211,287 @@
      "properties": {
       "@class": "com.mirth.connect.connectors.tcp.TcpDispatcherProperties",
       "@version": "4.5.2",
-      "remoteAddress": "tcp.example.test",
-      "remotePort": "6661",
+      "pluginProperties": null,
       "destinationConnectorProperties": {
+       "@version": "4.5.2",
        "queueEnabled": false,
-       "retryCount": 0,
+       "sendFirst": false,
        "retryIntervalMillis": 10000,
+       "regenerateTemplate": false,
+       "retryCount": 0,
+       "rotate": false,
+       "includeFilterTransformer": false,
        "threadCount": 1,
-       "rotate": false
-      }
+       "threadAssignmentVariable": null,
+       "validateResponse": false,
+       "resourceIds": {
+        "@class": "linked-hash-map",
+        "entry": {
+         "string": [
+          "Default Resource",
+          "[Default Resource]"
+         ]
+        }
+       },
+       "queueBufferSize": 1000,
+       "reattachAttachments": true
+      },
+      "transmissionModeProperties": {
+       "@class": "com.mirth.connect.plugins.mllpmode.MLLPModeProperties",
+       "pluginPointName": "MLLP",
+       "startOfMessageBytes": "0B",
+       "endOfMessageBytes": "1C0D",
+       "useMLLPv2": false,
+       "ackBytes": "06",
+       "nackBytes": 15,
+       "maxRetries": 2
+      },
+      "serverMode": false,
+      "remoteAddress": "tcp.example.test",
+      "remotePort": 6661,
+      "overrideLocalBinding": false,
+      "localAddress": "0.0.0.0",
+      "localPort": 0,
+      "sendTimeout": 5000,
+      "bufferSize": 65536,
+      "maxConnections": 10,
+      "keepConnectionOpen": false,
+      "checkRemoteHost": false,
+      "responseTimeout": 5000,
+      "ignoreResponse": false,
+      "queueOnResponseTimeout": true,
+      "dataTypeBinary": false,
+      "charsetEncoding": "DEFAULT_ENCODING",
+      "template": "${message.encodedData}"
      },
      "transformer": {
       "@version": "4.5.2",
       "elements": null,
-      "inboundDataType": "HL7V2",
-      "outboundDataType": "HL7V2",
       "inboundTemplate": {
        "@encoding": "base64",
        "$": "TVNIfEZBS0UtU0FNUExF"
       },
-      "outboundTemplate": ""
+      "outboundTemplate": {
+       "@encoding": "base64"
+      },
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2",
+      "inboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      },
+      "outboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      }
+     },
+     "responseTransformer": {
+      "@version": "4.5.2",
+      "elements": null,
+      "inboundTemplate": {
+       "@encoding": "base64"
+      },
+      "outboundTemplate": {
+       "@encoding": "base64"
+      },
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2",
+      "inboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      },
+      "outboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      }
      },
      "filter": {
       "@version": "4.5.2",
@@ -99,13 +500,7 @@
      "transportName": "TCP Sender",
      "mode": "DESTINATION",
      "enabled": true,
-     "waitForPrevious": true,
-     "responseTransformer": {
-      "@version": "4.5.2",
-      "elements": null,
-      "inboundDataType": "HL7V2",
-      "outboundDataType": "HL7V2"
-     }
+     "waitForPrevious": true
     },
     {
      "@version": "4.5.2",
@@ -114,50 +509,305 @@
      "properties": {
       "@class": "com.mirth.connect.connectors.http.HttpDispatcherProperties",
       "@version": "4.5.2",
+      "pluginProperties": null,
+      "destinationConnectorProperties": {
+       "@version": "4.5.2",
+       "queueEnabled": false,
+       "sendFirst": false,
+       "retryIntervalMillis": 10000,
+       "regenerateTemplate": false,
+       "retryCount": 0,
+       "rotate": false,
+       "includeFilterTransformer": false,
+       "threadCount": 1,
+       "threadAssignmentVariable": null,
+       "validateResponse": false,
+       "resourceIds": {
+        "@class": "linked-hash-map",
+        "entry": {
+         "string": [
+          "Default Resource",
+          "[Default Resource]"
+         ]
+        }
+       },
+       "queueBufferSize": 1000,
+       "reattachAttachments": true
+      },
       "host": "https://fake-user:fake-pass-1@partner.example.test:8443/api/results?token=fake-pass-2",
-      "method": "post",
-      "useAuthentication": true,
-      "authenticationType": "Basic",
-      "username": "fake-http-user",
-      "password": "fake-pass-3",
       "useProxyServer": false,
-      "proxyAddress": "",
-      "proxyPassword": "fake-pass-4",
+      "proxyAddress": null,
+      "proxyPort": null,
+      "method": "post",
       "headers": {
        "@class": "linked-hash-map",
        "entry": [
         {
          "string": "X-Api-Key",
          "list": {
-          "@class": "java.util.ArrayList",
           "string": "fake-pass-5"
          }
         },
         {
          "string": "Accept",
          "list": {
-          "@class": "java.util.ArrayList",
           "string": "application/json"
          }
         }
        ]
       },
+      "parameters": {
+       "@class": "linked-hash-map"
+      },
+      "useHeadersVariable": false,
+      "headersVariable": null,
+      "useParametersVariable": false,
+      "parametersVariable": null,
+      "responseXmlBody": false,
+      "responseParseMultipart": true,
+      "responseIncludeMetadata": false,
+      "responseBinaryMimeTypes": "application/.*(?<!json|xml)$|image/.*|video/.*|audio/.*",
+      "responseBinaryMimeTypesRegex": true,
+      "multipart": false,
+      "useAuthentication": true,
+      "authenticationType": "Basic",
+      "usePreemptiveAuthentication": false,
+      "username": "fake-http-user",
+      "password": "fake-pass-3",
       "content": "${message.encodedData}",
-      "destinationConnectorProperties": {
-       "queueEnabled": false,
-       "retryCount": 0,
-       "retryIntervalMillis": 10000,
-       "threadCount": 1,
-       "rotate": false
-      }
+      "contentType": "text/plain",
+      "dataTypeBinary": false,
+      "charset": "UTF-8",
+      "socketTimeout": 30000
      },
      "transformer": {
       "@version": "4.5.2",
       "elements": null,
+      "inboundTemplate": {
+       "@encoding": "base64",
+       "$": "TVNIfF5+XCZ8RkFLRS1TQU1QTEU="
+      },
+      "outboundTemplate": {
+       "@encoding": "base64"
+      },
       "inboundDataType": "HL7V2",
       "outboundDataType": "HL7V2",
-      "inboundTemplate": "MSH|^~\\&|FAKE-SAMPLE",
-      "outboundTemplate": ""
+      "inboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      },
+      "outboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      }
+     },
+     "responseTransformer": {
+      "@version": "4.5.2",
+      "elements": null,
+      "inboundTemplate": {
+       "@encoding": "base64"
+      },
+      "outboundTemplate": {
+       "@encoding": "base64"
+      },
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2",
+      "inboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      },
+      "outboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      }
      },
      "filter": {
       "@version": "4.5.2",
@@ -166,13 +816,7 @@
      "transportName": "HTTP Sender",
      "mode": "DESTINATION",
      "enabled": true,
-     "waitForPrevious": true,
-     "responseTransformer": {
-      "@version": "4.5.2",
-      "elements": null,
-      "inboundDataType": "HL7V2",
-      "outboundDataType": "HL7V2"
-     }
+     "waitForPrevious": true
     },
     {
      "@version": "4.5.2",
@@ -181,27 +825,266 @@
      "properties": {
       "@class": "com.mirth.connect.connectors.jdbc.DatabaseDispatcherProperties",
       "@version": "4.5.2",
+      "pluginProperties": null,
+      "destinationConnectorProperties": {
+       "@version": "4.5.2",
+       "queueEnabled": false,
+       "sendFirst": false,
+       "retryIntervalMillis": 10000,
+       "regenerateTemplate": false,
+       "retryCount": 0,
+       "rotate": false,
+       "includeFilterTransformer": false,
+       "threadCount": 1,
+       "threadAssignmentVariable": null,
+       "validateResponse": false,
+       "resourceIds": {
+        "@class": "linked-hash-map",
+        "entry": {
+         "string": [
+          "Default Resource",
+          "[Default Resource]"
+         ]
+        }
+       },
+       "queueBufferSize": 1000,
+       "reattachAttachments": true
+      },
       "driver": "org.postgresql.Driver",
       "url": "jdbc:postgresql://db.example.test:5432/fake;password=fake-pass-6",
       "username": "fake-db-user",
       "password": "fake-pass-7",
       "query": "INSERT INTO fake_table VALUES (1)",
-      "useScript": false,
-      "destinationConnectorProperties": {
-       "queueEnabled": false,
-       "retryCount": 0,
-       "retryIntervalMillis": 10000,
-       "threadCount": 1,
-       "rotate": false
-      }
+      "useScript": false
      },
      "transformer": {
       "@version": "4.5.2",
       "elements": null,
+      "inboundTemplate": {
+       "@encoding": "base64",
+       "$": "TVNIfF5+XCZ8RkFLRS1TQU1QTEU="
+      },
+      "outboundTemplate": {
+       "@encoding": "base64"
+      },
       "inboundDataType": "HL7V2",
       "outboundDataType": "HL7V2",
-      "inboundTemplate": "MSH|^~\\&|FAKE-SAMPLE",
-      "outboundTemplate": ""
+      "inboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      },
+      "outboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      }
+     },
+     "responseTransformer": {
+      "@version": "4.5.2",
+      "elements": null,
+      "inboundTemplate": {
+       "@encoding": "base64"
+      },
+      "outboundTemplate": {
+       "@encoding": "base64"
+      },
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2",
+      "inboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      },
+      "outboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      }
      },
      "filter": {
       "@version": "4.5.2",
@@ -210,13 +1093,7 @@
      "transportName": "Database Writer",
      "mode": "DESTINATION",
      "enabled": true,
-     "waitForPrevious": true,
-     "responseTransformer": {
-      "@version": "4.5.2",
-      "elements": null,
-      "inboundDataType": "HL7V2",
-      "outboundDataType": "HL7V2"
-     }
+     "waitForPrevious": true
     },
     {
      "@version": "4.5.2",
@@ -225,6 +1102,31 @@
      "properties": {
       "@class": "com.mirth.connect.connectors.file.FileDispatcherProperties",
       "@version": "4.5.2",
+      "pluginProperties": null,
+      "destinationConnectorProperties": {
+       "@version": "4.5.2",
+       "queueEnabled": false,
+       "sendFirst": false,
+       "retryIntervalMillis": 10000,
+       "regenerateTemplate": false,
+       "retryCount": 0,
+       "rotate": false,
+       "includeFilterTransformer": false,
+       "threadCount": 1,
+       "threadAssignmentVariable": null,
+       "validateResponse": false,
+       "resourceIds": {
+        "@class": "linked-hash-map",
+        "entry": {
+         "string": [
+          "Default Resource",
+          "[Default Resource]"
+         ]
+        }
+       },
+       "queueBufferSize": 1000,
+       "reattachAttachments": true
+      },
       "scheme": "SFTP",
       "schemeProperties": {
        "@class": "com.mirth.connect.connectors.file.SftpSchemeProperties",
@@ -239,22 +1141,247 @@
       "anonymous": false,
       "username": "fake-sftp-user",
       "password": "fake-pass-9",
-      "template": "${message.encodedData}",
-      "destinationConnectorProperties": {
-       "queueEnabled": false,
-       "retryCount": 0,
-       "retryIntervalMillis": 10000,
-       "threadCount": 1,
-       "rotate": false
-      }
+      "timeout": 10000,
+      "keepConnectionOpen": true,
+      "maxIdleTime": 0,
+      "secure": true,
+      "passive": true,
+      "validateConnection": true,
+      "outputAppend": true,
+      "errorOnExists": false,
+      "temporary": false,
+      "binary": false,
+      "charsetEncoding": "DEFAULT_ENCODING",
+      "template": "${message.encodedData}"
      },
      "transformer": {
       "@version": "4.5.2",
       "elements": null,
+      "inboundTemplate": {
+       "@encoding": "base64",
+       "$": "TVNIfF5+XCZ8RkFLRS1TQU1QTEU="
+      },
+      "outboundTemplate": {
+       "@encoding": "base64"
+      },
       "inboundDataType": "HL7V2",
       "outboundDataType": "HL7V2",
-      "inboundTemplate": "MSH|^~\\&|FAKE-SAMPLE",
-      "outboundTemplate": ""
+      "inboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      },
+      "outboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      }
+     },
+     "responseTransformer": {
+      "@version": "4.5.2",
+      "elements": null,
+      "inboundTemplate": {
+       "@encoding": "base64"
+      },
+      "outboundTemplate": {
+       "@encoding": "base64"
+      },
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2",
+      "inboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      },
+      "outboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      }
      },
      "filter": {
       "@version": "4.5.2",
@@ -263,13 +1390,7 @@
      "transportName": "File Writer",
      "mode": "DESTINATION",
      "enabled": true,
-     "waitForPrevious": true,
-     "responseTransformer": {
-      "@version": "4.5.2",
-      "elements": null,
-      "inboundDataType": "HL7V2",
-      "outboundDataType": "HL7V2"
-     }
+     "waitForPrevious": true
     },
     {
      "@version": "4.5.2",
@@ -278,31 +1399,287 @@
      "properties": {
       "@class": "com.mirth.connect.connectors.smtp.SmtpDispatcherProperties",
       "@version": "4.5.2",
+      "pluginProperties": null,
+      "destinationConnectorProperties": {
+       "@version": "4.5.2",
+       "queueEnabled": false,
+       "sendFirst": false,
+       "retryIntervalMillis": 10000,
+       "regenerateTemplate": false,
+       "retryCount": 0,
+       "rotate": false,
+       "includeFilterTransformer": false,
+       "threadCount": 1,
+       "threadAssignmentVariable": null,
+       "validateResponse": false,
+       "resourceIds": {
+        "@class": "linked-hash-map",
+        "entry": {
+         "string": [
+          "Default Resource",
+          "[Default Resource]"
+         ]
+        }
+       },
+       "queueBufferSize": 1000,
+       "reattachAttachments": true
+      },
       "smtpHost": "smtp.example.test",
-      "smtpPort": "587",
+      "smtpPort": 587,
+      "overrideLocalBinding": false,
+      "localAddress": "0.0.0.0",
+      "localPort": 0,
+      "timeout": 5000,
       "encryption": "TLS",
       "authentication": true,
       "username": "fake-smtp-user",
       "password": "fake-pass-10",
       "to": "fake@example.test",
       "from": "fivo@example.test",
+      "cc": null,
+      "bcc": null,
+      "replyTo": null,
+      "headers": {
+       "@class": "linked-hash-map"
+      },
+      "headersVariable": null,
+      "isUseHeadersVariable": false,
       "subject": "Fake",
+      "charsetEncoding": "DEFAULT_ENCODING",
+      "html": false,
       "body": "Fake",
-      "destinationConnectorProperties": {
-       "queueEnabled": false,
-       "retryCount": 0,
-       "retryIntervalMillis": 10000,
-       "threadCount": 1,
-       "rotate": false
-      }
+      "attachments": null,
+      "attachmentsVariable": null,
+      "isUseAttachmentsVariable": false
      },
      "transformer": {
       "@version": "4.5.2",
       "elements": null,
+      "inboundTemplate": {
+       "@encoding": "base64",
+       "$": "TVNIfF5+XCZ8RkFLRS1TQU1QTEU="
+      },
+      "outboundTemplate": {
+       "@encoding": "base64"
+      },
       "inboundDataType": "HL7V2",
       "outboundDataType": "HL7V2",
-      "inboundTemplate": "MSH|^~\\&|FAKE-SAMPLE",
-      "outboundTemplate": ""
+      "inboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      },
+      "outboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      }
+     },
+     "responseTransformer": {
+      "@version": "4.5.2",
+      "elements": null,
+      "inboundTemplate": {
+       "@encoding": "base64"
+      },
+      "outboundTemplate": {
+       "@encoding": "base64"
+      },
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2",
+      "inboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      },
+      "outboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      }
      },
      "filter": {
       "@version": "4.5.2",
@@ -311,13 +1688,7 @@
      "transportName": "SMTP Sender",
      "mode": "DESTINATION",
      "enabled": true,
-     "waitForPrevious": true,
-     "responseTransformer": {
-      "@version": "4.5.2",
-      "elements": null,
-      "inboundDataType": "HL7V2",
-      "outboundDataType": "HL7V2"
-     }
+     "waitForPrevious": true
     },
     {
      "@version": "4.5.2",
@@ -326,26 +1697,288 @@
      "properties": {
       "@class": "com.mirth.connect.connectors.ws.WebServiceDispatcherProperties",
       "@version": "4.5.2",
+      "pluginProperties": null,
+      "destinationConnectorProperties": {
+       "@version": "4.5.2",
+       "queueEnabled": false,
+       "sendFirst": false,
+       "retryIntervalMillis": 10000,
+       "regenerateTemplate": false,
+       "retryCount": 0,
+       "rotate": false,
+       "includeFilterTransformer": false,
+       "threadCount": 1,
+       "threadAssignmentVariable": null,
+       "validateResponse": false,
+       "resourceIds": {
+        "@class": "linked-hash-map",
+        "entry": {
+         "string": [
+          "Default Resource",
+          "[Default Resource]"
+         ]
+        }
+       },
+       "queueBufferSize": 1000,
+       "reattachAttachments": true
+      },
       "wsdlUrl": "https://ws.example.test/fake?wsdl",
+      "service": null,
+      "port": null,
+      "operation": "Press Get Operations",
+      "locationURI": null,
+      "socketTimeout": 30000,
       "useAuthentication": true,
       "username": "fake-ws-user",
       "password": "fake-pass-11",
       "envelope": "<soap/>",
-      "destinationConnectorProperties": {
-       "queueEnabled": false,
-       "retryCount": 0,
-       "retryIntervalMillis": 10000,
-       "threadCount": 1,
-       "rotate": false
+      "oneWay": false,
+      "headers": {
+       "@class": "linked-hash-map"
+      },
+      "headersVariable": null,
+      "isUseHeadersVariable": false,
+      "useMtom": false,
+      "attachmentNames": null,
+      "attachmentContents": null,
+      "attachmentTypes": null,
+      "attachmentsVariable": null,
+      "isUseAttachmentsVariable": false,
+      "soapAction": null,
+      "wsdlDefinitionMap": {
+       "map": {
+        "@class": "linked-hash-map"
+       }
       }
      },
      "transformer": {
       "@version": "4.5.2",
       "elements": null,
+      "inboundTemplate": {
+       "@encoding": "base64",
+       "$": "TVNIfF5+XCZ8RkFLRS1TQU1QTEU="
+      },
+      "outboundTemplate": {
+       "@encoding": "base64"
+      },
       "inboundDataType": "HL7V2",
       "outboundDataType": "HL7V2",
-      "inboundTemplate": "MSH|^~\\&|FAKE-SAMPLE",
-      "outboundTemplate": ""
+      "inboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      },
+      "outboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      }
+     },
+     "responseTransformer": {
+      "@version": "4.5.2",
+      "elements": null,
+      "inboundTemplate": {
+       "@encoding": "base64"
+      },
+      "outboundTemplate": {
+       "@encoding": "base64"
+      },
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2",
+      "inboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      },
+      "outboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      }
      },
      "filter": {
       "@version": "4.5.2",
@@ -354,13 +1987,7 @@
      "transportName": "Web Service Sender",
      "mode": "DESTINATION",
      "enabled": true,
-     "waitForPrevious": true,
-     "responseTransformer": {
-      "@version": "4.5.2",
-      "elements": null,
-      "inboundDataType": "HL7V2",
-      "outboundDataType": "HL7V2"
-     }
+     "waitForPrevious": true
     },
     {
      "@version": "4.5.2",
@@ -369,31 +1996,296 @@
      "properties": {
       "@class": "com.mirth.connect.connectors.dimse.DICOMDispatcherProperties",
       "@version": "4.5.2",
+      "pluginProperties": null,
+      "destinationConnectorProperties": {
+       "@version": "4.5.2",
+       "queueEnabled": false,
+       "sendFirst": false,
+       "retryIntervalMillis": 10000,
+       "regenerateTemplate": false,
+       "retryCount": 0,
+       "rotate": false,
+       "includeFilterTransformer": false,
+       "threadCount": 1,
+       "threadAssignmentVariable": null,
+       "validateResponse": false,
+       "resourceIds": {
+        "@class": "linked-hash-map",
+        "entry": {
+         "string": [
+          "Default Resource",
+          "[Default Resource]"
+         ]
+        }
+       },
+       "queueBufferSize": 1000,
+       "reattachAttachments": true
+      },
       "host": "pacs.example.test",
-      "port": "104",
-      "username": "fake-dicom-user",
+      "port": 104,
+      "applicationEntity": null,
+      "localHost": null,
+      "localPort": null,
+      "localApplicationEntity": null,
+      "template": "${DICOMMESSAGE}",
+      "acceptTo": 5000,
+      "async": 0,
+      "bufSize": 1,
+      "connectTo": 0,
+      "priority": "med",
       "passcode": "fake-pass-12",
-      "tls": "aes",
+      "pdv1": false,
+      "rcvpdulen": 16,
+      "reaper": 10,
+      "releaseTo": 5,
+      "rspTo": 60,
+      "shutdownDelay": 1000,
+      "sndpdulen": 16,
+      "soCloseDelay": 50,
+      "sorcvbuf": 0,
+      "sosndbuf": 0,
+      "stgcmt": false,
+      "tcpDelay": true,
+      "ts1": false,
+      "uidnegrsp": false,
+      "username": "fake-dicom-user",
+      "keyPW": "fake-pass-14",
       "keyStore": "/opt/fake/ks.jks",
       "keyStorePW": "fake-pass-13",
-      "keyPW": "fake-pass-14",
+      "noClientAuth": true,
+      "nossl2": true,
+      "tls": "aes",
       "trustStore": "/opt/fake/ts.jks",
-      "trustStorePW": "fake-pass-15",
-      "destinationConnectorProperties": {
-       "queueEnabled": false,
-       "retryCount": 0,
-       "retryIntervalMillis": 10000,
-       "threadCount": 1,
-       "rotate": false
-      }
+      "trustStorePW": "fake-pass-15"
      },
      "transformer": {
       "@version": "4.5.2",
       "elements": null,
+      "inboundTemplate": {
+       "@encoding": "base64",
+       "$": "TVNIfF5+XCZ8RkFLRS1TQU1QTEU="
+      },
+      "outboundTemplate": {
+       "@encoding": "base64"
+      },
       "inboundDataType": "HL7V2",
       "outboundDataType": "HL7V2",
-      "inboundTemplate": "MSH|^~\\&|FAKE-SAMPLE",
-      "outboundTemplate": ""
+      "inboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      },
+      "outboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      }
+     },
+     "responseTransformer": {
+      "@version": "4.5.2",
+      "elements": null,
+      "inboundTemplate": {
+       "@encoding": "base64"
+      },
+      "outboundTemplate": {
+       "@encoding": "base64"
+      },
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2",
+      "inboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      },
+      "outboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      }
      },
      "filter": {
       "@version": "4.5.2",
@@ -402,13 +2294,7 @@
      "transportName": "DICOM Sender",
      "mode": "DESTINATION",
      "enabled": true,
-     "waitForPrevious": true,
-     "responseTransformer": {
-      "@version": "4.5.2",
-      "elements": null,
-      "inboundDataType": "HL7V2",
-      "outboundDataType": "HL7V2"
-     }
+     "waitForPrevious": true
     },
     {
      "@version": "4.5.2",
@@ -417,27 +2303,270 @@
      "properties": {
       "@class": "com.mirth.connect.connectors.doc.DocumentDispatcherProperties",
       "@version": "4.5.2",
+      "pluginProperties": null,
+      "destinationConnectorProperties": {
+       "@version": "4.5.2",
+       "queueEnabled": false,
+       "sendFirst": false,
+       "retryIntervalMillis": 10000,
+       "regenerateTemplate": false,
+       "retryCount": 0,
+       "rotate": false,
+       "includeFilterTransformer": false,
+       "threadCount": 1,
+       "threadAssignmentVariable": null,
+       "validateResponse": false,
+       "resourceIds": {
+        "@class": "linked-hash-map",
+        "entry": {
+         "string": [
+          "Default Resource",
+          "[Default Resource]"
+         ]
+        }
+       },
+       "queueBufferSize": 1000,
+       "reattachAttachments": true
+      },
       "host": "/opt/fake/docs",
       "outputPattern": "fake.pdf",
       "documentType": "pdf",
       "encrypt": true,
+      "output": "FILE",
       "password": "fake-pass-16",
-      "template": "<html/>",
-      "destinationConnectorProperties": {
-       "queueEnabled": false,
-       "retryCount": 0,
-       "retryIntervalMillis": 10000,
-       "threadCount": 1,
-       "rotate": false
-      }
+      "pageWidth": 8.5,
+      "pageHeight": 11,
+      "pageUnit": "INCHES",
+      "template": "<html/>"
      },
      "transformer": {
       "@version": "4.5.2",
       "elements": null,
+      "inboundTemplate": {
+       "@encoding": "base64",
+       "$": "TVNIfF5+XCZ8RkFLRS1TQU1QTEU="
+      },
+      "outboundTemplate": {
+       "@encoding": "base64"
+      },
       "inboundDataType": "HL7V2",
       "outboundDataType": "HL7V2",
-      "inboundTemplate": "MSH|^~\\&|FAKE-SAMPLE",
-      "outboundTemplate": ""
+      "inboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      },
+      "outboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      }
+     },
+     "responseTransformer": {
+      "@version": "4.5.2",
+      "elements": null,
+      "inboundTemplate": {
+       "@encoding": "base64"
+      },
+      "outboundTemplate": {
+       "@encoding": "base64"
+      },
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2",
+      "inboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      },
+      "outboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      }
      },
      "filter": {
       "@version": "4.5.2",
@@ -446,13 +2575,7 @@
      "transportName": "Document Writer",
      "mode": "DESTINATION",
      "enabled": true,
-     "waitForPrevious": true,
-     "responseTransformer": {
-      "@version": "4.5.2",
-      "elements": null,
-      "inboundDataType": "HL7V2",
-      "outboundDataType": "HL7V2"
-     }
+     "waitForPrevious": true
     },
     {
      "@version": "4.5.2",
@@ -461,27 +2584,274 @@
      "properties": {
       "@class": "com.mirth.connect.connectors.jms.JmsDispatcherProperties",
       "@version": "4.5.2",
+      "pluginProperties": null,
       "useJndi": false,
+      "jndiProviderUrl": null,
+      "jndiInitialContextFactory": null,
+      "jndiConnectionFactoryName": null,
       "connectionFactoryClass": "org.fake.Factory",
+      "connectionProperties": {
+       "@class": "linked-hash-map"
+      },
       "username": "fake-jms-user",
       "password": "fake-pass-17",
       "destinationName": "fake.queue",
+      "topic": false,
+      "clientId": null,
       "template": "${message.encodedData}",
       "destinationConnectorProperties": {
+       "@version": "4.5.2",
        "queueEnabled": false,
-       "retryCount": 0,
+       "sendFirst": false,
        "retryIntervalMillis": 10000,
+       "regenerateTemplate": false,
+       "retryCount": 0,
+       "rotate": false,
+       "includeFilterTransformer": false,
        "threadCount": 1,
-       "rotate": false
+       "threadAssignmentVariable": null,
+       "validateResponse": false,
+       "resourceIds": {
+        "@class": "linked-hash-map",
+        "entry": {
+         "string": [
+          "Default Resource",
+          "[Default Resource]"
+         ]
+        }
+       },
+       "queueBufferSize": 1000,
+       "reattachAttachments": true
       }
      },
      "transformer": {
       "@version": "4.5.2",
       "elements": null,
+      "inboundTemplate": {
+       "@encoding": "base64",
+       "$": "TVNIfF5+XCZ8RkFLRS1TQU1QTEU="
+      },
+      "outboundTemplate": {
+       "@encoding": "base64"
+      },
       "inboundDataType": "HL7V2",
       "outboundDataType": "HL7V2",
-      "inboundTemplate": "MSH|^~\\&|FAKE-SAMPLE",
-      "outboundTemplate": ""
+      "inboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      },
+      "outboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      }
+     },
+     "responseTransformer": {
+      "@version": "4.5.2",
+      "elements": null,
+      "inboundTemplate": {
+       "@encoding": "base64"
+      },
+      "outboundTemplate": {
+       "@encoding": "base64"
+      },
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2",
+      "inboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      },
+      "outboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      }
      },
      "filter": {
       "@version": "4.5.2",
@@ -490,13 +2860,7 @@
      "transportName": "JMS Sender",
      "mode": "DESTINATION",
      "enabled": true,
-     "waitForPrevious": true,
-     "responseTransformer": {
-      "@version": "4.5.2",
-      "elements": null,
-      "inboundDataType": "HL7V2",
-      "outboundDataType": "HL7V2"
-     }
+     "waitForPrevious": true
     },
     {
      "@version": "4.5.2",
@@ -505,22 +2869,261 @@
      "properties": {
       "@class": "com.mirth.connect.connectors.js.JavaScriptDispatcherProperties",
       "@version": "4.5.2",
-      "script": "var apiKey = 'fake-pass-18';\nreturn;",
+      "pluginProperties": null,
       "destinationConnectorProperties": {
+       "@version": "4.5.2",
        "queueEnabled": false,
-       "retryCount": 0,
+       "sendFirst": false,
        "retryIntervalMillis": 10000,
+       "regenerateTemplate": false,
+       "retryCount": 0,
+       "rotate": false,
+       "includeFilterTransformer": false,
        "threadCount": 1,
-       "rotate": false
-      }
+       "threadAssignmentVariable": null,
+       "validateResponse": false,
+       "resourceIds": {
+        "@class": "linked-hash-map",
+        "entry": {
+         "string": [
+          "Default Resource",
+          "[Default Resource]"
+         ]
+        }
+       },
+       "queueBufferSize": 1000,
+       "reattachAttachments": true
+      },
+      "script": "var apiKey = 'fake-pass-18';\nreturn;"
      },
      "transformer": {
       "@version": "4.5.2",
       "elements": null,
+      "inboundTemplate": {
+       "@encoding": "base64",
+       "$": "TVNIfF5+XCZ8RkFLRS1TQU1QTEU="
+      },
+      "outboundTemplate": {
+       "@encoding": "base64"
+      },
       "inboundDataType": "HL7V2",
       "outboundDataType": "HL7V2",
-      "inboundTemplate": "MSH|^~\\&|FAKE-SAMPLE",
-      "outboundTemplate": ""
+      "inboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      },
+      "outboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      }
+     },
+     "responseTransformer": {
+      "@version": "4.5.2",
+      "elements": null,
+      "inboundTemplate": {
+       "@encoding": "base64"
+      },
+      "outboundTemplate": {
+       "@encoding": "base64"
+      },
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2",
+      "inboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      },
+      "outboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      }
      },
      "filter": {
       "@version": "4.5.2",
@@ -529,13 +3132,7 @@
      "transportName": "JavaScript Writer",
      "mode": "DESTINATION",
      "enabled": true,
-     "waitForPrevious": true,
-     "responseTransformer": {
-      "@version": "4.5.2",
-      "elements": null,
-      "inboundDataType": "HL7V2",
-      "outboundDataType": "HL7V2"
-     }
+     "waitForPrevious": true
     },
     {
      "@version": "4.5.2",
@@ -544,23 +3141,263 @@
      "properties": {
       "@class": "com.mirth.connect.connectors.vm.VmDispatcherProperties",
       "@version": "4.5.2",
+      "pluginProperties": null,
+      "destinationConnectorProperties": {
+       "@version": "4.5.2",
+       "queueEnabled": false,
+       "sendFirst": false,
+       "retryIntervalMillis": 10000,
+       "regenerateTemplate": false,
+       "retryCount": 0,
+       "rotate": false,
+       "includeFilterTransformer": false,
+       "threadCount": 1,
+       "threadAssignmentVariable": null,
+       "validateResponse": false,
+       "resourceIds": {
+        "@class": "linked-hash-map",
+        "entry": {
+         "string": [
+          "Default Resource",
+          "[Default Resource]"
+         ]
+        }
+       },
+       "queueBufferSize": 1000,
+       "reattachAttachments": true
+      },
       "channelId": "22222222-3333-4444-8555-666666666666",
       "channelTemplate": "${message.encodedData}",
-      "destinationConnectorProperties": {
-       "queueEnabled": false,
-       "retryCount": 0,
-       "retryIntervalMillis": 10000,
-       "threadCount": 1,
-       "rotate": false
-      }
+      "mapVariables": null
      },
      "transformer": {
       "@version": "4.5.2",
       "elements": null,
+      "inboundTemplate": {
+       "@encoding": "base64",
+       "$": "TVNIfF5+XCZ8RkFLRS1TQU1QTEU="
+      },
+      "outboundTemplate": {
+       "@encoding": "base64"
+      },
       "inboundDataType": "HL7V2",
       "outboundDataType": "HL7V2",
-      "inboundTemplate": "MSH|^~\\&|FAKE-SAMPLE",
-      "outboundTemplate": ""
+      "inboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      },
+      "outboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      }
+     },
+     "responseTransformer": {
+      "@version": "4.5.2",
+      "elements": null,
+      "inboundTemplate": {
+       "@encoding": "base64"
+      },
+      "outboundTemplate": {
+       "@encoding": "base64"
+      },
+      "inboundDataType": "HL7V2",
+      "outboundDataType": "HL7V2",
+      "inboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      },
+      "outboundProperties": {
+       "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties",
+       "@version": "4.5.2",
+       "serializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties",
+        "@version": "4.5.2",
+        "handleRepetitions": true,
+        "handleSubcomponents": true,
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "stripNamespaces": false,
+        "segmentDelimiter": "\\r",
+        "convertLineBreaks": true
+       },
+       "deserializationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DeserializationProperties",
+        "@version": "4.5.2",
+        "useStrictParser": false,
+        "useStrictValidation": false,
+        "segmentDelimiter": "\\r"
+       },
+       "batchProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties",
+        "@version": "4.5.2",
+        "splitType": "MSH_Segment",
+        "batchScript": null
+       },
+       "responseGenerationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties",
+        "@version": "4.5.2",
+        "segmentDelimiter": "\\r",
+        "successfulACKCode": "AA",
+        "successfulACKMessage": null,
+        "errorACKCode": "AE",
+        "errorACKMessage": "An Error Occurred Processing Message.",
+        "rejectedACKCode": "AR",
+        "rejectedACKMessage": "Message Rejected.",
+        "msh15ACKAccept": false,
+        "dateFormat": "yyyyMMddHHmmss.SSS"
+       },
+       "responseValidationProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseValidationProperties",
+        "@version": "4.5.2",
+        "successfulACKCode": "AA,CA",
+        "errorACKCode": "AE,CE",
+        "rejectedACKCode": "AR,CR",
+        "validateMessageControlId": true,
+        "originalMessageControlId": "Destination_Encoded",
+        "originalIdMapVariable": null
+       }
+      }
      },
      "filter": {
       "@version": "4.5.2",
@@ -569,13 +3406,7 @@
      "transportName": "Channel Writer",
      "mode": "DESTINATION",
      "enabled": true,
-     "waitForPrevious": true,
-     "responseTransformer": {
-      "@version": "4.5.2",
-      "elements": null,
-      "inboundDataType": "HL7V2",
-      "outboundDataType": "HL7V2"
-     }
+     "waitForPrevious": true
     }
    ]
   },
@@ -587,31 +3418,42 @@
    "@version": "4.5.2",
    "clearGlobalChannelMap": true,
    "messageStorageMode": "DEVELOPMENT",
+   "encryptData": false,
+   "encryptAttachments": false,
+   "encryptCustomMetaData": false,
+   "removeContentOnCompletion": false,
+   "removeOnlyFilteredOnCompletion": false,
+   "removeAttachmentsOnCompletion": false,
    "initialState": "STARTED",
+   "storeAttachments": true,
    "metaDataColumns": {
-    "metaDataColumn": [
-     {
-      "name": "SOURCE",
-      "type": "STRING",
-      "mappingName": "mirth_source"
-     }
-    ]
+    "metaDataColumn": {
+     "name": "SOURCE",
+     "type": "STRING",
+     "mappingName": "mirth_source"
+    }
+   },
+   "attachmentProperties": {
+    "@version": "4.5.2",
+    "type": "None",
+    "properties": null
+   },
+   "resourceIds": {
+    "@class": "linked-hash-map",
+    "entry": {
+     "string": [
+      "Default Resource",
+      "[Default Resource]"
+     ]
+    }
    }
   },
   "exportData": {
    "metadata": {
-    "enabled": true,
-    "lastModified": {
-     "time": 1765300000000,
-     "timezone": "UTC"
-    },
-    "pruningSettings": {
-     "pruneMetaDataDays": 30,
-     "pruneContentDays": 7,
-     "archiveEnabled": false
-    }
+    "enabled": true
    },
-   "codeTemplateLibraries": null,
+   "dependentIds": null,
+   "dependencyIds": null,
    "channelTags": null
   }
  }

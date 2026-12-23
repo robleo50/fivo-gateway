@@ -23,6 +23,38 @@ import { putJson, readForm, xmlOfText } from './helpers/save-engine';
 
 const FIXTURES = join(__dirname, 'fixtures');
 const CHANNEL_ID = '11111111-2222-4333-8444-555555555555';
+/**
+ * The settings of the recorded Mirth 4.5.2 connectors that are on neither list. The route rule
+ * fails closed, so a change to any of them asks for the masked values again. Pinned here so a
+ * setting that appears or goes is noticed. The hand-made 4.0.1 definitions have none.
+ */
+const UNLISTED_4_5_2 =
+  'acceptTo ackBytes afterProcessingAction aggregateResults algorithms allDay ' +
+  'applicationEntity async attachmentContents attachmentNames attachmentTypes ' +
+  'attachments attachmentsVariable bigEndian binary binaryMimeTypes ' +
+  'binaryMimeTypesRegex boolean bufSize cacheResults checkFileAge checkRemoteHost ' +
+  'className clientId connectTo cronJobs dataTypeBinary dayOfMonth defts dest ' +
+  'directoryRecursion durableTopic encoding endOfMessageBytes endingHour ' +
+  'endingMinute errorMoveToDirectory errorMoveToFileName errorOnExists ' +
+  'errorReadingAction errorResponseAction fetchSize fileAge fileFilter ' +
+  'fileSizeMaximum fileSizeMinimum html idleTo ignoreDot ignoreFileSizeMaximum ' +
+  'ignoreResponse inactiveDays includeMetadata isUseAttachmentsVariable ' +
+  'isUseHeadersVariable localApplicationEntity localHost map mapVariables ' +
+  'maxConnections maxIdleTime maxRetries moveToDirectory moveToFileName multipart ' +
+  'nackBytes nativeData oneWay opaque operation output outputAppend pageHeight pageUnit ' +
+  'pageWidth parseMultipart pdv1 pluginPointName pollConnectorPropertiesAdvanced ' +
+  'pollOnStart pollingHour pollingMinute pollingType priority ' +
+  'qopModes queueOnResponseTimeout rcvpdulen reaper regex releaseTo requestTo ' +
+  'respondOnNewConnection responseAddress responseBinaryMimeTypes ' +
+  'responseBinaryMimeTypesRegex responseContentType responseDataTypeBinary ' +
+  'responseHeaders responseHeadersVariable responseIncludeMetadata ' +
+  'responseParseMultipart responsePort responseStatusCode responseXmlBody ' +
+  'retryInterval rspDelay rspTo selector serverMode shutdownDelay sndpdulen ' +
+  'soCloseDelay soapBinding sorcvbuf sortBy sosndbuf startOfMessageBytes ' +
+  'startingHour startingMinute staticResources stgcmt tcpDelay temporary topic ' +
+  'transmissionModeProperties ts1 uidnegrsp update updateMode useMLLPv2 useMtom ' +
+  'useResponseHeadersVariable validateConnection weekly wsdlDefinitionMap xmlBody';
+
 const PLANTED = /fake-pass-\d+/g;
 const LIMITS = { maxDefinitionBytes: 16 * 1024 * 1024 };
 
@@ -323,6 +355,6 @@ describe.each(['4.0.1', '4.5.2'])('the route rule on the gateway, Mirth %s', (ve
     };
     for (const connector of connectors(raw)) walk(connector.properties);
     walk(load(version, 'receivers.json'));
-    expect([...unknown]).toEqual([]);
+    expect([...unknown].sort()).toEqual(version === '4.5.2' ? UNLISTED_4_5_2.split(' ') : []);
   });
 });

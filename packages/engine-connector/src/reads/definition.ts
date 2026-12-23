@@ -14,8 +14,12 @@
  * 1. the value of a key whose name is a secret (DEFINITION_SECRET_KEYS, or ends in one of
  *    DEFINITION_SECRET_SUFFIXES), whatever its type: a string or number becomes the mask, and
  *    every string or number under an object or list becomes the mask;
- * 2. everything under a key that holds credentials as a map (DEFINITION_SECRET_SUBTREES:
- *    the HTTP Listener's basic and digest `credentialsMap`);
+ * 2. everything under a key that holds credentials as a map (DEFINITION_SECRET_SUBTREES: the
+ *    `credentials` of a listener's Basic and Digest authentication, names and passwords; and
+ *    `credentialsMap`, a name no engine class has, kept because an engine answers an entry
+ *    it could not read exactly as it was given);
+ * 2b. every value of a free map that may hold a secret under any name (the `properties` of a
+ *    listener's Custom Java Class authentication, DEFINITION_VALUE_MAPS): the names stay;
  * 3. in a map entry (`{"entry": ...}` items) whose key sounds like a secret (a header
  *    `X-Api-Key`, a property `password`), every other value of that entry;
  * 4. sample messages (DEFINITION_CONTENT_KEYS: a transformer's inbound and outbound
@@ -84,6 +88,14 @@ export const DEFINITION_SECRET_SUFFIXES = [
 /** Every value under these keys is masked (credential maps). */
 export const DEFINITION_SECRET_SUBTREES = ['credentialsmap', 'credentials'] as const;
 
+/**
+ * Free maps whose every value is masked and whose names are kept: the key of the map, by the
+ * end of the class name (lower case, no separators) of the object that holds it.
+ */
+export const DEFINITION_VALUE_MAPS: Readonly<Record<string, string>> = {
+  customhttpauthproperties: 'properties',
+};
+
 /** Sample messages: replaced whole. */
 export const DEFINITION_CONTENT_KEYS = ['inboundtemplate', 'outboundtemplate'] as const;
 
@@ -96,7 +108,17 @@ export const DEFINITION_MASKING = {
   secretSuffixes: DEFINITION_SECRET_SUFFIXES,
   secretSubtrees: DEFINITION_SECRET_SUBTREES,
   contentKeys: DEFINITION_CONTENT_KEYS,
+  valueMaps: DEFINITION_VALUE_MAPS,
 } as const;
+
+/**
+ * A listener's authentication entry (`pluginProperties`, by the class of the type). The
+ * recorded channel holds Basic and Digest, so the list below names their `credentials`. The
+ * other types are recorded in fixtures/channel-definition-4.5.2/listener-auth.json and each
+ * has its own test: Custom Java Class `properties` (every value, names kept: rule 2b),
+ * JavaScript `script` (rule 5) and OAuth 2.0 `verificationURL` (rule 6).
+ */
+const LISTENER_AUTH_PATHS = ['pluginProperties.*.credentials'] as const;
 
 /**
  * The masked paths per connector type, as Mirth 4.x names the connector's properties class
@@ -108,7 +130,7 @@ export const DEFINITION_MASKING = {
 export const DEFINITION_MASKED_PATHS: Readonly<Record<string, readonly string[]>> = {
   'com.mirth.connect.connectors.tcp.TcpReceiverProperties': [],
   'com.mirth.connect.connectors.tcp.TcpDispatcherProperties': [],
-  'com.mirth.connect.connectors.http.HttpReceiverProperties': ['pluginProperties.*.credentialsMap'],
+  'com.mirth.connect.connectors.http.HttpReceiverProperties': LISTENER_AUTH_PATHS,
   'com.mirth.connect.connectors.http.HttpDispatcherProperties': [
     'password',
     'host (URL user part, query secrets)',
@@ -127,9 +149,7 @@ export const DEFINITION_MASKED_PATHS: Readonly<Record<string, readonly string[]>
   ],
   'com.mirth.connect.connectors.smtp.SmtpDispatcherProperties': ['password'],
   'com.mirth.connect.connectors.ws.WebServiceDispatcherProperties': ['password'],
-  'com.mirth.connect.connectors.ws.WebServiceReceiverProperties': [
-    'pluginProperties.*.credentialsMap',
-  ],
+  'com.mirth.connect.connectors.ws.WebServiceReceiverProperties': LISTENER_AUTH_PATHS,
   'com.mirth.connect.connectors.dimse.DICOMReceiverProperties': [
     'keyStorePW',
     'keyPW',
@@ -200,15 +220,33 @@ class Masker {
     return found.text;
   }
 
-  /** A map entry (`{"string": ["key", "value"]}` and the like) with a secret-sounding key. */
-  entry(value: Record<string, unknown>): Record<string, unknown> | undefined {
+  /** A free map (DEFINITION_VALUE_MAPS): every value becomes the mask, every name is kept. */
+  mapValues(value: unknown): unknown {
+    if (!isObj(value)) return this.all(value);
+    const one = (item: unknown): unknown =>
+      isObj(item) ? (this.entry(item, true) ?? this.all(item)) : this.all(item);
+    const out: Record<string, unknown> = {};
+    for (const [name, item] of Object.entries(value)) {
+      if (name.startsWith('@')) out[name] = item;
+      else if (normal(name) === 'entry')
+        out[name] = Array.isArray(item) ? item.map(one) : one(item);
+      else out[name] = this.all(item);
+    }
+    return out;
+  }
+
+  /**
+   * A map entry (`{"string": ["key", "value"]}` and the like) with a secret-sounding key, or
+   * with any key when `any` is set.
+   */
+  entry(value: Record<string, unknown>, any = false): Record<string, unknown> | undefined {
     const strings: string[] = [];
     for (const item of Object.values(value)) {
       if (typeof item === 'string') strings.push(item);
       if (Array.isArray(item) && typeof item[0] === 'string') strings.push(item[0]);
     }
     const key = strings[0];
-    if (key === undefined || !SECRET_ENTRY_KEY.test(key)) return undefined;
+    if (key === undefined || (!any && !SECRET_ENTRY_KEY.test(key))) return undefined;
     const out: Record<string, unknown> = {};
     let keyKept = false;
     for (const [name, item] of Object.entries(value)) {
@@ -240,9 +278,14 @@ class Masker {
         const masked = this.entry(value);
         if (masked !== undefined) return masked;
       }
+      const holder = normal(key);
+      const valueMap = Object.entries(DEFINITION_VALUE_MAPS).find(([cls]) => holder.endsWith(cls));
       const out: Record<string, unknown> = {};
       for (const [name, item] of Object.entries(value)) {
-        out[name] = this.walk(item, name, normal(name) === 'entry');
+        out[name] =
+          valueMap !== undefined && name === valueMap[1]
+            ? this.mapValues(item)
+            : this.walk(item, name, normal(name) === 'entry');
       }
       return out;
     }

@@ -95,6 +95,10 @@ export class FakeEngine {
   storeAs: ((text: string) => string) | undefined;
   /** M20 U8b: the answer of a PUT is lost: stored, and the connection is cut. */
   dropPutAnswer = false;
+  /** M20 U8c: the engine's alerts as XML, by id. A write stores the alert of the body's id. */
+  alerts: Map<string, string> | undefined;
+  /** M20 U8c: the settings document as XML, as the engine holds it; a PUT merges into it. */
+  serverSettingsXml: string | undefined;
   /**
    * M15: answers of an extension the fake has no model of (the certificate plugin's two
    * stores): GET path -> the JSON body. Made-up data only.
@@ -134,6 +138,8 @@ export class FakeEngine {
   messageWriteStatus: number | undefined;
   /** Never answer a message write (a lost answer). */
   messageWriteHangs = false;
+  /** M20 U7c: answer this many message writes, then never answer the next one. */
+  messageWriteHangsAfter: number | undefined;
   #pending = new Map<string, { reads: number; state: string | undefined }>();
   readonly #server: https.Server;
 
@@ -297,7 +303,7 @@ export class FakeEngine {
     }
     // M20 U7b: the message writes and the count (MessageServletInterface, Mirth 4.5.2).
     const messages =
-      /^\/api\/channels\/([0-9a-f-]{36})\/messages(?:\/(\d+|count|_reprocess|_removeAll))?(\/_reprocess)?$/.exec(
+      /^\/api\/channels\/([0-9a-f-]{36})\/messages(?:\/(\d+|count|_reprocess|_removeAll|_import))?(\/_reprocess)?$/.exec(
         path,
       );
     if (messages !== null && (method !== 'GET' || messages[2] === 'count')) {
@@ -311,6 +317,10 @@ export class FakeEngine {
       });
       if (method === 'GET') return json(200, { long: this.messageCount });
       if (this.messageWriteHangs) return;
+      if (this.messageWriteHangsAfter !== undefined) {
+        if (this.messageWriteHangsAfter === 0) return;
+        this.messageWriteHangsAfter -= 1;
+      }
       if (this.messageWriteStatus !== undefined) {
         return json(this.messageWriteStatus, { status: String(this.messageWriteStatus) });
       }
@@ -389,6 +399,74 @@ export class FakeEngine {
       this.definitions.set(madeId, { revision: 1, body: made });
       if (this.dropPostAnswer) return void request.socket.destroy();
       return json(200, { boolean: true });
+    }
+    // M20 U8c: engine alerts as XML (design.md A1 to A9). Every write is kept in `puts`.
+    const alert = /^\/api\/alerts(?:\/([0-9a-f-]{36})(\/_enable|\/_disable)?)?$/i.exec(path);
+    if (
+      alert !== null &&
+      this.alerts !== undefined &&
+      (method !== 'GET' || request.headers.accept === 'application/xml')
+    ) {
+      const id = alert[1]?.toLowerCase();
+      const xml = (status: number, answer: string): void => {
+        response.writeHead(status, { 'Content-Type': 'application/xml' });
+        response.end(answer);
+      };
+      if (method === 'GET') {
+        if (id === undefined) return xml(200, `<list>${[...this.alerts.values()].join('')}</list>`);
+        const held = this.alerts.get(id);
+        return held === undefined ? json(404, null) : xml(200, held);
+      }
+      this.puts.push({
+        path: `${method} ${path}`,
+        query: url.search,
+        contentType: String(request.headers['content-type'] ?? ''),
+        body,
+      });
+      if (this.putStatus !== undefined) return json(this.putStatus, { status: 'made-up' });
+      if (alert[2] !== undefined) {
+        const held = id === undefined ? undefined : this.alerts.get(id);
+        if (id === undefined || held === undefined) return json(404, null);
+        const on = String(alert[2] === '/_enable');
+        this.alerts.set(id, held.replace(/<enabled>\w+<\/enabled>/, `<enabled>${on}</enabled>`));
+      } else {
+        const stored = this.storeAs?.(body) ?? body;
+        const bodyId = /<id>([^<]+)<\/id>/.exec(stored)?.[1]?.toLowerCase();
+        if (bodyId === undefined || (method !== 'PUT' && method !== 'POST')) return json(500, null);
+        this.alerts.set(bodyId, stored);
+      }
+      if (this.dropPutAnswer) return void request.socket.destroy();
+      return json(204, null);
+    }
+    if (path === '/api/server/settings' && this.serverSettingsXml !== undefined) {
+      if (method === 'GET' && request.headers.accept === 'application/xml') {
+        response.writeHead(200, { 'Content-Type': 'application/xml' });
+        response.end(this.serverSettingsXml);
+        return;
+      }
+      if (method === 'PUT') {
+        this.puts.push({
+          path,
+          query: url.search,
+          contentType: String(request.headers['content-type'] ?? ''),
+          body,
+        });
+        if (this.putStatus !== undefined) return json(this.putStatus, { status: 'made-up' });
+        // As the engine: only the elements that are sent are written (design.md, row S1).
+        let held = this.serverSettingsXml;
+        for (const found of (this.storeAs?.(body) ?? body).matchAll(
+          /<([A-Za-z]+)>([^<]*)<\/\1>/g,
+        )) {
+          const element = `<${found[1]}>${found[2]}</${found[1]}>`;
+          const was = new RegExp(`<${found[1]}>[^<]*</${found[1]}>`);
+          held = was.test(held)
+            ? held.replace(was, () => element)
+            : held.replace('</serverSettings>', () => `${element}</serverSettings>`);
+        }
+        this.serverSettingsXml = held;
+        if (this.dropPutAnswer) return void request.socket.destroy();
+        return json(204, null);
+      }
     }
     if (path === '/api/server/globalScripts' || path === '/api/server/configurationMap') {
       if (method === 'GET' && this.settings.has(path)) {

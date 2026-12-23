@@ -12,8 +12,14 @@
 // relays a path or a query from the caller (D-172).
 import { z } from 'zod';
 
-/** The gateway feature of these commands (gateway-labels.ts: a placeholder until its gate). */
+/** The gateway feature of these commands (gateway-labels.ts). */
 export const MESSAGE_WRITES_FEATURE = 'message_writes' as const;
+
+/**
+ * M20 U7c: the gateway feature of `messages.import` (gateway-labels.ts). A
+ * gateway without it never gets an import.
+ */
+export const MESSAGE_IMPORT_FEATURE = 'message_import' as const;
 
 export const MESSAGE_WRITE_COMMANDS = [
   'messages.plan',
@@ -21,6 +27,7 @@ export const MESSAGE_WRITE_COMMANDS = [
   'messages.remove',
   'messages.remove_all',
   'messages.send',
+  'messages.import',
 ] as const;
 export type MessageWriteCommand = (typeof MESSAGE_WRITE_COMMANDS)[number];
 export const isMessageWriteCommand = (tool: string): tool is MessageWriteCommand =>
@@ -52,6 +59,18 @@ export const MESSAGE_WRITE_LIMITS = {
   maxSendBytes: 256 * 1024,
   /** The most destinations a write may name. */
   maxDestinations: 64,
+  /**
+   * M20 U7c. The most messages one import may hold. 50: an import is confirmed once and its
+   * messages go to the engine one by one, each waiting for its own answer, inside one request.
+   */
+  maxImportMessages: 50,
+  /**
+   * The largest one imported message, in UTF-8 bytes. 256 KiB, as a sent text: its signed
+   * frame stays far below the gateway's 4 MiB frame even when JSON escaping grows it.
+   */
+  maxImportMessageBytes: 256 * 1024,
+  /** The most bytes all messages of one import may have together. 1 MiB. */
+  maxImportTotalBytes: 1024 * 1024,
 } as const;
 
 const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
@@ -104,6 +123,42 @@ const sendText = z
   .refine((text) => utf8Length(text) <= MESSAGE_WRITE_LIMITS.maxSendBytes, {
     message: 'too large',
   });
+
+/**
+ * M20 U7c: why an imported message is refused before anything is sent, or null. The content
+ * is untrusted XML and Fivo relays it without reading it: this is a check of its text, never
+ * a parse (the gateway parses it for well-formedness, engine-connector message-import-xml.ts).
+ *
+ * - `import_doctype`: a DOCTYPE or any markup declaration (`<!ENTITY`, `<!ELEMENT`,
+ *   `<!ATTLIST`, `<!NOTATION`), so no entity and no external reference can exist. An engine's
+ *   export writes every `<` of a value as `&lt;`, so this never refuses a real export;
+ * - `import_wrong_root`: not exactly one `<message>` ... `</message>` block;
+ * - `import_not_carried`: a text the engine would not hold unchanged: a lone surrogate or a
+ *   NUL, a bare carriage return (the engine's XML reader drops it; an export writes `&#xd;`),
+ *   a character reference above U+FFFF (the engine reads it wrongly), or a processing
+ *   instruction;
+ * - `import_over_limit`: more bytes than one message may have.
+ */
+export type MessageImportProblem =
+  'import_doctype' | 'import_wrong_root' | 'import_not_carried' | 'import_over_limit';
+export function messageImportProblem(xml: string): MessageImportProblem | null {
+  if (/<!(?:DOCTYPE|ENTITY|ELEMENT|ATTLIST|NOTATION)/i.test(xml)) return 'import_doctype';
+  if (!xml.startsWith('<message>') || !xml.endsWith('</message>')) return 'import_wrong_root';
+  if (!isSendableText(xml) || xml.includes('\r') || xml.includes('<?')) {
+    return 'import_not_carried';
+  }
+  for (const found of xml.matchAll(/&#(?:x([0-9a-fA-F]+)|([0-9]+));/g)) {
+    const hex = found[1];
+    const value = hex !== undefined ? Number.parseInt(hex, 16) : Number(found[2]);
+    if (!(value <= 0xffff)) return 'import_not_carried';
+  }
+  if (utf8Length(xml) > MESSAGE_WRITE_LIMITS.maxImportMessageBytes) return 'import_over_limit';
+  return null;
+}
+const importXml = z
+  .string()
+  .min(1)
+  .refine((xml) => messageImportProblem(xml) === null, { message: 'not importable' });
 
 /**
  * The filter of a bulk write: the system fields of the message list, and nothing else. A
@@ -175,6 +230,12 @@ export const messageWriteArgsSchemas = {
     text: sendText,
     destinations: destinations.optional(),
   }),
+  /**
+   * M20 U7c: one message of a confirmed import, as an engine exported it. In the signed frame
+   * only: never stored, never logged. No path and no file name: never the engine's own
+   * import from a path on its server.
+   */
+  'messages.import': z.strictObject({ channel_id: uuid, xml: importXml }),
 } as const satisfies Record<MessageWriteCommand, z.ZodType>;
 
 /** The answers. Strict: a field not named here cannot reach the hub. Never content. */
@@ -190,6 +251,8 @@ export const messageWriteResultSchemas = {
   'messages.remove': z.strictObject({ count }),
   'messages.remove_all': z.strictObject({ remaining: count.nullable() }),
   'messages.send': z.strictObject({ message_id: messageId.nullable() }),
+  /** The engine answers an import with nothing: it names no new id. */
+  'messages.import': z.strictObject({}),
 } as const satisfies Record<MessageWriteCommand, z.ZodType>;
 
 /** Fixed codes of a write that was refused or failed on the gateway. */
@@ -200,6 +263,11 @@ export const MESSAGE_WRITE_CODES = [
   'not_deployed',
   'text_not_sendable',
   'writes_not_enabled',
+  'import_doctype',
+  'import_wrong_root',
+  'import_not_carried',
+  'import_over_limit',
+  'import_not_xml',
 ] as const;
 
 // ---------------------------------------------------------------------------------------
@@ -306,7 +374,78 @@ export interface MessageWriteAccessResponse {
   write: string | null;
   /** Send: the same, and a named content viewer. */
   send: string | null;
+  /** M20 U7c, Import Messages: as a send, and a gateway that knows `messages.import`. */
+  import: string | null;
 }
+
+// ---------------------------------------------------------------------------------------
+// M20 U7c: Import Messages (apps/api message-import-routes.ts). The plan and the import both
+// carry every message: nothing is stored between the two calls, and the import must give the
+// plan's digest again.
+// ---------------------------------------------------------------------------------------
+
+const importMessages = z
+  .array(z.string().min(1))
+  .min(1)
+  // The limits are checked by the route, which answers them with their own sentence.
+  .max(10 * MESSAGE_WRITE_LIMITS.maxImportMessages);
+export const MessageImportPlanBodySchema = z.strictObject({ messages: importMessages });
+export const MessageImportBodySchema = z.strictObject({
+  messages: importMessages,
+  digest: z.string().regex(/^[0-9a-f]{64}$/),
+});
+
+export interface MessageImportPlanResponse {
+  action: 'import';
+  channel: { id: string; name: string };
+  /** How many messages would be added. */
+  count: number;
+  /** The UTF-8 bytes of all of them together. */
+  totalBytes: number;
+  /** A keyed hash of all the content, in order: what the audit rows name. Never content. */
+  contentHash: string;
+  limits: { messages: number; messageBytes: number; totalBytes: number };
+  deployed: boolean;
+  /** Always true: Fivo cannot take an import back; the messages can only be removed. */
+  cannotBeTakenBack: true;
+  digest: string;
+}
+
+export interface MessageImportResponse {
+  action: 'import';
+  /**
+   * `unknown`: the answer for one message did not arrive; nothing was sent after it.
+   * `out_of_time`: the import's time ran out before the next message; every end so far is
+   * known and the rest was not sent, so the rest can be imported again.
+   */
+  status: 'done' | 'unknown' | 'out_of_time';
+  count: number;
+  imported: number;
+  /** Refused or failed before the engine was asked: certainly not imported. */
+  failed: number;
+  /** The message (1 is the first) whose end is not known; null when every end is known. */
+  unknownAt: number | null;
+  /** Messages after the unknown one, or after the time ran out: never sent. */
+  notSent: number;
+}
+
+/**
+ * The largest body of the two import routes, in bytes: the messages may be several times
+ * their own size once JSON has escaped them. The web app's nginx allows at least this much on
+ * these two routes (apps/web/nginx.conf.template).
+ */
+export const MESSAGE_IMPORT_BODY_BYTES = 3 * MESSAGE_WRITE_LIMITS.maxImportTotalBytes + 65_536;
+/**
+ * How long one import may go on sending messages, in milliseconds. Checked before each
+ * message: when it has run out the import stops, every end so far is known and the rest is
+ * "not sent". 70 s, so that the budget, one full wait for a message's answer (30 s) and a
+ * margin stay below the 120 s after which the web app's nginx closes a request.
+ */
+export const MESSAGE_IMPORT_BUDGET_MS = 70_000;
+
+/** The sentence every import shows before it is confirmed. */
+export const MESSAGE_IMPORT_WARNING =
+  'Imported messages are added to the channel. Fivo cannot take an import back: the messages can only be removed.';
 
 export interface MessageWriteResponse {
   action: MessageWriteAction;
@@ -336,6 +475,13 @@ export const MESSAGE_WRITE_SENTENCES: Readonly<Record<string, string>> = {
   not_deployed: 'This channel is not deployed.',
   text_not_sendable: 'This text cannot be sent unchanged, so it was not sent.',
   search_key_missing: 'The server has no key for the audit hash, so nothing was sent.',
+  import_doctype:
+    'A message has a DOCTYPE or an entity declaration. Fivo does not import it. Nothing was imported.',
+  import_wrong_root: 'This is not a message an engine exported. Nothing was imported.',
+  import_not_xml: 'A message is not well-formed XML. Nothing was imported.',
+  import_not_carried:
+    'A message has a text the engine would not keep unchanged (a bare carriage return, a character reference above U+FFFF or a broken character). Nothing was imported.',
+  import_over_limit: `One import takes at most ${MESSAGE_WRITE_LIMITS.maxImportMessages} messages, ${MESSAGE_WRITE_LIMITS.maxImportMessageBytes / 1024} KiB each and ${MESSAGE_WRITE_LIMITS.maxImportTotalBytes / 1024} KiB together. Import fewer messages at a time.`,
   not_connected: "This engine's gateway is not connected.",
   unknown:
     'No answer arrived. It is not known whether it was done. Read the list again before trying anything else.',

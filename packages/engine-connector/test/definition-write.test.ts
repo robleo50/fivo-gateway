@@ -661,11 +661,18 @@ describe('no source file sends a definition as JSON', () => {
       .filter((file) => !KNOWN_JSON_WRITERS.includes(file))
       .sort();
     // M20 U7b: message-writes.ts sends a person's message as text (`message-text-utf8`), to
-    // `/messages` and nowhere else: not a definition.
+    // `/messages` and nowhere else: not a definition. M20 U7c: and one imported message as
+    // XML (`message-xml`), to `/messages/_import` and nowhere else: not a definition either.
+    // M20 U8c: server-settings.ts sends the changed named fields as XML (`server-settings-xml`)
+    // to `/server/settings` and nowhere else: not a definition, and never as JSON.
+    // M20 U8c: engine-alerts.ts sends one alert as XML (`engine-alert-xml`) to `/alerts` and
+    // `/alerts/{id}` and nowhere else: not a definition, and never as JSON.
     expect(senders).toEqual([
       'client.ts',
+      'engine-alerts.ts',
       'message-writes.ts',
       'probe.ts',
+      'server-settings.ts',
       'session.ts',
       'writes/definition-write.ts',
     ]);
@@ -675,7 +682,7 @@ describe('no source file sends a definition as JSON', () => {
           /body:\s*\{\s*kind:\s*'([a-z0-9-]+)'/g,
         ),
       ].map((match) => match[1]),
-    ).toEqual(['message-text-utf8']);
+    ).toEqual(['message-text-utf8', 'message-xml']);
     for (const file of ['client.ts', 'session.ts']) {
       const kinds = [
         ...readFileSync(path.join(SRC, file), 'utf8').matchAll(/body:\s*\{\s*kind:\s*'([a-z-]+)'/g),

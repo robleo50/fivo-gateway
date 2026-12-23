@@ -14,6 +14,8 @@
  * D-51; D-11: content is never stored).
  */
 import { z } from 'zod';
+import { serverSettingsReadSchema } from './server-settings';
+import { engineAlertReadSchema } from './engine-alerts';
 import { BACKUP_LIMITS } from './engine-backups';
 import type { GatewayFeature } from './gateway-labels';
 
@@ -233,6 +235,10 @@ export const readArgsSchemas = {
   'read.code_template': z.strictObject({ code_template_id: uuid }),
   'read.global_scripts': z.strictObject({}),
   'read.configuration_map': z.strictObject({}),
+  // M20 U8c: the six named server settings, for the people who may read them.
+  'read.server_settings': z.strictObject({}),
+  // M20 U8c: one engine alert with its addresses and texts, for the people who may read them.
+  'read.engine_alert': z.strictObject({ engine_alert_id: uuid }),
   'read.engine_events': z.strictObject({
     /** Newest first; pass `next_before_event_id` of the page before to walk back. */
     before_event_id: eventId.optional(),
@@ -430,6 +436,28 @@ export const PERSON_ONLY_READS: readonly ReadEntry[] = [
     sensitive: 'message_content',
     minGatewayFeature: 'message_content',
   },
+  // M20 U8c: the six named server settings and three "set" flags. Admin and analyst (tier 2).
+  {
+    command: 'read.server_settings',
+    tier: 2,
+    minGatewayFeature: 'engine_alert_settings_save',
+  },
+  // M20 U8c: one engine alert: its addresses, subject, body and pattern. Admin and analyst
+  // (tier 2); an approver and an auditor are refused. `read.engine_alerts` stays as it is.
+  {
+    command: 'read.engine_alert',
+    tier: 2,
+    minGatewayFeature: 'engine_alert_settings_save',
+  },
+];
+
+/**
+ * M20 U8c: the person-only reads every admin and analyst of the engine may ask for through
+ * the reads route. They have no MCP tool, and the gateway refuses them from an agent.
+ */
+export const PERSON_VIEW_READS: readonly ReadCommand[] = [
+  'read.server_settings',
+  'read.engine_alert',
 ];
 
 /** The reads of a named content viewer (M20 U7a): content and attachments. */
@@ -830,6 +858,9 @@ const messageCounts = z.strictObject({
   ),
 });
 
+/** From the engine's error code only: `processing`, `postprocessor`, `response`. */
+const errorClasses = list(z.enum(['processing', 'postprocessor', 'response']), 3);
+
 const errorMessages = z.strictObject({
   channel_id: channelId,
   messages: list(
@@ -839,8 +870,7 @@ const errorMessages = z.strictObject({
       meta_data_id: count,
       connector: name.nullable(),
       status: word,
-      /** From the engine's error code only: `processing`, `postprocessor`, `response`. */
-      error_classes: list(z.enum(['processing', 'postprocessor', 'response']), 3),
+      error_classes: errorClasses,
     }),
     READ_LIMITS.maxPage,
   ),
@@ -1003,12 +1033,22 @@ export function readResultLimit(command: ReadCommand): number {
 
 /**
  * M20 U6: the fields kept of one message, and of each of its connectors. System fields only:
- * never content, never the map or error content, never an error text (the flag only), never
+ * never content, never the map or error content, never an error text (the flag and the
+ * kind from the error code's bits only), never
  * a custom metadata column value (those come only with the content rules of D-155).
  */
 export const MESSAGE_LIST_FIELDS = {
   message: ['message_id', 'server_id', 'received_at', 'processed', 'connectors'],
-  connector: ['meta_data_id', 'connector', 'status', 'error', 'send_attempts', 'sent_at'],
+  connector: [
+    'meta_data_id',
+    'connector',
+    'status',
+    'error',
+    'error_classes',
+    'send_attempts',
+    'received_at',
+    'sent_at',
+  ],
 } as const;
 
 const messageList = z.strictObject({
@@ -1025,7 +1065,17 @@ const messageList = z.strictObject({
           status: z.enum(MESSAGE_STATUSES).nullable(),
           /** True when the engine marks an error on this connector. Never the error text. */
           error: z.boolean(),
+          /**
+           * The kind of the error, as `read.error_messages` gives it. Optional: a gateway from
+           * before this field does not send it, and its answer still passes.
+           */
+          error_classes: errorClasses.optional(),
           send_attempts: count.nullable(),
+          /**
+           * M20 U8c: the connector's own received date. Optional: a gateway from before this
+           * field does not send it, and its answer still passes.
+           */
+          received_at: time.optional(),
           sent_at: time,
         }),
         200,
@@ -1047,6 +1097,8 @@ export const readResultSchemas = {
   'read.code_template': codeTemplate,
   'read.global_scripts': globalScripts,
   'read.configuration_map': configurationMap,
+  'read.server_settings': serverSettingsReadSchema,
+  'read.engine_alert': engineAlertReadSchema,
   'read.engine_events': engineEvents,
   'read.connection_logs': connectionLogs,
   'read.server_log': serverLog,

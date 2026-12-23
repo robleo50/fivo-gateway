@@ -9,6 +9,8 @@
 import { BACKUP_CATALOGUE } from '../read-calls';
 import type { BackupName } from '../read-calls';
 import { SettingsError, readSettings } from '../engine-settings';
+import { runServerSettingsBackup } from '../server-settings';
+import { runEngineAlertBackup } from '../engine-alerts';
 import { channelOf } from './channel';
 import { fetchChannelDefinition, fetchDefinition } from './definition-read';
 import { int, str, unwrap } from './mirth-json';
@@ -20,7 +22,13 @@ export interface BackupLimits {
 }
 
 export interface BackupAnswer {
-  kind: 'channel' | 'code_template' | 'global_scripts' | 'configuration_map';
+  kind:
+    | 'channel'
+    | 'code_template'
+    | 'global_scripts'
+    | 'configuration_map'
+    | 'server_settings'
+    | 'engine_alert';
   /** M20 U8a: empty for an engine's kinds; the gateway puts the engine's id there. */
   id: string;
   revision: number | null;
@@ -38,6 +46,21 @@ export async function runBackup(
   args: Record<string, unknown>,
   limits: BackupLimits,
 ): Promise<BackupAnswer> {
+  // M20 U8c: the six named server settings. No id, no revision, no mail field.
+  if (name === 'backup.server_settings') {
+    const definition = await runServerSettingsBackup(transport, {
+      maxAnswerBytes: limits.maxDefinitionBytes,
+    });
+    return { kind: 'server_settings', id: '', revision: null, definition };
+  }
+  // M20 U8c: one engine alert, its whole XML. The id is the engine's id of the alert.
+  if (name === 'backup.engine_alert') {
+    const id = String(args.engine_alert_id).toLowerCase();
+    const definition = await runEngineAlertBackup(transport, id, {
+      maxAnswerBytes: limits.maxDefinitionBytes,
+    });
+    return { kind: 'engine_alert', id, revision: null, definition };
+  }
   // M20 U8a: an engine's global scripts or configuration map. No id, no revision.
   if (name === 'backup.global_scripts' || name === 'backup.configuration_map') {
     const kind = name === 'backup.global_scripts' ? 'global_scripts' : 'configuration_map';

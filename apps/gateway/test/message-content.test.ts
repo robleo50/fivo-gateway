@@ -107,7 +107,13 @@ describe('content reads: registration and checks', () => {
         tier: 2,
       });
     }
-    expect(PERSON_ONLY_READS.map((entry) => entry.command)).toEqual(['read.message_attachment']);
+    // M20 U8c: read.server_settings is the other read with no MCP tool; it is not content.
+    expect(PERSON_ONLY_READS.map((entry) => entry.command)).toEqual([
+      'read.message_attachment',
+      'read.server_settings',
+      // M20 U8c: one engine alert, for admins and analysts; not content either.
+      'read.engine_alert',
+    ]);
     expect(ENGINE_READS.some((entry) => entry.command === 'read.message_attachment')).toBe(false);
   });
 

@@ -26,6 +26,12 @@ export interface ReadCall {
   query: Readonly<Record<string, QueryRule>>;
   accept: AllowedCall['accept'];
   body: 'none';
+  /**
+   * M20 U8c: a second reader of a path another call already reads. It matches only a request
+   * that asks for its accept type by name (`RequestSpec.accept`), and such a request matches
+   * nothing else.
+   */
+  whenAsked?: true;
   /** Off unless the engine's config turns this read on (server log, message content). */
   sensitive?: SensitiveReadName;
 }
@@ -102,6 +108,12 @@ const CALLS = {
   serverTimezone: get('read-server-timezone', '/server/timezone', {}, 'text/plain'),
   serverJvm: get('read-server-jvm', '/server/jvm', {}, 'text/plain'),
   serverSettings: get('read-server-settings', '/server/settings'),
+  // M20 U8c: the same GET as XML, for the named server settings: the engine's JSON form loses
+  // characters outside ASCII on a windows-1252 JVM (design.md S7).
+  serverSettingsXml: {
+    ...get('read-server-settings-xml', '/server/settings', {}, 'application/xml'),
+    whenAsked: true,
+  },
   systemInfo: get('read-system-info', '/system/info'),
   serverEncryption: get('read-server-encryption', '/server/encryption'),
   idsAndNames: get('read-channel-ids-and-names', '/channels/idsAndNames'),
@@ -180,6 +192,10 @@ const CALLS = {
   },
   alerts: get('read-alerts', '/alerts'),
   alertStatuses: get('read-alert-statuses', '/alerts/statuses'),
+  // M20 U8c: one alert as XML (engine-alerts.ts), and the list as XML for the name check of a
+  // write: the JSON form loses characters outside ASCII on a windows-1252 JVM (design.md A10).
+  alertXml: get('read-alert-xml', '/alerts/{alertId}', {}, 'application/xml'),
+  alertsXml: { ...get('read-alerts-xml', '/alerts', {}, 'application/xml'), whenAsked: true },
   plugins: get('read-plugins', '/extensions/plugins'),
   connectors: get('read-connectors', '/extensions/connectors'),
   prunerStatus: get('read-pruner-status', '/extensions/datapruner/status'),
@@ -318,6 +334,10 @@ export const READ_CATALOGUE = {
   'read.connection_logs': ['connectionLogs', 'channelConnectionLogs', 'connectorStates'],
   'read.server_log': ['serverLog'],
   'read.engine_alerts': ['alerts', 'alertStatuses'],
+  // M20 U8c: a person's read of the six named server settings (server-settings.ts).
+  'read.server_settings': ['serverSettingsXml'],
+  // M20 U8c: a person's read of one alert; the list and the version are read by its writes.
+  'read.engine_alert': ['alertXml', 'alertsXml', 'serverVersion'],
   'read.extensions': ['plugins', 'connectors'],
   'read.pruner_status': ['prunerStatus'],
   'read.certificates': ['tlsLocal', 'tlsTrusted', 'idsAndNames'],
@@ -348,6 +368,10 @@ export const BACKUP_CATALOGUE = {
   // M20 U8a: the same GETs as the two reads; the answer is kept whole, values included.
   'backup.global_scripts': ['globalScripts'],
   'backup.configuration_map': ['configurationMap'],
+  // M20 U8c: the six named server settings, never the mail block.
+  'backup.server_settings': ['serverSettingsXml'],
+  // M20 U8c: one engine alert, its whole XML.
+  'backup.engine_alert': ['alertXml'],
 } as const satisfies Record<string, readonly ReadCallKey[]>;
 
 export type BackupName = keyof typeof BACKUP_CATALOGUE;
@@ -374,6 +398,7 @@ const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const PLACEHOLDERS: Record<string, string> = {
   '{channelId}': UUID,
   '{codeTemplateId}': UUID,
+  '{alertId}': UUID,
   '{messageId}': '[1-9][0-9]{0,17}',
   // M20 U7a: an attachment id (Mirth's are UUIDs; letters, digits and dashes).
   '{attachmentId}': '[A-Za-z0-9][A-Za-z0-9-]{0,63}',
@@ -416,13 +441,19 @@ export function matchReadCall(
     path: string;
     query?: Readonly<Record<string, string>>;
     body?: unknown;
+    accept?: string;
   },
   enabled: readonly string[] = [],
 ): AllowedCall | undefined {
   if (request.method !== 'GET' || request.body !== undefined) return undefined;
   const query = request.query ?? {};
   const found = COMPILED.find(
-    ({ call, pattern }) => pattern.test(request.path) && queryMatches(call.query, query),
+    ({ call, pattern }) =>
+      pattern.test(request.path) &&
+      queryMatches(call.query, query) &&
+      (request.accept === undefined
+        ? call.whenAsked !== true
+        : call.whenAsked === true && call.accept === request.accept),
   );
   if (found === undefined) return undefined;
   if (found.call.sensitive !== undefined && !enabled.includes(found.call.sensitive)) {

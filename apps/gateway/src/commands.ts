@@ -18,12 +18,26 @@ import {
   runChannelImport,
   runChannelRollback,
   runDefinitionUpdate,
+  EngineAlertError,
+  runEngineAlertCreate,
+  runEngineAlertRollback,
+  runEngineAlertSetEnabled,
+  runEngineAlertUpdate,
+  runServerSettingsRollback,
+  runServerSettingsUpdate,
   runSettingsRollback,
+  ServerSettingsError,
   runSettingsUpdate,
   SettingsError,
   wireFailureCode,
 } from '@fivo/engine-connector';
-import type { UpdateTarget } from '@fivo/engine-connector';
+import type {
+  EngineAlertValue,
+  EngineAlertWriteAnswer,
+  ServerSettingsValues,
+  ServerSettingsWriteAnswer,
+  UpdateTarget,
+} from '@fivo/engine-connector';
 import type { ControlAction, EngineSession } from '@fivo/engine-connector';
 import {
   BACKUP_LIMITS,
@@ -63,6 +77,16 @@ import {
   commandBodySchema,
   engineLevelAllows,
   isBackupCommand,
+  ENGINE_ALERT_CREATE_TOOL,
+  ENGINE_ALERT_ROLLBACK_TOOL,
+  ENGINE_ALERT_SET_ENABLED_TOOL,
+  ENGINE_ALERT_UPDATE_TOOL,
+  engineAlertArgsSchemas,
+  isEngineAlertWriteTool,
+  SERVER_SETTINGS_ROLLBACK_TOOL,
+  SERVER_SETTINGS_UPDATE_TOOL,
+  serverSettingsRollbackArgsSchema,
+  serverSettingsUpdateArgsSchema,
   isCertificateToolName,
   isGatewayToolName,
   isMessageWriteCommand,
@@ -165,6 +189,10 @@ export interface RunnerDeps {
   repollMs?: number;
 }
 
+/** M20 U8c: the two commands that write the named server settings. */
+const isServerSettingsWrite = (tool: string): boolean =>
+  tool === SERVER_SETTINGS_UPDATE_TOOL || tool === SERVER_SETTINGS_ROLLBACK_TOOL;
+
 export class CommandRunner {
   readonly #deps: RunnerDeps;
   /** Command id -> deadline. Kept on disk so a restart cannot replay a command. */
@@ -246,6 +274,10 @@ export class CommandRunner {
         outcome = { status: 'ok', data: await this.#deps.readStatus(command.engine_id) };
       } else if (command.tool === ROLLBACK_TOOL) {
         outcome = await this.#rollback(command, command.engine_id);
+      } else if (isServerSettingsWrite(command.tool)) {
+        outcome = await this.#serverSettings(command, command.engine_id);
+      } else if (isEngineAlertWriteTool(command.tool)) {
+        outcome = await this.#engineAlert(command, command.tool, command.engine_id);
       } else if (isEngineRollbackTool(command.tool) || isEngineUpdateTool(command.tool)) {
         outcome = await this.#settings(command, command.engine_id);
       } else if (command.tool === CHANNEL_SAVE_TOOL && command.issued_by === undefined) {
@@ -390,6 +422,30 @@ export class CommandRunner {
       if (command.issued_by !== undefined) return refuse('tool_not_allowed');
       if (!engine.controls_enabled) return refuse('controls_disabled');
       if (!engineRollbackArgsSchema.safeParse(command.args).success) return refuse('bad_args');
+      return { command };
+    }
+    // M20 U8c: a person's save or rollback of the named server settings. Never an agent's and
+    // never the system's; only where controls are on; the frame is strict: the six names and
+    // no other, so a frame that names a mail field is refused here, before any engine call.
+    if (isServerSettingsWrite(command.tool)) {
+      if (command.issued_by !== undefined) return refuse('tool_not_allowed');
+      if (!engine.controls_enabled) return refuse('controls_disabled');
+      const schema =
+        command.tool === SERVER_SETTINGS_UPDATE_TOOL
+          ? serverSettingsUpdateArgsSchema
+          : serverSettingsRollbackArgsSchema;
+      if (!schema.safeParse(command.args).success) return refuse('bad_args');
+      return { command };
+    }
+    // M20 U8c: a person's change, switch, create or rollback of one engine alert. The same
+    // rule: never an agent's, never the system's, controls on, a strict frame (a frame that
+    // names `enabled` on a create or an update, or `properties`, is refused here).
+    if (isEngineAlertWriteTool(command.tool)) {
+      if (command.issued_by !== undefined) return refuse('tool_not_allowed');
+      if (!engine.controls_enabled) return refuse('controls_disabled');
+      if (!engineAlertArgsSchemas[command.tool].safeParse(command.args).success) {
+        return refuse('bad_args');
+      }
       return { command };
     }
     // M20 U8b: a person's rollback of one code template: the same checks.
@@ -769,6 +825,163 @@ export class CommandRunner {
     return answer.viewSha256 === undefined
       ? { status: 'ok' }
       : { status: 'ok', data: { digest: answer.viewSha256 } };
+  }
+
+  /**
+   * M20 U8c: a person's save or rollback of the engine's named server settings
+   * (engine-connector server-settings.ts). The engine is read first; another state than the
+   * backup's or than the one the person edited from ends `failed revision_conflict` and
+   * nothing is sent. Then one PUT with the changed fields only, as XML, never retried, and a
+   * read back. No value and no answer of the engine is logged or put in a result: a result
+   * carries the new view digest and field names.
+   */
+  async #serverSettings(
+    command: CommandBody,
+    engineId: string,
+  ): Promise<Omit<Payload<'result'>, 'command_id' | 'at'>> {
+    const { hubNow, log } = this.#deps;
+    // The check again, where the call is made: never an agent's, never the system's.
+    if (command.issued_by !== undefined) return { status: 'refused', reason: 'tool_not_allowed' };
+    const session = this.#deps.session(engineId);
+    if (session === undefined) return { status: 'failed', reason: 'engine_not_ready' };
+    const limits = { maxAnswerBytes: BACKUP_LIMITS.maxDefinitionBytes };
+    const rollback = command.tool === SERVER_SETTINGS_ROLLBACK_TOOL;
+    let run: () => Promise<ServerSettingsWriteAnswer>;
+    if (rollback) {
+      const args = serverSettingsRollbackArgsSchema.safeParse(command.args);
+      if (!args.success) return { status: 'refused', reason: 'bad_args' };
+      run = () =>
+        runServerSettingsRollback(session, args.data.definition, args.data.expected_sha256, limits);
+    } else {
+      const args = serverSettingsUpdateArgsSchema.safeParse(command.args);
+      if (!args.success) return { status: 'refused', reason: 'bad_args' };
+      run = () =>
+        runServerSettingsUpdate(
+          session,
+          args.data.fields as ServerSettingsValues,
+          { sha256: args.data.expected_sha256, viewSha256: args.data.expected_view_sha256 },
+          limits,
+        );
+    }
+    if (this.#cancelled.has(command.id)) return { status: 'cancelled' };
+    // Commands that change an engine never run late.
+    if (command.deadline <= hubNow()) return { status: 'refused', reason: 'deadline_passed' };
+    const event = rollback ? 'rollback.failed' : 'update.failed';
+    let answer: ServerSettingsWriteAnswer;
+    try {
+      answer = await run();
+    } catch (error) {
+      // A fixed code and field names only: an error here could otherwise carry engine text.
+      const known = error instanceof ServerSettingsError;
+      const code = known ? error.code : 'engine_error';
+      const fields = known ? [...error.fields] : [];
+      log.warn(event, {
+        command_id: command.id,
+        code,
+        ...(fields.length > 0 ? { fields: fields.join(',') } : {}),
+      });
+      return {
+        status: 'failed',
+        reason: code,
+        ...(fields.length > 0 ? { data: { fields } } : {}),
+      };
+    } finally {
+      this.#deps.afterControl(engineId);
+    }
+    if (!answer.updated) {
+      log.warn(event, { command_id: command.id, code: UPDATE_CONFLICT });
+      return { status: 'failed', reason: UPDATE_CONFLICT };
+    }
+    return {
+      status: 'ok',
+      data: {
+        ...(answer.viewSha256 === undefined ? {} : { digest: answer.viewSha256 }),
+        ...(rollback ? { not_restored: answer.notRestored ?? [] } : {}),
+      },
+    };
+  }
+
+  /**
+   * M20 U8c: a person's change, switch, create or rollback of one engine alert
+   * (engine-connector engine-alerts.ts). The alert is read first; another state than the
+   * backup's or than the one the person edited from ends `failed revision_conflict` and
+   * nothing is sent. Then one write, never retried, and a read back. No value and no answer of
+   * the engine is logged or put in a result: the new view digest, a fixed code, field names.
+   */
+  async #engineAlert(
+    command: CommandBody,
+    tool: keyof typeof engineAlertArgsSchemas,
+    engineId: string,
+  ): Promise<Omit<Payload<'result'>, 'command_id' | 'at'>> {
+    const { hubNow, log } = this.#deps;
+    // The check again, where the call is made: never an agent's, never the system's.
+    if (command.issued_by !== undefined) return { status: 'refused', reason: 'tool_not_allowed' };
+    const session = this.#deps.session(engineId);
+    if (session === undefined) return { status: 'failed', reason: 'engine_not_ready' };
+    const limits = { maxAnswerBytes: BACKUP_LIMITS.maxDefinitionBytes };
+    let run: (() => Promise<EngineAlertWriteAnswer>) | undefined;
+    if (tool === ENGINE_ALERT_UPDATE_TOOL) {
+      const args = engineAlertArgsSchemas[tool].safeParse(command.args);
+      if (args.success) {
+        const { engine_alert_id: id, content, expected_sha256, expected_view_sha256 } = args.data;
+        const expected = { sha256: expected_sha256, viewSha256: expected_view_sha256 };
+        run = () =>
+          runEngineAlertUpdate(session, id, content as EngineAlertValue, expected, limits);
+      }
+    } else if (tool === ENGINE_ALERT_SET_ENABLED_TOOL) {
+      const args = engineAlertArgsSchemas[tool].safeParse(command.args);
+      if (args.success) {
+        const { engine_alert_id: id, enabled, expected_sha256, expected_view_sha256 } = args.data;
+        const expected = { sha256: expected_sha256, viewSha256: expected_view_sha256 };
+        run = () => runEngineAlertSetEnabled(session, id, enabled, expected, limits);
+      }
+    } else if (tool === ENGINE_ALERT_CREATE_TOOL) {
+      const args = engineAlertArgsSchemas[tool].safeParse(command.args);
+      if (args.success) {
+        const { engine_alert_id: id, content } = args.data;
+        run = () => runEngineAlertCreate(session, id, content as EngineAlertValue, limits);
+      }
+    } else {
+      const args = engineAlertArgsSchemas[ENGINE_ALERT_ROLLBACK_TOOL].safeParse(command.args);
+      if (args.success) {
+        const { engine_alert_id: id, definition, expected_sha256 } = args.data;
+        run = () => runEngineAlertRollback(session, id, definition, expected_sha256, limits);
+      }
+    }
+    if (run === undefined) return { status: 'refused', reason: 'bad_args' };
+    if (this.#cancelled.has(command.id)) return { status: 'cancelled' };
+    // Commands that change an engine never run late.
+    if (command.deadline <= hubNow()) return { status: 'refused', reason: 'deadline_passed' };
+    const event = tool === ENGINE_ALERT_ROLLBACK_TOOL ? 'rollback.failed' : 'update.failed';
+    let answer: EngineAlertWriteAnswer;
+    try {
+      answer = await run();
+    } catch (error) {
+      // A fixed code and field names only: an error here could otherwise carry engine text.
+      const known = error instanceof EngineAlertError;
+      const code = known ? error.code : 'engine_error';
+      const fields = known ? [...error.fields] : [];
+      log.warn(event, {
+        command_id: command.id,
+        code,
+        ...(fields.length > 0 ? { fields: fields.join(',') } : {}),
+      });
+      return {
+        status: 'failed',
+        reason: code,
+        ...(fields.length > 0 ? { data: { fields } } : {}),
+      };
+    } finally {
+      this.#deps.afterControl(engineId);
+    }
+    if (!answer.updated) {
+      log.warn(event, { command_id: command.id, code: UPDATE_CONFLICT });
+      return { status: 'failed', reason: UPDATE_CONFLICT };
+    }
+    return {
+      status: 'ok',
+      data: answer.viewSha256 === undefined ? {} : { digest: answer.viewSha256 },
+    };
   }
 
   /**

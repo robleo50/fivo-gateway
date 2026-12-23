@@ -789,6 +789,50 @@ describe('a person’s rollback and backup (M10 AC6a)', () => {
     expect(disk()).not.toContain(PLANTED);
   });
 
+  it('M20 U8c: a server settings save or rollback is taken from a person only, with controls on and the six names', async () => {
+    await running();
+    const digest = 'a'.repeat(64);
+    const update = {
+      fields: { serverName: 'Made-up name' },
+      expected_view_sha256: digest,
+      expected_sha256: digest,
+    };
+    const rollbackArgs = {
+      definition: JSON.stringify({ serverSettings: { serverName: 'Made-up name' } }),
+      expected_sha256: digest,
+    };
+    const sent = (): number =>
+      engine.requests.filter((r) => r.path === '/api/server/settings' && r.method === 'PUT').length;
+    for (const [tool, args] of [
+      ['server_settings.update', update],
+      ['server_settings.rollback', rollbackArgs],
+    ] as const) {
+      for (const issued_by of ['agent', 'system']) {
+        const marked = hub.command(tool, 'eng-1', { args, issued_by });
+        expect(await result(marked), `${tool} ${issued_by}`).toMatchObject({
+          status: 'refused',
+          reason: 'tool_not_allowed',
+        });
+      }
+      // eng-2 has controls off.
+      expect(await result(hub.command(tool, 'eng-2', { args }))).toMatchObject({
+        status: 'refused',
+        reason: 'controls_disabled',
+      });
+      // The control: the same frame from a person passes the checks (the fake engine of this
+      // suite has no settings document, so the run itself ends failed, never refused).
+      const person = await result(hub.command(tool, 'eng-1', { args }));
+      expect(person.status, tool).not.toBe('refused');
+    }
+    for (const fields of [{ smtpPassword: 'made-up word' }, { smtpHost: 'made-up host' }, {}]) {
+      const bad = hub.command('server_settings.update', 'eng-1', { args: { ...update, fields } });
+      expect(await result(bad)).toMatchObject({ status: 'refused', reason: 'bad_args' });
+    }
+    const extra = hub.command('server_settings.update', 'eng-1', { args: { ...update, more: 1 } });
+    expect(await result(extra)).toMatchObject({ status: 'refused', reason: 'bad_args' });
+    expect(sent()).toBe(0);
+  });
+
   it('refuses a rollback where controls are off, with bad arguments, or of another channel’s definition', async () => {
     await running();
     engine.definitions.set(A, { revision: 5, body: { name: NAMES[A] } });

@@ -1,66 +1,446 @@
 {
  "com.mirth.connect.connectors.tcp.TcpReceiverProperties": {
+  "@class": "com.mirth.connect.connectors.tcp.TcpReceiverProperties",
+  "@version": "4.5.2",
+  "pluginProperties": null,
   "listenerConnectorProperties": {
+   "@version": "4.5.2",
    "host": "0.0.0.0",
-   "port": "6661"
-  }
+   "port": 6661
+  },
+  "sourceConnectorProperties": {
+   "@version": "4.5.2",
+   "responseVariable": "None",
+   "respondAfterProcessing": true,
+   "processBatch": false,
+   "firstResponse": false,
+   "processingThreads": 1,
+   "resourceIds": {
+    "@class": "linked-hash-map",
+    "entry": {
+     "string": [
+      "Default Resource",
+      "[Default Resource]"
+     ]
+    }
+   },
+   "queueBufferSize": 1000
+  },
+  "transmissionModeProperties": {
+   "@class": "com.mirth.connect.plugins.mllpmode.MLLPModeProperties",
+   "pluginPointName": "MLLP",
+   "startOfMessageBytes": "0B",
+   "endOfMessageBytes": "1C0D",
+   "useMLLPv2": false,
+   "ackBytes": "06",
+   "nackBytes": 15,
+   "maxRetries": 2
+  },
+  "serverMode": true,
+  "remoteAddress": null,
+  "remotePort": null,
+  "overrideLocalBinding": false,
+  "reconnectInterval": 5000,
+  "receiveTimeout": 0,
+  "bufferSize": 65536,
+  "maxConnections": 10,
+  "keepConnectionOpen": true,
+  "dataTypeBinary": false,
+  "charsetEncoding": "DEFAULT_ENCODING",
+  "respondOnNewConnection": 0,
+  "responseAddress": null,
+  "responsePort": null
  },
  "com.mirth.connect.connectors.jdbc.DatabaseReceiverProperties": {
+  "@class": "com.mirth.connect.connectors.jdbc.DatabaseReceiverProperties",
+  "@version": "4.5.2",
+  "pluginProperties": null,
+  "pollConnectorProperties": {
+   "@version": "4.5.2",
+   "pollingType": "INTERVAL",
+   "pollOnStart": false,
+   "pollingFrequency": 5000,
+   "pollingHour": 0,
+   "pollingMinute": 0,
+   "cronJobs": null,
+   "pollConnectorPropertiesAdvanced": {
+    "weekly": true,
+    "inactiveDays": {
+     "boolean": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+     ]
+    },
+    "dayOfMonth": 1,
+    "allDay": true,
+    "startingHour": 8,
+    "startingMinute": 0,
+    "endingHour": 17,
+    "endingMinute": 0
+   }
+  },
+  "sourceConnectorProperties": {
+   "@version": "4.5.2",
+   "responseVariable": "None",
+   "respondAfterProcessing": true,
+   "processBatch": false,
+   "firstResponse": false,
+   "processingThreads": 1,
+   "resourceIds": {
+    "@class": "linked-hash-map",
+    "entry": {
+     "string": [
+      "Default Resource",
+      "[Default Resource]"
+     ]
+    }
+   },
+   "queueBufferSize": 1000
+  },
   "driver": "org.postgresql.Driver",
   "url": "jdbc:postgresql://db.example.test/fake?password=fake-pass-21",
   "username": "fake-db-user",
   "password": "fake-pass-22",
-  "select": "SELECT 1"
+  "select": "SELECT 1",
+  "update": null,
+  "useScript": false,
+  "aggregateResults": false,
+  "cacheResults": true,
+  "keepConnectionOpen": true,
+  "updateMode": 1,
+  "retryCount": 3,
+  "retryInterval": 10000,
+  "fetchSize": 1000,
+  "encoding": "DEFAULT_ENCODING"
  },
  "com.mirth.connect.connectors.file.FileReceiverProperties": {
-  "scheme": "SFTP",
-  "host": "sftp.example.test/in",
-  "username": "fake-ftp-user",
-  "password": "fake-pass-23",
-  "schemeProperties": {
-   "@class": "com.mirth.connect.connectors.file.SftpSchemeProperties",
-   "passPhrase": "fake-pass-24"
-  }
- },
- "com.mirth.connect.connectors.ws.WebServiceReceiverProperties": {
-  "serviceName": "Fake",
-  "pluginProperties": {
-   "com.mirth.connect.plugins.httpauth.digest.DigestHttpAuthProperties": {
-    "credentialsMap": {
-     "@class": "linked-hash-map",
-     "entry": [
-      {
-       "string": [
-        "fake-ws-user",
-        "fake-pass-25"
-       ]
-      }
+  "@class": "com.mirth.connect.connectors.file.FileReceiverProperties",
+  "@version": "4.5.2",
+  "pluginProperties": null,
+  "pollConnectorProperties": {
+   "@version": "4.5.2",
+   "pollingType": "INTERVAL",
+   "pollOnStart": false,
+   "pollingFrequency": 5000,
+   "pollingHour": 0,
+   "pollingMinute": 0,
+   "cronJobs": null,
+   "pollConnectorPropertiesAdvanced": {
+    "weekly": true,
+    "inactiveDays": {
+     "boolean": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+     ]
+    },
+    "dayOfMonth": 1,
+    "allDay": true,
+    "startingHour": 8,
+    "startingMinute": 0,
+    "endingHour": 17,
+    "endingMinute": 0
+   }
+  },
+  "sourceConnectorProperties": {
+   "@version": "4.5.2",
+   "responseVariable": "None",
+   "respondAfterProcessing": true,
+   "processBatch": false,
+   "firstResponse": false,
+   "processingThreads": 1,
+   "resourceIds": {
+    "@class": "linked-hash-map",
+    "entry": {
+     "string": [
+      "Default Resource",
+      "[Default Resource]"
      ]
     }
+   },
+   "queueBufferSize": 1000
+  },
+  "scheme": "SFTP",
+  "schemeProperties": {
+   "@class": "com.mirth.connect.connectors.file.SftpSchemeProperties",
+   "passwordAuth": false,
+   "keyAuth": false,
+   "passPhrase": "fake-pass-24"
+  },
+  "host": "sftp.example.test/in",
+  "fileFilter": "*",
+  "regex": false,
+  "directoryRecursion": false,
+  "ignoreDot": true,
+  "anonymous": true,
+  "username": "fake-ftp-user",
+  "password": "fake-pass-23",
+  "timeout": 10000,
+  "secure": true,
+  "passive": true,
+  "validateConnection": true,
+  "afterProcessingAction": "NONE",
+  "moveToDirectory": null,
+  "moveToFileName": null,
+  "errorReadingAction": "NONE",
+  "errorResponseAction": "AFTER_PROCESSING",
+  "errorMoveToDirectory": null,
+  "errorMoveToFileName": null,
+  "checkFileAge": true,
+  "fileAge": 1000,
+  "fileSizeMinimum": 0,
+  "fileSizeMaximum": null,
+  "ignoreFileSizeMaximum": true,
+  "sortBy": "date",
+  "binary": false,
+  "charsetEncoding": "DEFAULT_ENCODING"
+ },
+ "com.mirth.connect.connectors.ws.WebServiceReceiverProperties": {
+  "@class": "com.mirth.connect.connectors.ws.WebServiceReceiverProperties",
+  "@version": "4.5.2",
+  "pluginProperties": {
+   "com.mirth.connect.plugins.httpauth.digest.DigestHttpAuthProperties": {
+    "@version": "4.5.2",
+    "authType": "DIGEST",
+    "realm": "fake ws realm",
+    "algorithms": {
+     "@class": "linked-hash-set",
+     "com.mirth.connect.plugins.httpauth.digest.DigestHttpAuthProperties_-Algorithm": [
+      "MD5",
+      "MD5_SESS"
+     ]
+    },
+    "qopModes": {
+     "@class": "linked-hash-set",
+     "com.mirth.connect.plugins.httpauth.digest.DigestHttpAuthProperties_-QOPMode": [
+      "AUTH",
+      "AUTH_INT"
+     ]
+    },
+    "opaque": "fake opaque word",
+    "credentials": {
+     "@class": "linked-hash-map",
+     "entry": {
+      "string": [
+       "fake-ws-user",
+       "fake-pass-25"
+      ]
+     }
+    },
+    "isUseCredentialsVariable": false,
+    "credentialsVariable": "fake digest users"
    }
-  }
+  },
+  "listenerConnectorProperties": {
+   "@version": "4.5.2",
+   "host": "0.0.0.0",
+   "port": 18082
+  },
+  "sourceConnectorProperties": {
+   "@version": "4.5.2",
+   "responseVariable": "None",
+   "respondAfterProcessing": true,
+   "processBatch": false,
+   "firstResponse": false,
+   "processingThreads": 1,
+   "resourceIds": {
+    "@class": "linked-hash-map",
+    "entry": {
+     "string": [
+      "Default Resource",
+      "[Default Resource]"
+     ]
+    }
+   },
+   "queueBufferSize": 1000
+  },
+  "className": "com.mirth.connect.connectors.ws.DefaultAcceptMessage",
+  "serviceName": "Fake",
+  "soapBinding": "DEFAULT"
  },
  "com.mirth.connect.connectors.dimse.DICOMReceiverProperties": {
+  "@class": "com.mirth.connect.connectors.dimse.DICOMReceiverProperties",
+  "@version": "4.5.2",
+  "pluginProperties": null,
   "listenerConnectorProperties": {
+   "@version": "4.5.2",
    "host": "0.0.0.0",
-   "port": "104"
+   "port": 104
   },
-  "keyStorePW": "fake-pass-26",
+  "sourceConnectorProperties": {
+   "@version": "4.5.2",
+   "responseVariable": "None",
+   "respondAfterProcessing": true,
+   "processBatch": false,
+   "firstResponse": false,
+   "processingThreads": 1,
+   "resourceIds": {
+    "@class": "linked-hash-map",
+    "entry": {
+     "string": [
+      "Default Resource",
+      "[Default Resource]"
+     ]
+    }
+   },
+   "queueBufferSize": 1000
+  },
+  "applicationEntity": null,
+  "localHost": null,
+  "localPort": null,
+  "localApplicationEntity": null,
+  "soCloseDelay": 50,
+  "releaseTo": 5,
+  "requestTo": 5,
+  "idleTo": 60,
+  "reaper": 10,
+  "rspDelay": 0,
+  "pdv1": false,
+  "sndpdulen": 16,
+  "rcvpdulen": 16,
+  "async": 0,
+  "bigEndian": false,
+  "bufSize": 1,
+  "defts": false,
+  "dest": null,
+  "nativeData": false,
+  "sorcvbuf": 0,
+  "sosndbuf": 0,
+  "tcpDelay": true,
   "keyPW": "fake-pass-27",
+  "keyStore": null,
+  "keyStorePW": "fake-pass-26",
+  "noClientAuth": true,
+  "nossl2": true,
+  "tls": "notls",
+  "trustStore": null,
   "trustStorePW": "fake-pass-28"
  },
  "com.mirth.connect.connectors.jms.JmsReceiverProperties": {
+  "@class": "com.mirth.connect.connectors.jms.JmsReceiverProperties",
+  "@version": "4.5.2",
+  "pluginProperties": null,
+  "useJndi": false,
+  "jndiProviderUrl": null,
+  "jndiInitialContextFactory": null,
+  "jndiConnectionFactoryName": null,
+  "connectionFactoryClass": null,
+  "connectionProperties": {
+   "@class": "linked-hash-map"
+  },
   "username": "fake-jms-user",
   "password": "fake-pass-29",
-  "destinationName": "fake.queue"
+  "destinationName": "fake.queue",
+  "topic": false,
+  "clientId": null,
+  "sourceConnectorProperties": {
+   "@version": "4.5.2",
+   "responseVariable": "None",
+   "respondAfterProcessing": true,
+   "processBatch": false,
+   "firstResponse": false,
+   "processingThreads": 1,
+   "resourceIds": {
+    "@class": "linked-hash-map",
+    "entry": {
+     "string": [
+      "Default Resource",
+      "[Default Resource]"
+     ]
+    }
+   },
+   "queueBufferSize": 1000
+  },
+  "selector": null,
+  "reconnectIntervalMillis": 10000,
+  "durableTopic": false
  },
  "com.mirth.connect.connectors.js.JavaScriptReceiverProperties": {
-  "script": "var token = \"fake-pass-30\";\nreturn [];",
+  "@class": "com.mirth.connect.connectors.js.JavaScriptReceiverProperties",
+  "@version": "4.5.2",
+  "pluginProperties": null,
   "pollConnectorProperties": {
-   "pollingFrequency": 5000
-  }
+   "@version": "4.5.2",
+   "pollingType": "INTERVAL",
+   "pollOnStart": false,
+   "pollingFrequency": 5000,
+   "pollingHour": 0,
+   "pollingMinute": 0,
+   "cronJobs": null,
+   "pollConnectorPropertiesAdvanced": {
+    "weekly": true,
+    "inactiveDays": {
+     "boolean": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+     ]
+    },
+    "dayOfMonth": 1,
+    "allDay": true,
+    "startingHour": 8,
+    "startingMinute": 0,
+    "endingHour": 17,
+    "endingMinute": 0
+   }
+  },
+  "sourceConnectorProperties": {
+   "@version": "4.5.2",
+   "responseVariable": "None",
+   "respondAfterProcessing": true,
+   "processBatch": false,
+   "firstResponse": false,
+   "processingThreads": 1,
+   "resourceIds": {
+    "@class": "linked-hash-map",
+    "entry": {
+     "string": [
+      "Default Resource",
+      "[Default Resource]"
+     ]
+    }
+   },
+   "queueBufferSize": 1000
+  },
+  "script": "var token = \"fake-pass-30\";\nreturn [];"
  },
  "com.mirth.connect.connectors.vm.VmReceiverProperties": {
-  "canBatch": false
+  "@class": "com.mirth.connect.connectors.vm.VmReceiverProperties",
+  "@version": "4.5.2",
+  "pluginProperties": null,
+  "sourceConnectorProperties": {
+   "@version": "4.5.2",
+   "responseVariable": "None",
+   "respondAfterProcessing": true,
+   "processBatch": false,
+   "firstResponse": false,
+   "processingThreads": 1,
+   "resourceIds": {
+    "@class": "linked-hash-map",
+    "entry": {
+     "string": [
+      "Default Resource",
+      "[Default Resource]"
+     ]
+    }
+   },
+   "queueBufferSize": 1000
+  }
  }
 }

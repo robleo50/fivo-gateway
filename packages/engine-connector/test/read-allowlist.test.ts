@@ -30,6 +30,7 @@ function sample(call: (typeof READ_CALLS)[keyof typeof READ_CALLS]): RequestSpec
   const path = call.path
     .replace('{channelId}', CH)
     .replace('{codeTemplateId}', TPL)
+    .replace('{alertId}', TPL)
     .replace('{messageId}', '9')
     .replace('{attachmentId}', 'made-up-att-1');
   const query: Record<string, string> = {};
@@ -96,6 +97,12 @@ describe('read allow-list, generated from the catalogue', () => {
       'update-code-template',
       'update-global-scripts',
       'update-configuration-map',
+      'update-server-settings',
+      // M20 U8c: one engine alert: change or rollback, create, and the two switches.
+      'update-engine-alert',
+      'create-engine-alert',
+      'enable-engine-alert',
+      'disable-engine-alert',
       'create-channel',
       // M10 AC6b1: an agent's enable, initial state, reprocess and clear statistics.
       'set-channel-enabled',
@@ -183,8 +190,8 @@ describe('read allow-list, generated from the catalogue', () => {
     }
   });
 
-  it('has 24 read commands (M20 adds read.channel_definition, U3a, read.message_list, U6, and read.message_attachment, U7a)', () => {
-    expect(Object.keys(READ_CATALOGUE)).toHaveLength(24);
+  it('has 26 read commands (M20 adds read.channel_definition, U3a, read.message_list, U6, read.message_attachment, U7a, and read.server_settings and read.engine_alert, U8c)', () => {
+    expect(Object.keys(READ_CATALOGUE)).toHaveLength(26);
   });
 
   it('M20 U6: the message list call takes system-field filters only, content always excluded', () => {
@@ -297,7 +304,12 @@ describe('read allow-list, generated from the catalogue', () => {
 
   it('accepts the sample request of every read call', () => {
     for (const call of readCalls()) {
-      expect(open.check(sample(call)).id, call.id).toBe(call.id);
+      // M20 U8c: a second reader of a path matches only a request that names its accept type.
+      const request =
+        call.whenAsked === true
+          ? { ...sample(call), accept: 'application/xml' as const }
+          : sample(call);
+      expect(open.check(request).id, call.id).toBe(call.id);
     }
   });
 
@@ -581,6 +593,13 @@ describe('read allow-list, generated from the catalogue', () => {
       'PUT /api/codeTemplates/{codeTemplateId} {}',
       'PUT /api/server/globalScripts {}',
       'PUT /api/server/configurationMap {}',
+      // M20 U8c: the six named server settings, the changed fields only, no query.
+      'PUT /api/server/settings {}',
+      // M20 U8c: one engine alert. No query on any of them, and no DELETE.
+      'PUT /api/alerts/{alertId} {}',
+      'POST /api/alerts {}',
+      'POST /api/alerts/{alertId}/_enable {}',
+      'POST /api/alerts/{alertId}/_disable {}',
       // M10 AC6b2b: an agent's import of a new channel. No query at all.
       'POST /api/channels {}',
       // M10 AC6b1: an agent's tier 3 and 4 changes.

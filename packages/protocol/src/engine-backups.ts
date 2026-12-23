@@ -19,6 +19,10 @@ export const BACKUP_COMMANDS = [
   // M20 U8a: an engine's global scripts and its configuration map, whole (no target id).
   'backup.global_scripts',
   'backup.configuration_map',
+  // M20 U8c: the engine's six named server settings (no target id). A person's only.
+  'backup.server_settings',
+  // M20 U8c: one engine alert, whole, by the engine's id of the alert. A person's only.
+  'backup.engine_alert',
 ] as const;
 export type BackupCommand = (typeof BACKUP_COMMANDS)[number];
 
@@ -35,6 +39,9 @@ export const BACKUP_KINDS = [
   'code_template',
   'global_scripts',
   'configuration_map',
+  // M20 U8c: the six named server settings, and (the alert slice) one engine alert.
+  'server_settings',
+  'engine_alert',
 ] as const;
 export type BackupKind = (typeof BACKUP_KINDS)[number];
 
@@ -73,6 +80,8 @@ export const backupArgsSchemas = {
   // M20 U8a: the engine is the target; the frame names no id.
   'backup.global_scripts': z.strictObject({}),
   'backup.configuration_map': z.strictObject({}),
+  'backup.server_settings': z.strictObject({}),
+  'backup.engine_alert': z.strictObject({ engine_alert_id: uuid }),
 } as const;
 
 /**
@@ -160,7 +169,12 @@ export const isEngineRollbackTool = (tool: string): tool is EngineRollbackTool =
 export const CODE_TEMPLATE_ROLLBACK_TOOL = 'code_template.rollback';
 /** Every rollback: a channel's, a code template's and the two of an engine. */
 export const isRollbackTool = (tool: string): boolean =>
-  tool === ROLLBACK_TOOL || tool === CODE_TEMPLATE_ROLLBACK_TOOL || isEngineRollbackTool(tool);
+  tool === ROLLBACK_TOOL ||
+  tool === CODE_TEMPLATE_ROLLBACK_TOOL ||
+  // M20 U8c (server-settings.ts).
+  tool === 'server_settings.rollback' ||
+  tool === 'engine_alert.rollback' ||
+  isEngineRollbackTool(tool);
 export const engineRollbackKindOf = (tool: EngineRollbackTool): EngineBackupKind =>
   tool === 'global_scripts.rollback' ? 'global_scripts' : 'configuration_map';
 

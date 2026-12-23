@@ -183,6 +183,66 @@ export type {
   SettingsUpdate,
   SettingsWriteAnswer,
 } from './engine-settings';
+// M20 U8c: the engine's six named server settings (read, backup, save, rollback).
+export {
+  parseServerSettingsBackup,
+  runServerSettingsBackup,
+  runServerSettingsRead,
+  runServerSettingsRollback,
+  runServerSettingsUpdate,
+  SERVER_SETTINGS_BODY_KIND,
+  SERVER_SETTINGS_ELEMENTS,
+  SERVER_SETTINGS_PATH,
+  serverSettingsBackupText,
+  serverSettingsBodyFits,
+  ServerSettingsError,
+  serverSettingsOfXml,
+  serverSettingsSha256,
+  serverSettingsViewSha256,
+  serverSettingsXml,
+  UPDATE_SERVER_SETTINGS_CALL,
+} from './server-settings';
+export type {
+  ServerSettingsElement,
+  ServerSettingsErrorCode,
+  ServerSettingsFlags,
+  ServerSettingsState,
+  ServerSettingsValues,
+  ServerSettingsWriteAnswer,
+  ServerSettingsWriteHooks,
+} from './server-settings';
+// M20 U8c: one engine alert (read, backup, change, switch, create, rollback).
+export {
+  ALERTS_PATH,
+  CREATE_ENGINE_ALERT_CALL,
+  DISABLE_ENGINE_ALERT_CALL,
+  ENABLE_ENGINE_ALERT_CALL,
+  ENGINE_ALERT_BODY_KIND,
+  engineAlertBackupText,
+  engineAlertBodyFits,
+  EngineAlertError,
+  engineAlertOfXml,
+  engineAlertSha256,
+  engineAlertViewSha256,
+  mergeEngineAlertXml,
+  newEngineAlertXml,
+  parseEngineAlertBackup,
+  runEngineAlertBackup,
+  runEngineAlertCreate,
+  runEngineAlertRead,
+  runEngineAlertRollback,
+  runEngineAlertSetEnabled,
+  runEngineAlertUpdate,
+  UPDATE_ENGINE_ALERT_CALL,
+} from './engine-alerts';
+export type {
+  EngineAlertErrorCode,
+  EngineAlertReadOnly,
+  EngineAlertValue,
+  EngineAlertView,
+  EngineAlertWriteAnswer,
+  EngineAlertWriteHooks,
+} from './engine-alerts';
 // M10 AC6b2b: an agent's import of a new channel (the one call that creates a channel).
 export { ImportError, readChannelDefinition, runChannelImport } from './import';
 export type { ChannelDefinitionFacts, ChannelDefinitionProblem, ImportErrorCode } from './import';
@@ -272,9 +332,11 @@ export type {
   SystemStats,
 } from './contract';
 export { matchMessageWriteCall, messageWriteCalls } from './message-write-calls';
+export { importXmlProblem } from './message-import-xml';
 export {
   channelDestinations,
   countMessages,
+  importMessage,
   messageFilterQuery,
   removeAll,
   removeFiltered,

@@ -20,6 +20,7 @@ import {
   AGENT_CONTROL_LEVELS,
   CONTENT_LIMITS,
   CONTENT_READS,
+  PERSON_VIEW_READS,
   DEFINITION_READ_LIMITS,
   hasContentSearch,
   READ_LIMITS,
@@ -74,6 +75,8 @@ export class ReadRunner {
     issuedBy?: string,
   ): RefusalReason | ReadRefusalReason | undefined {
     if (agentControlLevel(engine) === 'off') return 'agent_control_off';
+    // M20 U8c: a read with no MCP tool (the named server settings) is a person's only.
+    if (issuedBy !== undefined && PERSON_VIEW_READS.includes(command)) return 'read_not_enabled';
     const { sensitive } = readEntry(command);
     if (sensitive !== undefined && !(engine.sensitive_reads ?? []).includes(sensitive)) {
       return 'read_not_enabled';

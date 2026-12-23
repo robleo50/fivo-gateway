@@ -27,6 +27,7 @@ const ARGS: Record<MessageWriteCommand, Record<string, unknown>> = {
   'messages.remove': { channel_id: CH, message_id: 7 },
   'messages.remove_all': { channel_id: CH, restart_running: false, clear_statistics: true },
   'messages.send': { channel_id: CH, text: 'made-up' },
+  'messages.import': { channel_id: CH, xml: '<message><messageId>4</messageId></message>' },
 };
 
 describe('message write checks on the gateway', () => {
@@ -97,6 +98,27 @@ describe('message write checks on the gateway', () => {
     ['a send that overwrites', 'messages.send', { channel_id: CH, text: 'x', overwrite: true }],
   ])('refuses %s as bad arguments', (_name, command, args) => {
     expect(runner.check(engine(), command, args)).toBe('bad_args');
+  });
+
+  it.each<[string, string]>([
+    ['a DOCTYPE', '<!DOCTYPE message><message></message>'],
+    ['an entity declaration', '<message><!ENTITY x SYSTEM "file:///made-up"></message>'],
+    ['a wrong root', '<list></list>'],
+    ['a bare carriage return', '<message>plain\rwords</message>'],
+    ['a reference above U+FFFF', '<message>&#x1F44D;</message>'],
+    ['more than 256 KiB', `<message>${'plain words '.repeat(22_000)}</message>`],
+    ['a path instead of a message', '/made-up/folder'],
+  ])('M20 U7c: an import with %s is refused before anything runs', (_name, xml) => {
+    expect(runner.check(engine(), 'messages.import', { channel_id: CH, xml })).toBe('bad_args');
+  });
+
+  it('M20 U7c: an import takes a channel and one message, nothing else', () => {
+    const xml = '<message><messageId>4</messageId></message>';
+    for (const more of [{ path: '/made-up' }, { file: 'made-up.xml' }, { overwrite: true }]) {
+      expect(runner.check(engine(), 'messages.import', { channel_id: CH, xml, ...more })).toBe(
+        'bad_args',
+      );
+    }
   });
 
   it('without a session nothing is sent, and the log line names no argument', async () => {

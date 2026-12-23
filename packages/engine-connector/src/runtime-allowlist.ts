@@ -1,6 +1,21 @@
 import type { AllowedCall, RequestSpec } from './allowlist';
 import { matchMessageWriteCall } from './message-write-calls';
 import { matchReadCall } from './read-calls';
+import {
+  ALERTS_PATH,
+  CREATE_ENGINE_ALERT_CALL,
+  DISABLE_ENGINE_ALERT_CALL,
+  ENABLE_ENGINE_ALERT_CALL,
+  ENGINE_ALERT_BODY_KIND,
+  engineAlertBodyFits,
+  UPDATE_ENGINE_ALERT_CALL,
+} from './engine-alerts';
+import {
+  SERVER_SETTINGS_BODY_KIND,
+  SERVER_SETTINGS_PATH,
+  serverSettingsBodyFits,
+  UPDATE_SERVER_SETTINGS_CALL,
+} from './server-settings';
 
 /**
  * The channel controls the gateway may send. `redeploy` is `deploy` on a deployed channel.
@@ -149,6 +164,34 @@ const RUNTIME: readonly AllowedCall[] = [
     json,
     'configuration-map-xml',
   ),
+  // M20 U8c: a person's `server_settings.update` and `server_settings.rollback`. PUT
+  // /server/settings takes no query (ConfigurationServletInterface.java:179-186). XML body
+  // with the changed fields only; the gate below refuses any element outside the six names,
+  // so no mail element can reach the engine (design.md S8).
+  entry(
+    UPDATE_SERVER_SETTINGS_CALL,
+    'PUT',
+    SERVER_SETTINGS_PATH,
+    {},
+    json,
+    SERVER_SETTINGS_BODY_KIND,
+  ),
+  // M20 U8c: a person's change, rollback, create and switch of one engine alert
+  // (AlertServletInterface.java:52-56, :164-169, :178-191). None takes a query. The two
+  // bodies are XML and checked at the gate: one alertModel, no DOCTYPE or entity declaration,
+  // and for the PUT the id of the path (the engine writes the alert of the body's id, A4).
+  // There is no DELETE entry on any alert path.
+  entry(
+    UPDATE_ENGINE_ALERT_CALL,
+    'PUT',
+    `${ALERTS_PATH}/{alertId}`,
+    {},
+    json,
+    ENGINE_ALERT_BODY_KIND,
+  ),
+  entry(CREATE_ENGINE_ALERT_CALL, 'POST', ALERTS_PATH, {}, json, ENGINE_ALERT_BODY_KIND),
+  entry(ENABLE_ENGINE_ALERT_CALL, 'POST', `${ALERTS_PATH}/{alertId}/_enable`),
+  entry(DISABLE_ENGINE_ALERT_CALL, 'POST', `${ALERTS_PATH}/{alertId}/_disable`),
   // M10 AC6b2b: an agent's `channel.import`, read from the engine's OpenAPI document (Mirth
   // 4.5.2): POST /channels (`createChannel`), which takes no parameter at all: no query, so
   // nothing that overwrites. XML body (the Channel). Sent only after the engine answered 404
@@ -262,6 +305,7 @@ const PATTERNS = RUNTIME.map(
       `^${call.path
         .replace('{channelId}', UUID)
         .replace('{codeTemplateId}', UUID)
+        .replace('{alertId}', UUID)
         .replace('{metaDataId}', META_DATA_ID)
         // Non-capturing: group 1 stays the metaDataId.
         .replace('{enabled}', '(?:true|false)')
@@ -354,9 +398,11 @@ export class RuntimeAllowList {
     const messageWrite = matchMessageWriteCall(request, this.#sensitiveReads());
     if (messageWrite !== undefined) return messageWrite;
     if (request.queryList !== undefined) throw new RuntimeAllowListError(request.method);
+    // M20 U8c: a request that names its accept type is a read; it matches no entry here.
     const index = RUNTIME.findIndex((call, at) => {
       const matched = PATTERNS[at]?.exec(request.path) ?? null;
       return (
+        request.accept === undefined &&
         call.method === request.method &&
         matched !== null &&
         metaDataIdFits(matched, call) &&
@@ -365,7 +411,12 @@ export class RuntimeAllowList {
         keys.every((key) => call.query[key] === query[key]) &&
         call.body === body &&
         // One channel id, never a list of them: the body itself is checked at the gate.
-        (body !== 'connector-map-xml' || ONE_CHANNEL_MAP.test(request.body?.text ?? ''))
+        (body !== 'connector-map-xml' || ONE_CHANNEL_MAP.test(request.body?.text ?? '')) &&
+        // M20 U8c: the six named fields and no other element: checked at the gate.
+        (body !== SERVER_SETTINGS_BODY_KIND || serverSettingsBodyFits(request.body?.text ?? '')) &&
+        // M20 U8c: one alert, the id of the path in the body, no DOCTYPE: checked at the gate.
+        (body !== ENGINE_ALERT_BODY_KIND ||
+          engineAlertBodyFits(request.body?.text ?? '', request.path))
       );
     });
     // M10 AC2a: the GETs of the read tools, generated from the read catalogue (read-calls.ts).

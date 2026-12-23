@@ -175,8 +175,8 @@ async function read(
 }
 
 describe('the read catalogue', () => {
-  it('names the same 24 reads in the protocol and in the connector (23 MCP tools; M20 U7a adds read.message_attachment, which has none)', () => {
-    expect(READ_COMMANDS).toHaveLength(24);
+  it('names the same 26 reads in the protocol and in the connector (23 MCP tools; M20 U7a adds read.message_attachment and M20 U8c read.server_settings and read.engine_alert, which have none)', () => {
+    expect(READ_COMMANDS).toHaveLength(26);
     expect([...READ_COMMANDS].sort()).toEqual([...READ_NAMES].sort());
     expect(ENGINE_READS.map((entry) => entry.tool)).toHaveLength(23);
     expect(new Set(ENGINE_READS.map((entry) => entry.tool)).size).toBe(23);
@@ -187,6 +187,10 @@ describe('the read catalogue', () => {
         ...RUNS.map(([command]) => command),
         'read.channel_definition',
         'read.message_attachment',
+        // M20 U8c: its own tests (server-settings.test.ts).
+        'read.server_settings',
+        // M20 U8c: its own tests (engine-alerts.test.ts).
+        'read.engine_alert',
       ].sort(),
     ).toEqual([...READ_COMMANDS].sort());
   });

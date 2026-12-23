@@ -108,8 +108,17 @@ describe('parseXStreamMap', () => {
     expect(READ_CALLS.globalMap.accept).toBe('application/xml');
     expect(READ_CALLS.channelMap.accept).toBe('application/xml');
     // M20: the reads of a definition ask for XML too; definition-read.test.ts pins the list.
-    const xml: readonly string[] = ['globalMap', 'channelMap', ...DEFINITION_READ_KEYS];
-    expect(xml).toHaveLength(8);
+    // M20 U8c: and the XML reader of the named server settings (server-settings.ts).
+    const xml: readonly string[] = [
+      'globalMap',
+      'channelMap',
+      'serverSettingsXml',
+      // M20 U8c: one engine alert and the list of them (engine-alerts.ts).
+      'alertXml',
+      'alertsXml',
+      ...DEFINITION_READ_KEYS,
+    ];
+    expect(xml).toHaveLength(11);
     const others = Object.entries(READ_CALLS).filter(([key]) => !xml.includes(key));
     for (const [key, call] of others) expect(call.accept, key).not.toBe('application/xml');
   });

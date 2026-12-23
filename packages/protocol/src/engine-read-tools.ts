@@ -362,8 +362,10 @@ export const ENGINE_READ_TOOL_TEXT: Record<string, { title: string; description:
     title: 'List messages',
     description:
       'One page of a channel’s messages, newest first, metadata only: message id, server id, ' +
-      'received time, processed, and per connector its id, name, status, an error flag, send ' +
-      'attempts and sent time. Never content, error text or custom metadata values, and no ' +
+      'received time, processed, and per connector its id, name, status, an error flag, the ' +
+      'kind of error (error_classes: processing, postprocessor, response; a gateway that does ' +
+      'not send it leaves it out), send attempts, received time and sent time. Never content, ' +
+      'error text or custom metadata values, and no ' +
       'search inside content. Filter by status, metaDataId (0 is the source), receivedFrom ' +
       'and receivedTo (ISO 8601 UTC), minMessageId and maxMessageId. limit 1 to 100 (default ' +
       `50); page with offset; hasMore says whether another page follows. Needs gateway ` +

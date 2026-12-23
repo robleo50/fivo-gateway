@@ -6,6 +6,7 @@ import {
   RuntimeAllowListError,
   channelDestinations,
   countMessages,
+  importXmlProblem,
   messageWriteCalls,
   removeAll,
   removeFiltered,
@@ -39,7 +40,7 @@ const both = { replace: 'false', filterDestinations: 'false' };
 const text = { kind: 'message-text-utf8' as const, text: 'made-up' };
 
 describe('message write allow-list', () => {
-  it('names six fixed calls and no other', () => {
+  it('names seven fixed calls and no other', () => {
     expect(messageWriteCalls().map((call) => `${call.method} ${call.path}`)).toEqual([
       'POST /api/channels/{channelId}/messages/{messageId}/_reprocess',
       'POST /api/channels/{channelId}/messages/_reprocess',
@@ -47,7 +48,49 @@ describe('message write allow-list', () => {
       'DELETE /api/channels/{channelId}/messages',
       'DELETE /api/channels/{channelId}/messages/_removeAll',
       'POST /api/channels/{channelId}/messages',
+      'POST /api/channels/{channelId}/messages/_import',
     ]);
+  });
+
+  it('M20 U7c: the import is one fixed call with an XML body; never a path, never a query', () => {
+    const xml = { kind: 'message-xml' as const, text: '<message></message>' };
+    expect(on.check(post(`${base}/_import`, { body: xml })).id).toBe('messages-import');
+    for (const request of [
+      post(`${base}/_import`, { body: xml, query: { overwrite: 'true' } }),
+      post(`${base}/_import`),
+      post(`${base}/_import`, { body: text }),
+      post(`${base}/_importFromPath`, { body: xml }),
+      post(`${base}/_importFromPath`, { body: xml, query: { includeSubfolders: 'true' } }),
+      post(`/api/channels/_import`, { body: xml }),
+    ]) {
+      expect(() => on.check(request), JSON.stringify(request).slice(0, 80)).toThrow();
+    }
+    // Only where message content is on.
+    expect(() => off.check(post(`${base}/_import`, { body: xml }))).toThrow(RuntimeAllowListError);
+  });
+
+  it.each<[string, string, string | null]>([
+    ['one message', '<message><messageId>4</messageId></message>', null],
+    [
+      'predefined entities and a carriage return reference',
+      '<message><raw>a &amp; b&#xd;</raw></message>',
+      null,
+    ],
+    ['a DOCTYPE', '<!DOCTYPE message><message></message>', 'import_doctype'],
+    [
+      'an entity declaration',
+      '<message><!ENTITY x SYSTEM "file:///made-up"></message>',
+      'import_doctype',
+    ],
+    ['an entity that is not declared', '<message>&made;</message>', 'import_not_xml'],
+    ['a root that is not message', '<list></list>', 'import_wrong_root'],
+    ['an element that is not closed', '<message><raw></message>', 'import_not_xml'],
+    ['text after the root', '<message></message>more', 'import_not_xml'],
+    ['a processing instruction', '<message><?made up?></message>', 'import_not_carried'],
+    ['a lone surrogate', '<message>\ud800</message>', 'import_not_carried'],
+    ['a name with a colon', '<message><a:b></a:b></message>', 'import_not_xml'],
+  ])('M20 U7c: the XML check: %s', (_name, xml, problem) => {
+    expect(importXmlProblem(xml)).toBe(problem);
   });
 
   it.each<[string, RequestSpec, string]>([
@@ -146,7 +189,10 @@ describe('message write allow-list', () => {
       'send without the charset body kind',
       post(base, { body: { kind: 'message-text', text: 'x' } }),
     ],
-    ['import', post(`${base}/_import`, { body: { kind: 'channel-xml', text: '<message/>' } })],
+    [
+      'import with another kind of body',
+      post(`${base}/_import`, { body: { kind: 'channel-xml', text: '<message/>' } }),
+    ],
     ['import from a path', post(`${base}/_importFromPath`, { body: text })],
     ['export', post(`${base}/_export`)],
     ['a channel delete', del(`/api/channels/${CH}`)],

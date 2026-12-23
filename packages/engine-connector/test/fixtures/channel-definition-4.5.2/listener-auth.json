@@ -1,0 +1,113 @@
+{
+ "NONE": {
+  "com.mirth.connect.plugins.httpauth.NoneHttpAuthProperties": {
+   "@version": "4.5.2",
+   "authType": "NONE"
+  }
+ },
+ "BASIC": {
+  "com.mirth.connect.plugins.httpauth.basic.BasicHttpAuthProperties": {
+   "@version": "4.5.2",
+   "authType": "BASIC",
+   "realm": "fake basic realm",
+   "credentials": {
+    "@class": "linked-hash-map",
+    "entry": {
+     "string": [
+      "fake basic user",
+      "fake-pass-31"
+     ]
+    }
+   },
+   "isUseCredentialsVariable": false,
+   "credentialsVariable": "fake basic users"
+  }
+ },
+ "DIGEST": {
+  "com.mirth.connect.plugins.httpauth.digest.DigestHttpAuthProperties": {
+   "@version": "4.5.2",
+   "authType": "DIGEST",
+   "realm": "fake digest realm",
+   "algorithms": {
+    "@class": "linked-hash-set",
+    "com.mirth.connect.plugins.httpauth.digest.DigestHttpAuthProperties_-Algorithm": [
+     "MD5",
+     "MD5_SESS"
+    ]
+   },
+   "qopModes": {
+    "@class": "linked-hash-set",
+    "com.mirth.connect.plugins.httpauth.digest.DigestHttpAuthProperties_-QOPMode": [
+     "AUTH",
+     "AUTH_INT"
+    ]
+   },
+   "opaque": "fake opaque word",
+   "credentials": {
+    "@class": "linked-hash-map",
+    "entry": [
+     {
+      "string": [
+       "fake digest user",
+       "fake-pass-32"
+      ]
+     },
+     {
+      "string": [
+       "fake second user",
+       "fake-pass-33"
+      ]
+     }
+    ]
+   },
+   "isUseCredentialsVariable": false,
+   "credentialsVariable": "fake digest users"
+  }
+ },
+ "JAVASCRIPT": {
+  "com.mirth.connect.plugins.httpauth.javascript.JavaScriptHttpAuthProperties": {
+   "@version": "4.5.2",
+   "authType": "JAVASCRIPT",
+   "script": "// Made-up check.\nvar password = 'fake-pass-34';\nvar apiKey = \"fake-pass-35\";\nreturn sourceMap.get('fake header') == password;"
+  }
+ },
+ "CUSTOM": {
+  "com.mirth.connect.plugins.httpauth.custom.CustomHttpAuthProperties": {
+   "@version": "4.5.2",
+   "authType": "CUSTOM",
+   "authenticatorClass": "test.example.FakeAuthenticator",
+   "properties": {
+    "@class": "linked-hash-map",
+    "entry": [
+     {
+      "string": [
+       "fake directory address",
+       "fake-pass-36"
+      ]
+     },
+     {
+      "string": [
+       "shared password",
+       "fake-pass-37"
+      ]
+     },
+     {
+      "string": [
+       "plain setting",
+       "fake-pass-38"
+      ]
+     }
+    ]
+   }
+  }
+ },
+ "OAUTH2_VERIFICATION": {
+  "com.mirth.connect.plugins.httpauth.oauth2.OAuth2HttpAuthProperties": {
+   "@version": "4.5.2",
+   "authType": "OAUTH2_VERIFICATION",
+   "tokenLocation": "QUERY",
+   "locationKey": "fake token field",
+   "verificationURL": "https://fakeuser:fake-pass-39@verify.example.test/check?client_secret=fake-pass-40"
+  }
+ }
+}

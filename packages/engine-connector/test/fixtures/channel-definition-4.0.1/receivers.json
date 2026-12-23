@@ -26,7 +26,7 @@
   "serviceName": "Fake",
   "pluginProperties": {
    "com.mirth.connect.plugins.httpauth.digest.DigestHttpAuthProperties": {
-    "credentialsMap": {
+    "credentials": {
      "@class": "linked-hash-map",
      "entry": [
       {

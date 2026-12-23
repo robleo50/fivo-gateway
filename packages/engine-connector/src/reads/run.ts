@@ -10,6 +10,8 @@ import type { RequestSpec } from '../allowlist';
 import { channelStatusResponseSchema } from '../contract';
 import { READ_CALLS, READ_CATALOGUE } from '../read-calls';
 import type { CONTENT_SEARCH_KEYS } from '../read-calls';
+import { runServerSettingsRead } from '../server-settings';
+import { runEngineAlertRead } from '../engine-alerts';
 import type { ReadCallKey, ReadName } from '../read-calls';
 import { channelCode, channelDetails, channelOf, connectorsOf, templateCodeSlot } from './channel';
 import type { ConnectorCounters } from './channel';
@@ -773,6 +775,10 @@ const ERROR_BITS: [number, 'processing' | 'postprocessor' | 'response'][] = [
   [4, 'response'],
 ];
 
+/** The kinds of error an error code names: its bits, never an error text (D-155). */
+const errorClasses = (code: number) =>
+  ERROR_BITS.filter(([bit]) => (code & bit) !== 0).map(([, name]) => name);
+
 async function errorMessages(r: Reader, args: Args) {
   const limit = Math.min(int(args.limit) ?? 20, r.limits.maxPage);
   const offset = Math.max(0, int(args.offset) ?? 0);
@@ -799,7 +805,7 @@ async function errorMessages(r: Reader, args: Args) {
         meta_data_id: count(connector.metaDataId),
         connector: str(connector.connectorName),
         status: 'ERROR',
-        error_classes: ERROR_BITS.filter(([bit]) => (code & bit) !== 0).map(([, name]) => name),
+        error_classes: errorClasses(code),
       });
     }
   }
@@ -1176,13 +1182,17 @@ async function messageList(r: Reader, args: Args) {
       .map((connector) => {
         const state = str(connector.status, 16);
         const known = state !== null && STATUSES.includes(state) ? state : null;
+        const code = int(connector.errorCode) ?? 0;
         return {
           meta_data_id: count(connector.metaDataId),
           connector: str(connector.connectorName),
           status: known,
-          error: (int(connector.errorCode) ?? 0) > 0 || known === 'ERROR',
+          error: code > 0 || known === 'ERROR',
+          error_classes: errorClasses(code),
           send_attempts:
             int(connector.sendAttempts) === null ? null : count(connector.sendAttempts),
+          // The connector's own received date (a system date, not content; D-155 untouched).
+          received_at: time(connector.receivedDate),
           sent_at: time(connector.sendDate),
         };
       })
@@ -1263,6 +1273,12 @@ export async function runRead(
       return globalScripts(r);
     case 'read.configuration_map':
       return configurationMap(r);
+    case 'read.server_settings':
+      // M20 U8c: its own XML reader (server-settings.ts); the catalogue names its one call.
+      return runServerSettingsRead(transport, limits);
+    case 'read.engine_alert':
+      // M20 U8c: its own XML reader (engine-alerts.ts).
+      return runEngineAlertRead(transport, String(args.engine_alert_id).toLowerCase(), limits);
     case 'read.engine_events':
       return engineEvents(r, args);
     case 'read.connection_logs':

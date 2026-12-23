@@ -143,6 +143,9 @@ describe('the allow-list: a channel definition is asked for as XML', () => {
     // The reads of a definition, the two map viewer reads (M22 O1: the engine answers them as
     // XML only), and nothing else (writes still ask for a JSON answer).
     expect(xml.map((call) => call.id).sort()).toEqual([
+      // M20 U8c: one engine alert and the list of them, read as XML (engine-alerts.ts).
+      'read-alert-xml',
+      'read-alerts-xml',
       'read-channel',
       'read-channel-map',
       'read-code-template',
@@ -151,6 +154,8 @@ describe('the allow-list: a channel definition is asked for as XML', () => {
       'read-configuration-map',
       'read-global-map',
       'read-global-scripts',
+      // M20 U8c: the named server settings, read as XML by their own reader.
+      'read-server-settings-xml',
     ]);
     // No other GET of that path exists on either list.
     const sameCall = [...readCalls(), ...runtimeCalls()].filter(

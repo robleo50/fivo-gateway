@@ -16,11 +16,19 @@
  * id, a message id, a count and a fixed code are logged: never a text, never a filter value.
  * The text of a send lives in this call's arguments only: it is not written to the state
  * folder, the journal, the result or a log line.
+ *
+ * M20 U7c: `messages.import` is one message of a person's confirmed import, with the same
+ * checks. Its XML is checked again here, where the bytes are made (no DOCTYPE, no entity
+ * declaration, one well-formed `<message>`, nothing the engine would change), then relayed
+ * once to the engine's `_import`. The gateway never reads a file and never asks the engine to
+ * read one: there is no call for an import from a path.
  */
 import {
   EngineCallError,
   channelDestinations,
   countMessages,
+  importMessage,
+  importXmlProblem,
   removeAll,
   removeFiltered,
   removeOne,
@@ -32,6 +40,7 @@ import type { EngineSession } from '@fivo/engine-connector';
 import {
   MESSAGE_WRITE_LIMITS,
   isSendableText,
+  messageImportProblem,
   messageWriteArgsSchemas,
   messageWriteResultSchemas,
 } from '@fivo/protocol';
@@ -215,6 +224,21 @@ export class MessageWriteRunner {
           through.length === 0 ? undefined : through,
         );
         return { status: 'ok', data: { message_id: messageId } };
+      }
+      case 'messages.import': {
+        const args = messageWriteArgsSchemas[command].safeParse(raw);
+        if (!args.success) return refused('bad_args');
+        const channelId = args.data.channel_id.toLowerCase();
+        // Refused rather than damaged, and never handed to the engine's XML reader unchecked.
+        const problem = messageImportProblem(args.data.xml) ?? importXmlProblem(args.data.xml);
+        if (problem !== null) return refused(problem);
+        // The engine keeps messages only for a channel it has deployed.
+        if ((await channelDestinations(session, channelId)) === undefined) {
+          return refused('not_deployed');
+        }
+        stage.writing = true;
+        await importMessage(session, channelId, args.data.xml);
+        return { status: 'ok', data: {} };
       }
     }
   }

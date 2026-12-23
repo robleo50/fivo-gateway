@@ -101,7 +101,13 @@ describe('read.channel_definition: masking per connector type (M20 U3a)', () => 
     for (const [cls, paths] of Object.entries(DEFINITION_MASKED_PATHS)) {
       it(`${version}: ${cls.split('.').pop()} masks its listed paths and keeps each key`, () => {
         const receiver = receivers[cls] as Json | undefined;
-        const source = receiver === undefined ? channel : withReceiver(channel, cls, receiver);
+        const read = receiver === undefined ? channel : withReceiver(channel, cls, receiver);
+        // Mirth 4.5.2's HTTP Sender has no proxy password (the recorded answer holds none), so
+        // one is planted here: the listed path stays proven for an engine or plugin that does.
+        const source = JSON.parse(JSON.stringify(read)) as Json;
+        if (cls === 'com.mirth.connect.connectors.http.HttpDispatcherProperties') {
+          connectorOf(source, cls).properties.proxyPassword = 'fake-pass-4';
+        }
         const masked = JSON.parse(maskChannelDefinition(source).definition) as Json;
         const connector = connectorOf(masked, cls);
         const original = connectorOf(source, cls);
@@ -125,12 +131,12 @@ describe('read.channel_definition: masking per connector type (M20 U3a)', () => 
     const channel = load('4.5.2', 'channel.json');
     const masked = JSON.parse(maskChannelDefinition(channel).definition) as Json;
     expect(masked.channel.id).toBe(CHANNEL_ID);
-    expect(masked.channel.revision).toBe(5);
+    expect(masked.channel.revision).toBe(channel.channel.revision);
     expect(masked.channel['@version']).toBe('4.5.2');
     const http = connectorOf(masked, 'com.mirth.connect.connectors.http.HttpDispatcherProperties');
     expect(http.properties.username).toBe('fake-http-user');
     expect(http.properties.password).toBe(DEFINITION_MASK);
-    expect(http.properties.proxyAddress).toBe('');
+    expect(http.properties.proxyAddress).toBeNull();
     expect(http.properties.host).toBe(
       `https://${DEFINITION_MASK}@partner.example.test:8443/api/results?token=${DEFINITION_MASK}`,
     );
@@ -138,7 +144,8 @@ describe('read.channel_definition: masking per connector type (M20 U3a)', () => 
     expect(http.properties.headers.entry[0].list.string).toBe(DEFINITION_MASK);
     expect(http.properties.headers.entry[1].list.string).toBe('application/json');
     // Sample messages are content: replaced whole.
-    expect(http.transformer.inboundTemplate).toBe(DEFINITION_MASK);
+    // The engine answers a template as base64: the text is masked, the encoding's name stays.
+    expect(http.transformer.inboundTemplate).toEqual({ '@encoding': 'base64', $: DEFINITION_MASK });
     expect(masked.channel.deployScript).toBe(
       `var password = '${DEFINITION_MASK}';\nglobalMap.put('stage', 'one');`,
     );
@@ -183,7 +190,7 @@ describe('read.channel_definition: the read', () => {
       expect(Object.keys(answer).sort()).toEqual(
         ['definition', 'engineVersion', 'maskedFields', 'revision', 'sizeBytes'].sort(),
       );
-      expect(answer.revision).toBe(5);
+      expect(answer.revision).toBe(load(version, 'channel.json').channel.revision);
       expect(answer.engineVersion).toBe(version);
       expect(answer.sizeBytes).toBe(Buffer.byteLength(answer.definition as string, 'utf8'));
       expect(planted(answer.definition as string)).toEqual([]);
@@ -227,5 +234,120 @@ describe('read.channel_definition: the read', () => {
         maxDefinitionBytes: 1e7,
       }),
     ).rejects.toMatchObject({ code: 'bad_answer' });
+  });
+});
+
+describe("read.channel_definition: a listener's authentication, each recorded type (M20)", () => {
+  const channel = load('4.5.2', 'channel.json');
+  const auth = load('4.5.2', 'listener-auth.json') as Record<string, Json>;
+  const P = 'com.mirth.connect.plugins.httpauth.';
+  const maskedEntry = (pluginProperties: Json): Json => {
+    const copy = structuredClone(channel);
+    copy.channel.sourceConnector.properties.pluginProperties = pluginProperties;
+    const masked = JSON.parse(maskChannelDefinition(copy).definition) as Json;
+    return Object.values(masked.channel.sourceConnector.properties.pluginProperties)[0] as Json;
+  };
+
+  it('records the six types, each read by the engine into its own class', () => {
+    expect(Object.keys(auth)).toEqual([
+      'NONE',
+      'BASIC',
+      'DIGEST',
+      'JAVASCRIPT',
+      'CUSTOM',
+      'OAUTH2_VERIFICATION',
+    ]);
+    for (const [type, pluginProperties] of Object.entries(auth)) {
+      const entry = Object.values(pluginProperties)[0] as Json;
+      expect(entry.authType).toBe(type);
+      // No class of the engine has this name (README.md of the fixture).
+      expect(JSON.stringify(entry)).not.toContain('credentialsMap');
+    }
+  });
+
+  for (const type of Object.keys(auth)) {
+    it(`${type}: no planted secret is left`, () => {
+      const before = Object.values(auth[type] as Json)[0];
+      const after = maskedEntry(auth[type] as Json);
+      process.stdout.write(
+        `${type} recorded: ${JSON.stringify(before)}\n${type} masked:   ${JSON.stringify(after)}\n`,
+      );
+      expect(planted(JSON.stringify(after))).toEqual([]);
+      expect(after.authType).toBe(type);
+    });
+  }
+
+  it('Basic and Digest: every name and password of the credentials is masked', () => {
+    const basic = maskedEntry(auth.BASIC as Json);
+    expect(basic.credentials.entry).toEqual({ string: [DEFINITION_MASK, DEFINITION_MASK] });
+    expect(basic.realm).toBe('fake basic realm');
+    expect(basic.credentialsVariable).toBe('fake basic users');
+    const digest = maskedEntry(auth.DIGEST as Json);
+    expect(digest.credentials.entry).toEqual([
+      { string: [DEFINITION_MASK, DEFINITION_MASK] },
+      { string: [DEFINITION_MASK, DEFINITION_MASK] },
+    ]);
+    expect(digest.opaque).toBe('fake opaque word');
+    expect(digest.algorithms).toEqual((Object.values(auth.DIGEST as Json)[0] as Json).algorithms);
+  });
+
+  it('Custom Java Class: every value of the free map is masked, whatever its name; names stay', () => {
+    const custom = maskedEntry(auth.CUSTOM as Json);
+    expect(custom.authenticatorClass).toBe('test.example.FakeAuthenticator');
+    expect(custom.properties).toEqual({
+      '@class': 'linked-hash-map',
+      entry: [
+        { string: ['fake directory address', DEFINITION_MASK] },
+        { string: ['shared password', DEFINITION_MASK] },
+        { string: ['plain setting', DEFINITION_MASK] },
+      ],
+    });
+    // One entry: the engine answers the item itself, not a list.
+    const one = maskedEntry({
+      [`${P}custom.CustomHttpAuthProperties`]: {
+        authType: 'CUSTOM',
+        authenticatorClass: 'test.example.FakeAuthenticator',
+        properties: {
+          '@class': 'linked-hash-map',
+          entry: { string: ['plain setting', 'fake-pass-901'] },
+        },
+      },
+    });
+    expect(one.properties.entry).toEqual({ string: ['plain setting', DEFINITION_MASK] });
+    // Only there: a connector's own `properties` is not such a map.
+    expect(maskChannelDefinition(channel).definition).toContain('"transportName"');
+  });
+
+  it("JavaScript: the script's secret literals are masked, the rest of the script stays", () => {
+    const script = maskedEntry(auth.JAVASCRIPT as Json).script as string;
+    expect(script).toBe(
+      `// Made-up check.\nvar password = '${DEFINITION_MASK}';\nvar apiKey = "${DEFINITION_MASK}";\nreturn sourceMap.get('fake header') == password;`,
+    );
+  });
+
+  it('OAuth 2.0: the verification address keeps its host, not its user part or query secret', () => {
+    const oauth = maskedEntry(auth.OAUTH2_VERIFICATION as Json);
+    expect(oauth.verificationURL).toBe(
+      `https://${DEFINITION_MASK}@verify.example.test/check?client_secret=${DEFINITION_MASK}`,
+    );
+    expect(oauth.locationKey).toBe('fake token field');
+    expect(oauth.tokenLocation).toBe('QUERY');
+  });
+
+  it('an entry the engine kept unread (credentialsMap, no authType) is masked too', () => {
+    const kept = maskedEntry({
+      [`${P}digest.DigestHttpAuthProperties`]: {
+        credentialsMap: {
+          '@class': 'linked-hash-map',
+          entry: { string: ['fake user', 'fake-pass-902'] },
+        },
+      },
+    });
+    expect(kept).toEqual({
+      credentialsMap: {
+        '@class': 'linked-hash-map',
+        entry: { string: [DEFINITION_MASK, DEFINITION_MASK] },
+      },
+    });
   });
 });
