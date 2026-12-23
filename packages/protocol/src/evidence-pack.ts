@@ -12,6 +12,7 @@
  * anything reads `not_collected`, not "nothing happened".
  */
 import { z } from 'zod';
+import { COMPLIANCE_RULE_STATUSES } from './compliance-rules';
 import {
   ASSET_CLASSIFICATIONS,
   ASSET_CRITICALITIES,
@@ -36,7 +37,15 @@ const Code = z.string().max(128);
 const FLOW_ID_MAX = 1500;
 
 export const EVIDENCE_PACK_TYPE = 'fivo.evidence_pack.v1';
-export const EVIDENCE_PACK_FORMAT_VERSION = 1;
+/**
+ * The version a pack built now has. 2 (M25 K2): the findings section holds `checkRules`,
+ * the rules of each listed check as they stood when the pack was built. A stored pack of
+ * version 1 has no such list and is read by its own version: nothing is added to it in
+ * parsing, so its hash, its PDF and its CSV stay what they were.
+ */
+export const EVIDENCE_PACK_FORMAT_VERSION = 2;
+/** Every version this build reads. */
+export const EVIDENCE_PACK_FORMAT_VERSIONS = [1, 2] as const;
 
 /** The statement every pack carries, inside the hashed document and in every export. */
 export const EVIDENCE_STATEMENT_VERSION = 1;
@@ -359,6 +368,20 @@ function shapes(agent: boolean) {
       compensatingControl: typeof TextFact;
     }),
   });
+  /**
+   * M25 K2: one section of one rule a listed check gives evidence for, with the rule's name,
+   * status, status date, scope and source as they stood when the pack was built.
+   */
+  const CheckRuleRow = z.strictObject({
+    checkId: Code,
+    ruleId: Code,
+    ruleName: z.string().max(200),
+    section: z.string().max(128),
+    status: z.enum(COMPLIANCE_RULE_STATUSES),
+    statusCheckedOn: Day,
+    appliesTo: z.string().max(300),
+    source: z.string().max(300),
+  });
   const ExceptionRow = z.strictObject({
     id: Id,
     findingId: Id,
@@ -404,6 +427,7 @@ function shapes(agent: boolean) {
     certificates: CertificateRow,
     access_counts: AccessCountRow,
     findings: FindingRow,
+    check_rules: CheckRuleRow,
     exceptions: ExceptionRow,
     watch_runs: WatchRunRow,
     retention_checkpoints: CheckpointRow,
@@ -585,7 +609,21 @@ function shapes(agent: boolean) {
     }),
   });
 
-  return { Person, TextFact, rows, sections };
+  /** Format version 2: the same, with the rules of the listed checks in the findings section. */
+  const sectionsWithRules = sections.extend({
+    findings: sections.shape.findings.extend({ checkRules: list(CheckRuleRow) }),
+  });
+
+  /**
+   * What a tool answer carries for a pack of either version: `checkRules` is there for
+   * version 2 and absent for version 1. One object and no union, so a client reads one
+   * published schema. Never used for the stored document.
+   */
+  const sectionsOfEitherVersion = sections.extend({
+    findings: sections.shape.findings.extend({ checkRules: list(CheckRuleRow).optional() }),
+  });
+
+  return { Person, TextFact, rows, sections, sectionsWithRules, sectionsOfEitherVersion };
 }
 
 const full = shapes(false);
@@ -607,7 +645,6 @@ export type EvidencePeriod = z.infer<typeof EvidencePeriodSchema>;
 
 const header = {
   type: z.literal(EVIDENCE_PACK_TYPE),
-  formatVersion: z.literal(EVIDENCE_PACK_FORMAT_VERSION),
   statement: z.strictObject({ version: z.number().int().min(1), text: z.string().max(1000) }),
   organization: z.strictObject({ id: Id, name: Name }),
   period: EvidencePeriodSchema,
@@ -618,17 +655,44 @@ const header = {
   notReadableByCreator: z.array(z.string().max(128)),
 };
 
-/** The stored document. */
-export const EvidencePackContentSchema = z.strictObject({
+const builtBy = z.strictObject({
+  kind: z.enum(['user', 'agent']),
+  id: Id,
+  name: Name.nullable(),
+});
+/** A document stored before the rule mapping (M25 K2): it holds no `checkRules`. */
+const ContentV1 = z.strictObject({
   ...header,
-  builtBy: z.strictObject({
-    kind: z.enum(['user', 'agent']),
-    id: Id,
-    name: Name.nullable(),
-  }),
+  formatVersion: z.literal(1),
+  builtBy,
   sections: full.sections,
 });
-export type EvidencePackContent = z.infer<typeof EvidencePackContentSchema>;
+/** A document built now. */
+const ContentV2 = z.strictObject({
+  ...header,
+  formatVersion: z.literal(2),
+  builtBy,
+  sections: full.sectionsWithRules,
+});
+
+/**
+ * The stored document: version 1 without the rule mapping, version 2 with it, and nothing
+ * else. Both are strict, so a version 1 document with `checkRules` and a version 2 document
+ * without it fail. Parsing adds no key: a parsed document hashes as the stored one.
+ */
+export const EvidencePackContentSchema = z.discriminatedUnion('formatVersion', [
+  ContentV1,
+  ContentV2,
+]);
+export type EvidencePackContentV1 = z.infer<typeof ContentV1>;
+export type EvidencePackContentV2 = z.infer<typeof ContentV2>;
+export type EvidencePackContent = EvidencePackContentV1 | EvidencePackContentV2;
+
+/** `none`: the pack was built before the rule mapping existed (format version 1). */
+export const EVIDENCE_RULE_MAPPING = ['in_pack', 'none'] as const;
+export type EvidenceRuleMapping = (typeof EVIDENCE_RULE_MAPPING)[number];
+export const evidenceRuleMappingOf = (content: EvidencePackContent): EvidenceRuleMapping =>
+  content.formatVersion >= 2 ? 'in_pack' : 'none';
 export type EvidencePerson = z.infer<typeof full.Person>;
 export type EvidenceTextFact = z.infer<typeof full.TextFact>;
 
@@ -644,6 +708,7 @@ export const EVIDENCE_LIST_NAMES = [
   'certificates',
   'access_counts',
   'findings',
+  'check_rules',
   'exceptions',
   'watch_runs',
   'retention_checkpoints',
@@ -651,7 +716,10 @@ export const EVIDENCE_LIST_NAMES = [
 export type EvidenceListName = (typeof EVIDENCE_LIST_NAMES)[number];
 export type EvidenceRows = { [K in EvidenceListName]: z.infer<(typeof full.rows)[K]> };
 
-/** Which section a list belongs to, and where it is in the document. */
+/**
+ * Which section a list belongs to, and where it is in the document. `check_rules` is in a
+ * document of format version 2 only: a reader must not assume that the key is there.
+ */
 export const EVIDENCE_LISTS: Record<
   EvidenceListName,
   { section: EvidenceSectionName; key: string; title: string }
@@ -679,6 +747,11 @@ export const EVIDENCE_LISTS: Record<
   certificates: { section: 'certificates', key: 'certificates', title: 'Certificates' },
   access_counts: { section: 'accessAudit', key: 'counts', title: 'Access events' },
   findings: { section: 'findings', key: 'findings', title: 'Findings' },
+  check_rules: {
+    section: 'findings',
+    key: 'checkRules',
+    title: 'Rules the listed checks give evidence for',
+  },
   exceptions: { section: 'findings', key: 'exceptions', title: 'Exceptions' },
   watch_runs: { section: 'findings', key: 'watchRuns', title: 'Watcher runs' },
   retention_checkpoints: { section: 'retention', key: 'checkpoints', title: 'Audit checkpoints' },
@@ -737,8 +810,14 @@ export const EvidencePackToolOutputSchema = z.strictObject({
       notReadableByCreator: z.array(z.string().max(128)),
     })
     .nullable(),
+  /**
+   * M25 K2. `in_pack`: the list `check_rules` holds the rules of each listed check as they
+   * stood when the pack was built. `none`: the pack was built before the rule mapping existed
+   * and holds none; `check_rules` is then empty. Null: the document is not shown.
+   */
+  ruleMapping: z.enum(EVIDENCE_RULE_MAPPING).nullable(),
   /** Without `section`: every section with its HIPAA sections, counts, codes and flags. */
-  sections: forAgent.sections.nullable(),
+  sections: forAgent.sectionsOfEitherVersion.nullable(),
   /** With `section`: the list asked for. */
   list: z
     .strictObject({
@@ -881,6 +960,12 @@ export const EvidencePackResponseSchema = z.strictObject({
     })
     .nullable(),
   sections: z.array(SectionSummary).nullable(),
+  /**
+   * M25 K2. `in_pack`: the pack holds the rules of each listed check as they stood when it was
+   * built. `none`: it was built before the rule mapping existed and holds none. Null exactly
+   * when `integrity` is not `ok`.
+   */
+  ruleMapping: z.enum(EVIDENCE_RULE_MAPPING).nullable(),
   /**
    * The whole document, only when the read by id asks for it (`?content=1`) and `integrity`
    * is `ok`. The create and sign-off answers and a plain read leave it out (null): a screen

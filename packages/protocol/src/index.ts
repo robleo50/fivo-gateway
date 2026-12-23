@@ -54,6 +54,9 @@ export * from './approvals';
 export * from './compliance';
 // M14 CC5: asset inventory, the PHI flow map and the supported-versions list.
 export * from './supported-engine-versions';
+export * from './known-engine-flaws';
+// M25 K2: the rules the compliance checks give evidence for, with status and date.
+export * from './compliance-rules';
 export * from './asset-inventory';
 // M17 F2: the links between the channels of one engine, derived when read.
 export * from './channel-links';
@@ -1092,6 +1095,7 @@ export const COMPLIANCE_CHECK_TITLES: Readonly<Record<string, string>> = {
   'engine.login_notification_off': 'Login notification is off',
   'engine.gateway_uses_admin': 'The gateway signs in with an admin account',
   'engine.unsupported_version': 'The engine version is not supported',
+  'engine.known_flaw': 'The engine version has published security flaws',
   'tls.plaintext_phi': 'A connection is not encrypted',
   'tls.plaintext': 'A connection without patient data is not encrypted',
   'tls.old_version': 'A connection uses an old TLS version',

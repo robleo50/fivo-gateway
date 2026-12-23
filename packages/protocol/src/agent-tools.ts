@@ -7,6 +7,7 @@ import {
   CHANNEL_CONTEXT_STATES,
 } from './channel-context';
 import { ACCESS_ACTIONS } from './access';
+import { FindingRuleSchema } from './compliance-rules';
 import {
   ASSET_CLASSIFICATIONS,
   ASSET_CRITICALITIES,
@@ -430,6 +431,13 @@ const AgentFinding = z.strictObject({
   area: ComplianceArea.nullable(),
   /** The HIPAA section the check gives evidence for. */
   hipaa: Text.nullable(),
+  /**
+   * M25 K2: the sections of the rules the check gives evidence for, each with its rule's
+   * name and status (`in_force`, `proposed` or `benchmark`) and the day that status was
+   * checked. A section is read with its rule: the same number can mean something else in a
+   * proposal. Evidence for the rule, never a statement that the rule is met.
+   */
+  rules: z.array(FindingRuleSchema).max(32),
   targetKind: z.enum(['engine', 'channel', 'connector', 'certificate', 'engine_user']),
   targetId: Id,
   severity: FindingSeverity,

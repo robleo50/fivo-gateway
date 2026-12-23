@@ -10,6 +10,7 @@
  * (compliance/findings.ts) and enforced by row-level security (db/migrations/0061).
  */
 import { z } from 'zod';
+import { FindingRuleSchema } from './compliance-rules';
 
 const Uuid = z.uuid();
 const IsoTime = z.string().min(1);
@@ -83,6 +84,12 @@ export const ComplianceFindingSchema = z.strictObject({
   area: z.string().nullable(),
   /** The HIPAA section the check gives evidence for. */
   hipaa: z.string().nullable(),
+  /**
+   * M25 K2: the sections of the rules the check gives evidence for, each with its rule's
+   * name, status and the day that status was checked. In force first, then proposed, then
+   * benchmark. Empty for a check that is no longer in the catalogue.
+   */
+  rules: z.array(FindingRuleSchema),
   targetKind: z.string(),
   targetId: Uuid,
   severity: z.enum(COMPLIANCE_SEVERITIES),
