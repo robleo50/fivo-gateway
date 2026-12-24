@@ -37,6 +37,8 @@ export * from './inventory';
 export * from './certificates';
 // M15: the renewal of an own, self-signed certificate (record, codes, schedule, commands).
 export * from './certificate-renewal';
+// M29 C1: the Certificates page and fivo_certificate_overview.
+export * from './certificate-overview';
 // M13 CC2: the TLS handshake probe and the `tls_probes` frame.
 export * from './tls-probes';
 // M13 CC4: the engine access audit and the `access` frame.

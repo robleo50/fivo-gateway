@@ -34,6 +34,12 @@ import {
   CERT_RENEWAL_STEP_CODES,
   CERT_RENEWAL_TRIGGERS,
 } from './certificate-renewal';
+import {
+  CERT_ATTENTION_REASONS,
+  CERT_NEXT_STEPS,
+  CERT_OVERVIEW_LIMIT_DEFAULT,
+  CERT_OVERVIEW_LIMIT_MAX,
+} from './certificate-overview';
 
 // M7: the read tools of /mcp (docs/design/m7-mcp-read-tools.md). The tool names, the limits,
 // the server instructions and a strict input and output schema per tool. Strict both ways:
@@ -129,6 +135,8 @@ export const AGENT_TOOL_NAMES = [
   // M15 R4: certificate renewals (openspec change m15-self-signed-cert-renewal).
   'fivo_get_cert_renewal',
   // M17 F10: what each channel is for (openspec change m17-channel-context).
+  // M29 C1: what needs attention among the certificates (openspec change m29-certificates-page).
+  'fivo_certificate_overview',
   'fivo_list_channel_contexts',
 ] as const;
 export type AgentToolName = (typeof AGENT_TOOL_NAMES)[number];
@@ -603,6 +611,10 @@ export const AgentToolInputSchemas = {
     expiringWithinDays: z.number().int().min(0).max(3650).optional(),
     ownership: z.enum(['own', 'partner']).optional(),
     selfSigned: z.boolean().optional(),
+    /** M29: by the in-use rule of the compliance checks (a channel uses it, or it is the engine keystore's key pair). */
+    inUse: z.boolean().optional(),
+    /** M29: true for own certificates that are not self-signed and not of the Java trust store. */
+    caSigned: z.boolean().optional(),
     /** True: also certificates a complete pass no longer lists. */
     includeGone: z.boolean().default(false),
     limit,
@@ -686,6 +698,18 @@ export const AgentToolInputSchemas = {
     status: z.enum(CERT_RENEWAL_STATUSES).optional(),
     limit,
     cursor,
+  }),
+  fivo_certificate_overview: z.strictObject({
+    organizationId,
+    /** One engine; without it, every engine of the organization. */
+    engineId: Id.optional(),
+    /** The most entries of needsAttention. Not a page size: there is no cursor. */
+    maxEntries: z
+      .number()
+      .int()
+      .min(1)
+      .max(CERT_OVERVIEW_LIMIT_MAX)
+      .default(CERT_OVERVIEW_LIMIT_DEFAULT),
   }),
   fivo_list_channel_contexts: z.strictObject({
     organizationId,
@@ -1336,6 +1360,46 @@ export const AgentToolOutputSchemas = {
    * Partners are ids with name and kind (and codes with include partners); never a person's
    * name or a proposal's rationale.
    */
+  /**
+   * M29 C1. Ids, an alias, days and fixed codes: never a PEM body, a key or a password.
+   */
+  fivo_certificate_overview: z.strictObject({
+    /** The database's time of this read: daysLeft is worked out as of it. */
+    asOf: Time,
+    counts: z.strictObject({
+      certificates: Count,
+      engines: Count,
+      inUse: Count,
+      expiringWithin30Days: Count,
+      expiredInUse: Count,
+      /** Expired certificates nobody uses: a number only, never entries. */
+      expiredUnused: Count,
+      /** Entries of the Java trust store: counted here and nowhere else. */
+      publicCas: Count,
+    }),
+    /** One entry per engine and fingerprint, the worst first. */
+    needsAttention: z
+      .array(
+        z.strictObject({
+          certificateId: Id,
+          engineId: Id,
+          alias: Text,
+          /** Whole days until it ends as of asOf; negative once expired; null without a date. */
+          daysLeft: z.number().int().nullable(),
+          reason: z.enum(CERT_ATTENTION_REASONS),
+          nextStep: z.enum(CERT_NEXT_STEPS),
+          /** Its open renewal (fivo_get_cert_renewal), or null. */
+          openRenewalId: Id.nullable(),
+        }),
+      )
+      .max(CERT_OVERVIEW_LIMIT_MAX),
+    /** How many certificates need attention, listed or not. */
+    attentionTotal: Count,
+    /** True: needsAttention was cut at `maxEntries`; the worst are listed. */
+    truncated: z.boolean(),
+    /** True: more stored certificates than one read takes; the counts cover the soonest. */
+    certificatesTruncated: z.boolean(),
+  }),
   fivo_list_channel_contexts: z.strictObject({
     asOf: Time,
     engineId: Id,

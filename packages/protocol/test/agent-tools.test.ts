@@ -44,6 +44,7 @@ describe('agent tools', () => {
       'fivo_list_channel_links',
       'fivo_list_channel_changes',
       'fivo_get_cert_renewal',
+      'fivo_certificate_overview',
       'fivo_list_channel_contexts',
     ]);
     for (const name of AGENT_TOOL_NAMES) expect(name).toMatch(/^fivo_[a-z]+(_[a-z]+)*$/);
