@@ -90,12 +90,12 @@ describe('the two tools of /mcp/code', () => {
     });
   });
 
-  it('fivo_search_tools: query of 1 to 200, limit of 1 to 20 (8 unless given), nothing else', () => {
+  it('fivo_search_tools: query of 1 to 200, limit of 1 to 4 (4 unless given), nothing else', () => {
     expect(CodeSearchInputSchema.parse({ query: 'made-up words' })).toEqual({
       query: 'made-up words',
-      limit: 8,
+      limit: 4,
     });
-    expect(CodeSearchInputSchema.safeParse({ query: 'x'.repeat(200), limit: 20 }).success).toBe(
+    expect(CodeSearchInputSchema.safeParse({ query: 'x'.repeat(200), limit: 4 }).success).toBe(
       true,
     );
     for (const bad of [
@@ -103,7 +103,7 @@ describe('the two tools of /mcp/code', () => {
       { query: '' },
       { query: 'x'.repeat(201) },
       { query: 'x', limit: 0 },
-      { query: 'x', limit: 21 },
+      { query: 'x', limit: 5 },
       { query: 'x', limit: 1.5 },
       { query: 'x', organizationId: 'made-up' },
       { query: 5 },

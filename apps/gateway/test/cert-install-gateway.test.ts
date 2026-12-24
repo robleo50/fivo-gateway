@@ -12,7 +12,7 @@ import { InstallJournals } from '../src/install-journal';
 import { fileLogger } from '../src/log';
 import { RenewalStore } from '../src/renewal-store';
 import { StateDir } from '../src/state';
-import { FakeHub } from './helpers/fake-hub';
+import { FakeHub, TEST_HEARTBEAT_MS } from './helpers/fake-hub';
 
 // M15 R3 (tasks 4.3, 4.12), through the whole gateway: a signed install from the hub over
 // the link, and a gateway that starts with an unfinished journal. Keys and certificates are
@@ -24,7 +24,7 @@ const ALIAS = 'made-up-alias';
 const timing = {
   backoffMinMs: 20,
   backoffMaxMs: 80,
-  heartbeatMs: 150,
+  heartbeatMs: TEST_HEARTBEAT_MS,
   repollMs: 40,
   renewalRecoveryMs: 30,
 };

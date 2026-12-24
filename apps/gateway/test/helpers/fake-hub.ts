@@ -35,6 +35,13 @@ type PeerCertificate = Omit<DetailedPeerCertificate, 'issuerCertificate' | 'raw'
   issuerCertificate?: PeerCertificate;
 };
 
+/**
+ * The gateway's heartbeat interval in the tests against this hub. The link closes after three
+ * silent intervals. At 150 ms that was 450 ms: one stall of a busy CI runner closed a healthy
+ * link in the middle of a test. 500 ms gives 1.5 s. Same value as apps/api's test harness.
+ */
+export const TEST_HEARTBEAT_MS = 500;
+
 const utc = (date: Date): Buffer =>
   tlv(0x17, Buffer.from(date.toISOString().replace(/[-:T]/g, '').slice(2, 14) + 'Z'));
 const spkiOf = (key: KeyObject): Buffer =>

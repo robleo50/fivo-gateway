@@ -10,7 +10,7 @@ import { Gateway } from '../src/gateway';
 import { fileLogger } from '../src/log';
 import { describeProxy, noProxyMatches, openTunnel, proxyFor } from '../src/proxy';
 import { StateDir } from '../src/state';
-import { FakeHub } from './helpers/fake-hub';
+import { FakeHub, TEST_HEARTBEAT_MS } from './helpers/fake-hub';
 
 // The link to Fivo through an HTTP proxy: a small CONNECT proxy made in the test, the fake
 // hub behind it. Mutual TLS runs inside the tunnel, so the hub still sees the gateway's
@@ -70,7 +70,7 @@ class ConnectProxy {
   }
 }
 
-const timing = { backoffMinMs: 20, backoffMaxMs: 80, heartbeatMs: 150, repollMs: 40 };
+const timing = { backoffMinMs: 20, backoffMaxMs: 80, heartbeatMs: TEST_HEARTBEAT_MS, repollMs: 40 };
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 async function until(check: () => boolean, ms = 8000): Promise<void> {
   const end = Date.now() + ms;

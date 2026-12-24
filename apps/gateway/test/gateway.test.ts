@@ -27,12 +27,12 @@ import { backoffDelay } from '../src/link';
 import { fileLogger } from '../src/log';
 import { DiskQueue } from '../src/queue';
 import { FILES, StateDir } from '../src/state';
-import { FakeHub } from './helpers/fake-hub';
+import { FakeHub, TEST_HEARTBEAT_MS } from './helpers/fake-hub';
 
 const A = '11111111-2222-4333-8444-555555555555';
 const B = '99999999-2222-4333-8444-555555555555';
 const NAMES = { [A]: 'Made-up Clinic Alpha Inbound', [B]: 'Made-up Clinic Beta Outbound' };
-const timing = { backoffMinMs: 20, backoffMaxMs: 80, heartbeatMs: 150, repollMs: 40 };
+const timing = { backoffMinMs: 20, backoffMaxMs: 80, heartbeatMs: TEST_HEARTBEAT_MS, repollMs: 40 };
 
 let hub: FakeHub;
 let engine: FakeEngine;

@@ -8,12 +8,12 @@ import { RECOVERY_REFUSED_LINE, certificateExpired, recoverCertificate } from '.
 import { Gateway } from '../src/gateway';
 import type { LogFields, Logger } from '../src/log';
 import { FILES, StateDir } from '../src/state';
-import { FakeHub } from './helpers/fake-hub';
+import { FakeHub, TEST_HEARTBEAT_MS } from './helpers/fake-hub';
 
 // Recovery of an expired certificate (M12 D) against a fake hub that, like the edge, lets a
 // request with an expired client certificate reach nothing. Everything here is made up.
 
-const timing = { backoffMinMs: 20, backoffMaxMs: 60, heartbeatMs: 150, repollMs: 40 };
+const timing = { backoffMinMs: 20, backoffMaxMs: 60, heartbeatMs: TEST_HEARTBEAT_MS, repollMs: 40 };
 const folders: string[] = [];
 let hub: FakeHub;
 let state: StateDir;

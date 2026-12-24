@@ -15,7 +15,7 @@ import { runCli, supportBundle } from '../src/cli';
 import { Gateway } from '../src/gateway';
 import { fileLogger } from '../src/log';
 import { FILES, StateDir } from '../src/state';
-import { FakeHub } from './helpers/fake-hub';
+import { FakeHub, TEST_HEARTBEAT_MS } from './helpers/fake-hub';
 
 // M8: `fivo-gateway seal-credentials` at a (fake) terminal, and the certificate chain the
 // gateway presents on the link. The login below is made up; it is the canary that must
@@ -29,7 +29,7 @@ vi.mock('@fivo/protocol', async (original) => {
 const USER = 'canary-made-up-engine-user';
 const PASSWORD = 'canary made-up pass=phrase #1 ü';
 const ENGINE = 'eng-1';
-const timing = { backoffMinMs: 20, backoffMaxMs: 80, heartbeatMs: 150, repollMs: 40 };
+const timing = { backoffMinMs: 20, backoffMaxMs: 80, heartbeatMs: TEST_HEARTBEAT_MS, repollMs: 40 };
 
 /** Stands in for `process.stdin` on a terminal: records raw mode, echoes nothing. */
 class FakeTerminal extends EventEmitter {

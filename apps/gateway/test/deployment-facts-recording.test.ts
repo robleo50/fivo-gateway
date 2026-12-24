@@ -10,7 +10,7 @@ import { Gateway } from '../src/gateway';
 import { fileLogger } from '../src/log';
 import { StateDir } from '../src/state';
 import { FakeDeployEngine, MARKER, deployChannelId } from './helpers/fake-deploy-engine';
-import { FakeHub } from './helpers/fake-hub';
+import { FakeHub, TEST_HEARTBEAT_MS } from './helpers/fake-hub';
 
 // M17 F1, gateway half (openspec/changes/gateway-deployment-facts, task 3.1): with both
 // switches absent, nothing changes.
@@ -34,7 +34,7 @@ const GOLDEN = path.join(
 );
 const A = deployChannelId(1);
 const B = deployChannelId(2);
-const timing = { backoffMinMs: 20, backoffMaxMs: 80, heartbeatMs: 150, repollMs: 40 };
+const timing = { backoffMinMs: 20, backoffMaxMs: 80, heartbeatMs: TEST_HEARTBEAT_MS, repollMs: 40 };
 const TIMES = new Set([
   'taken_at',
   'checked_at',

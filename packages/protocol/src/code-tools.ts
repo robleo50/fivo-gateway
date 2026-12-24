@@ -29,8 +29,8 @@ export const CODE_LISTED_READS = ['fivo_whoami', 'fivo_fleet_status'] as const;
 export const CODE_SEARCH_LIMITS = {
   minQueryLength: 1,
   maxQueryLength: 200,
-  defaultLimit: 8,
-  maxLimit: 20,
+  defaultLimit: 4,
+  maxLimit: 4,
   /** The longest tool name `fivo_read` reads at all; a longer one is invalid input. */
   maxToolNameLength: 100,
 } as const;
@@ -50,7 +50,10 @@ export const CodeSearchInputSchema = z.strictObject({
     .min(1)
     .max(CODE_SEARCH_LIMITS.maxLimit)
     .default(CODE_SEARCH_LIMITS.defaultLimit)
-    .describe('How many tools to return at most: 1 to 20, 8 unless given.'),
+    .describe(
+      `How many tools to return at most: 1 to ${CODE_SEARCH_LIMITS.maxLimit}, ` +
+        `${CODE_SEARCH_LIMITS.defaultLimit} unless given.`,
+    ),
 });
 
 export const CodeSearchOutputSchema = z.strictObject({
@@ -95,8 +98,12 @@ export const CODE_TOOL_TEXT: Record<CodeToolName, { title: string; description: 
     description:
       'Finds the read tools you may use, by plain words matched against their names, titles ' +
       'and descriptions (fixed word matching: no AI model, and no data of an organization is ' +
-      'read). query: 1 to 200 characters, for example "channels with errors"; limit: 1 to 20 ' +
-      '(default 8). Each hit has the name, the title, the description and the input schema ' +
+      `read). query: ${CODE_SEARCH_LIMITS.minQueryLength} to ` +
+      `${CODE_SEARCH_LIMITS.maxQueryLength} characters, for example "channels with errors"; ` +
+      `limit: at most ${CODE_SEARCH_LIMITS.maxLimit} tools (1 to ${CODE_SEARCH_LIMITS.maxLimit}, ` +
+      `${CODE_SEARCH_LIMITS.defaultLimit} unless given). One query may name several things ` +
+      '(for example "pruner status and channel changes"), and a search with other words ' +
+      'finds more. Each hit has the name, the title, the description and the input schema ' +
       'of one read tool, best match first; run it with fivo_read. No hit answers an empty ' +
       'list: try other words. Only read tools are found: action tools are in your tool list ' +
       'by name. Never put patient data, message content or a secret in query.',
