@@ -48,7 +48,8 @@ const backupSchema = z.strictObject({
   renewal_id: z.string().regex(UUID),
   engine_id: z.string().regex(UUID),
   alias: z.string().min(1).max(255),
-  old_fingerprint: z.string().regex(FINGERPRINT),
+  /** Null for the backup of a creation (M29 C3a): the alias was in neither store. */
+  old_fingerprint: z.string().regex(FINGERPRINT).nullable(),
   new_fingerprint: z.string().regex(FINGERPRINT),
   made_at: z.number().int().positive(),
   local: z.array(entrySchema),

@@ -34,10 +34,11 @@ const SHARED = [
 
 describe('the two tools of /mcp/code', () => {
   it('the text of /mcp is byte for byte what it was before its paragraphs became constants', () => {
-    // The SHA-256 and the length of AGENT_SERVER_INSTRUCTIONS at 46e8789, before M28.
-    expect(AGENT_SERVER_INSTRUCTIONS).toHaveLength(3189);
+    // The SHA-256 and the length of AGENT_SERVER_INSTRUCTIONS at 46e8789, before M28, plus the
+    // one change since: M29 C3a names fivo_plan_certificate on the Propose line (12 characters).
+    expect(AGENT_SERVER_INSTRUCTIONS).toHaveLength(3201);
     expect(createHash('sha256').update(AGENT_SERVER_INSTRUCTIONS, 'utf8').digest('hex')).toBe(
-      '314565c6accab56e3ba1f981a77e5ab92ec629970d71029e1d0e7ffbafa64640',
+      'da9ca4f15d3c6a1b5b3e439d75933693353e3b046e9cc8e65a561fae7c2becb6',
     );
   });
 

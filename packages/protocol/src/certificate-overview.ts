@@ -6,6 +6,7 @@
  * body, a private key or a password.
  */
 import { z } from 'zod';
+import { CertWarningDaysSchema } from './certificate-automation';
 import { CERT_RENEWAL_STATUSES } from './certificate-renewal';
 import { CERTIFICATE_OWNERSHIPS, CERTIFICATE_SOURCES } from './certificates';
 
@@ -55,6 +56,14 @@ export const CERT_NEXT_STEPS = [
   'none',
 ] as const;
 export type CertNextStep = (typeof CERT_NEXT_STEPS)[number];
+
+/**
+ * M29 C3a: an agent's proposal of a NEW certificate that waits for a person. It has no stored
+ * certificate yet, so it is no reason of a certificate: `fivo_certificate_overview` lists
+ * it after every certificate, with this reason and this next step.
+ */
+export const CERT_CREATION_ATTENTION_REASON = 'creation_waiting_approval';
+export const CERT_CREATION_NEXT_STEP = 'approve_creation';
 
 /** Under this many days left a used certificate is critical (the compliance checks' border). */
 export const CERT_CRITICAL_DAYS = 7;
@@ -208,6 +217,8 @@ export const OrgCertificatesResponseSchema = z.strictObject({
   publicCas: z.boolean(),
   /** The organization's stored switch for automatic renewal. */
   autoRenewal: z.boolean(),
+  /** M29 C2: the organization's stored warning days: what the page colours and filters by. */
+  warningDays: CertWarningDaysSchema,
 });
 export type OrgCertificatesResponse = z.infer<typeof OrgCertificatesResponseSchema>;
 

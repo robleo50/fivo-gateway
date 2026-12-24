@@ -117,6 +117,12 @@ export const GATEWAY_FEATURE_MINIMUMS = [
    * it the hub leaves the switch out of the config, whose strict schema would refuse it.
    */
   { feature: 'lifetime_counters', version: '0.1.34' },
+  /**
+   * Runs `certificate.create` (M29 C3a: a new self-signed certificate in the engine's local
+   * store): gateway-v0.1.40, the release the M29 gate of C2 and C3a publishes (the newest
+   * public tag before it is gateway-v0.1.39). Below it the hub never sends the command.
+   */
+  { feature: 'cert_create', version: '0.1.40' },
 ] as const satisfies readonly { feature: string; version: string }[];
 
 /**

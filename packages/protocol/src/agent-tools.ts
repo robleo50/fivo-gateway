@@ -8,6 +8,7 @@ import {
   CHANNEL_CONTEXT_STATES,
 } from './channel-context';
 import { ACCESS_ACTIONS } from './access';
+import { CertRenewalEngineSettingSchema } from './certificate-automation';
 import { FindingRuleSchema } from './compliance-rules';
 import {
   ASSET_CLASSIFICATIONS,
@@ -36,6 +37,8 @@ import {
 } from './certificate-renewal';
 import {
   CERT_ATTENTION_REASONS,
+  CERT_CREATION_ATTENTION_REASON,
+  CERT_CREATION_NEXT_STEP,
   CERT_NEXT_STEPS,
   CERT_OVERVIEW_LIMIT_DEFAULT,
   CERT_OVERVIEW_LIMIT_MAX,
@@ -134,9 +137,9 @@ export const AGENT_TOOL_NAMES = [
   'fivo_list_channel_changes',
   // M15 R4: certificate renewals (openspec change m15-self-signed-cert-renewal).
   'fivo_get_cert_renewal',
-  // M17 F10: what each channel is for (openspec change m17-channel-context).
   // M29 C1: what needs attention among the certificates (openspec change m29-certificates-page).
   'fivo_certificate_overview',
+  // M17 F10: what each channel is for (openspec change m17-channel-context).
   'fivo_list_channel_contexts',
 ] as const;
 export type AgentToolName = (typeof AGENT_TOOL_NAMES)[number];
@@ -233,8 +236,8 @@ not try other tool names.
   channels: fivo_plan_action, fivo_execute_plan (hard), fivo_run_status, fivo_abort_run.
 - Back up (tier 2, no confirmation): fivo_backup_channel, fivo_backup_code_template,
   fivo_list_backups, fivo_compare_backups.
-- Propose (tier 2, no confirmation): fivo_plan_cert_renewal (a certificate's renewal; a
-  person approves the install).
+- Propose (tier 2, no confirmation): fivo_plan_cert_renewal, fivo_plan_certificate
+  (renewal, new certificate; a person approves).
 - Change (tiers 3 and 4, hard confirmation and a reason): fivo_set_channel_enabled,
   fivo_set_initial_state, fivo_update_channel, fivo_update_code_template,
   fivo_update_global_scripts, fivo_update_configuration_map,
@@ -402,6 +405,7 @@ const AlertKind = z.enum([
   'audit_chain_broken',
   'agent_breaker_open',
   'agent_engine_added',
+  'cert_renewal_failed',
 ]);
 const AlertSeverity = z.enum(['warning', 'critical']);
 const AlertStatus = z.enum(['pending', 'firing', 'acknowledged', 'resolved']);
@@ -1351,15 +1355,16 @@ export const AgentToolOutputSchemas = {
       windowHour: z.number().int(),
       timeZone: z.string().max(64),
     }),
+    /**
+     * M29 C2: each engine's own setting (the asked engine, or every engine in use the agent
+     * reads). `automatic`: Fivo renews with no person. `ask`: Fivo prepares, a person
+     * approves. `off`: Fivo opens nothing. Nothing is automatic while schedule.auto is
+     * false. Only a person who is an admin changes a setting: no tool does.
+     */
+    engineSettings: z.array(CertRenewalEngineSettingSchema).max(1000),
     /** Always null for a read by renewalId. */
     nextCursor: NextCursor,
   }),
-  /**
-   * M17 F10: what each channel of one engine is for, by channel row id. `confirmed` is what
-   * a person set; `suggestion` is worked out by fixed rules when read and is not a context.
-   * Partners are ids with name and kind (and codes with include partners); never a person's
-   * name or a proposal's rationale.
-   */
   /**
    * M29 C1. Ids, an alias, days and fixed codes: never a PEM body, a key or a password.
    */
@@ -1381,15 +1386,21 @@ export const AgentToolOutputSchemas = {
     needsAttention: z
       .array(
         z.strictObject({
-          certificateId: Id,
+          /** Null only for a proposed new certificate: nothing is stored for it yet. */
+          certificateId: Id.nullable(),
           engineId: Id,
           alias: Text,
           /** Whole days until it ends as of asOf; negative once expired; null without a date. */
           daysLeft: z.number().int().nullable(),
-          reason: z.enum(CERT_ATTENTION_REASONS),
-          nextStep: z.enum(CERT_NEXT_STEPS),
+          reason: z.enum([...CERT_ATTENTION_REASONS, CERT_CREATION_ATTENTION_REASON]),
+          nextStep: z.enum([...CERT_NEXT_STEPS, CERT_CREATION_NEXT_STEP]),
           /** Its open renewal (fivo_get_cert_renewal), or null. */
           openRenewalId: Id.nullable(),
+          /**
+           * M29 C3a: the proposal of a new certificate that waits for a person
+           * (creation_waiting_approval, approve_creation), or null. Listed last.
+           */
+          openCreationId: Id.nullable(),
         }),
       )
       .max(CERT_OVERVIEW_LIMIT_MAX),
@@ -1400,6 +1411,12 @@ export const AgentToolOutputSchemas = {
     /** True: more stored certificates than one read takes; the counts cover the soonest. */
     certificatesTruncated: z.boolean(),
   }),
+  /**
+   * M17 F10: what each channel of one engine is for, by channel row id. `confirmed` is what
+   * a person set; `suggestion` is worked out by fixed rules when read and is not a context.
+   * Partners are ids with name and kind (and codes with include partners); never a person's
+   * name or a proposal's rationale.
+   */
   fivo_list_channel_contexts: z.strictObject({
     asOf: Time,
     engineId: Id,

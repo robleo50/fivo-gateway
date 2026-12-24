@@ -37,8 +37,10 @@ export * from './inventory';
 export * from './certificates';
 // M15: the renewal of an own, self-signed certificate (record, codes, schedule, commands).
 export * from './certificate-renewal';
+export * from './certificate-create';
 // M29 C1: the Certificates page and fivo_certificate_overview.
 export * from './certificate-overview';
+export * from './certificate-automation';
 // M13 CC2: the TLS handshake probe and the `tls_probes` frame.
 export * from './tls-probes';
 // M13 CC4: the engine access audit and the `access` frame.
@@ -1297,6 +1299,7 @@ export const ALERT_KINDS = [
   'audit_chain_broken',
   'agent_breaker_open',
   'agent_engine_added',
+  'cert_renewal_failed',
 ] as const;
 export const AlertKindSchema = z.enum(ALERT_KINDS);
 
@@ -1407,9 +1410,12 @@ export const AlertRuleParamsSchemas = {
       .default(GATEWAY_DOWN_LONG_DAYS),
   }),
   /**
-   * M13 CC3: a certificate of an engine close to its expiry. A warning under `warnDays`, a
-   * critical under `criticalDays`. The Java trust store's public CAs are left out unless
-   * `includeJavaTruststore` is on.
+   * M13 CC3: a certificate of an engine close to its expiry. The Java trust store's public
+   * CAs are left out unless `includeJavaTruststore` is on. M29 C2: the days come from the
+   * organization's stored warning days per kind of certificate (`CertWarningDays`, 0140; the
+   * Monitoring tab of the Certificates page). `warnDays` and `criticalDays` are read by
+   * nothing any more and no form offers them; they stay accepted, with their defaults, so a
+   * stored rule and a request that still carries them are valid, and nothing rewrites them.
    */
   cert_expiry: z
     .strictObject({
@@ -1438,6 +1444,12 @@ export const AlertRuleParamsSchemas = {
    * registration decides. Organization scope only; one alert per engine, once.
    */
   agent_engine_added: z.strictObject({}),
+  /**
+   * M29 C2 (0140): a certificate renewal ended failed, rolled back or lapsed (the rule's
+   * severity) or with a failed rollback (always critical). No numbers: the renewals decide.
+   * One alert per engine and alias.
+   */
+  cert_renewal_failed: z.strictObject({}),
 } as const;
 export type AlertRuleParams = {
   [K in AlertKindName]: z.infer<(typeof AlertRuleParamsSchemas)[K]>;

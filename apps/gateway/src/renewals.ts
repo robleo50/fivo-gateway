@@ -27,6 +27,8 @@
  *      a roll back may outlive its command)           renewal_running
  *   7. an install: no gateway update staged or
  *      running here                                   update_running
+ * `certificate.create` (M29 C3a) changes the engine's local store: only with no issuer mark
+ * (a person's), then 3, 4, 6 and 7 as above; there is no automatic creation.
  *
  * Secrets: the store's PEM bodies and keys, and the new key, exist only in local variables
  * of `#prepare` and inside renewal-key.ts, and on disk only sealed (renewal-store.ts). A
@@ -37,7 +39,9 @@ import { X509Certificate } from 'node:crypto';
 import { KeyedStoreError, rawPluginStores, readKeyedStores } from '@fivo/engine-connector';
 import type { EngineSession, KeyedStoreEntry } from '@fivo/engine-connector';
 import {
+  CERT_CREATE_TOOL,
   CERT_RENEWAL_TOOLS,
+  CertCreateArgsSchema,
   CertDiscardRenewalArgsSchema,
   CertExportPublicArgsSchema,
   CertInstallRenewalArgsSchema,
@@ -106,6 +110,19 @@ export class RenewalRunner {
     issuedBy: CommandBody['issued_by'],
     engine?: EngineConfig,
   ): RefusalReason | undefined {
+    // M29 C3a: a new certificate. Only a person's (no issuer mark: never the system's, never
+    // an agent's), strict arguments, controls on, one certificate write at a time on the
+    // engine, and no gateway update staged or running.
+    if (tool === CERT_CREATE_TOOL) {
+      const { installer } = this.#deps;
+      if (installer === undefined || engine === undefined) return 'tool_not_allowed';
+      if (issuedBy !== undefined) return 'tool_not_allowed';
+      if (!CertCreateArgsSchema.safeParse(args).success) return 'bad_args';
+      if (!engine.controls_enabled) return 'controls_disabled';
+      if (installer.busy(engine.engine_id) !== undefined) return 'renewal_running';
+      if (this.#deps.updateOpen?.() === true) return 'update_running';
+      return undefined;
+    }
     if (tool === CERT_RENEWAL_TOOLS.install || tool === CERT_RENEWAL_TOOLS.rollback) {
       const { installer } = this.#deps;
       if (installer === undefined || engine === undefined) return 'tool_not_allowed';
@@ -160,6 +177,15 @@ export class RenewalRunner {
   ): Promise<Outcome> {
     this.sweep();
     try {
+      if (tool === CERT_CREATE_TOOL) {
+        const { installer } = this.#deps;
+        if (installer === undefined || command === undefined) {
+          return { status: 'refused', reason: 'tool_not_allowed' };
+        }
+        const parsed = CertCreateArgsSchema.safeParse(args);
+        if (!parsed.success) return { status: 'refused', reason: 'bad_args' };
+        return await installer.create(engineId, command, parsed.data);
+      }
       if (tool === CERT_RENEWAL_TOOLS.install || tool === CERT_RENEWAL_TOOLS.rollback) {
         const { installer } = this.#deps;
         if (installer === undefined || command === undefined) {

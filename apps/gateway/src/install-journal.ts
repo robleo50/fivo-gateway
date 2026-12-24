@@ -54,9 +54,11 @@ const journalSchema = z.strictObject({
   renewal_id: z.string().regex(UUID),
   /** The command that started it: the one the answer is for. */
   command_id: z.string().min(1).max(128),
-  kind: z.enum(['install', 'rollback']),
+  /** `create` (M29 C3a): a new entry was being added; `renewal_id` is the creation's id. */
+  kind: z.enum(['install', 'rollback', 'create']),
   alias: z.string().min(1).max(255),
-  old_fingerprint: z.string().regex(FINGERPRINT),
+  /** Null for a `create`: nothing was there before. */
+  old_fingerprint: z.string().regex(FINGERPRINT).nullable(),
   new_fingerprint: z.string().regex(FINGERPRINT),
   step: z.enum(INSTALL_JOURNAL_STEPS),
   /** Whether the trusted store is written as well. */

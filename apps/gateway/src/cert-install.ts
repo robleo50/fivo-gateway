@@ -42,8 +42,17 @@ import type {
   KeyedStores,
   StoreWriteEntry,
 } from '@fivo/engine-connector';
-import { READ_LIMITS, gatewayReleaseAtLeast } from '@fivo/protocol';
+import {
+  CERT_CREATE_ANSWER_CODES,
+  READ_LIMITS,
+  certAliasKey,
+  gatewayReleaseAtLeast,
+} from '@fivo/protocol';
 import type {
+  CertCreateAnswer,
+  CertCreateAnswerCode,
+  CertCreateArgs,
+  CertCreateStepCode,
   CertInstallAnswer,
   CertInstallAnswerCode,
   CertInstallRenewalArgs,
@@ -53,6 +62,8 @@ import type {
 } from '@fivo/protocol';
 import type { InstallJournal, InstallJournals } from './install-journal';
 import type { Logger } from './log';
+import { makeNewPair } from './new-certificate';
+import type { CreatedPair } from './new-certificate';
 import type { RenewalStore } from './renewal-store';
 import type { StoreBackup, StoreBackups } from './store-backups';
 
@@ -134,10 +145,14 @@ export interface CertInstallerDeps {
   log: Logger;
 }
 
+/** The codes and steps of an install, a roll back and a creation (M29 C3a) together. */
+type AnyCode = CertInstallAnswerCode | CertCreateAnswerCode;
+type AnyStep = CertRenewalStepCode | CertCreateStepCode;
+
 class Stop extends Error {
   constructor(
-    readonly code: CertInstallAnswerCode,
-    readonly step: CertRenewalStepCode,
+    readonly code: AnyCode,
+    readonly step: AnyStep,
   ) {
     super(code);
   }
@@ -165,9 +180,9 @@ const RANK: Record<StepOutcome, number> = { skipped: 0, ok: 1, verified_idle: 2,
 
 /** The step rows of one answer: one row per step code, with the worst outcome. */
 class Steps {
-  readonly rows: CertInstallAnswer['steps'] = [];
+  readonly rows: { code: AnyStep; at: string; outcome: StepOutcome }[] = [];
   constructor(readonly now: () => number) {}
-  add(code: CertRenewalStepCode, outcome: StepOutcome): void {
+  add(code: AnyStep, outcome: StepOutcome): void {
     const at = new Date(this.now()).toISOString();
     const row = this.rows.find((one) => one.code === code);
     if (row === undefined) this.rows.push({ code, at, outcome });
@@ -216,7 +231,7 @@ interface Seen {
 }
 
 /** An entry as compared. Throws `store_shape_unknown` for one that cannot be read. */
-function see(entry: StoreWriteEntry, local: boolean, step: CertRenewalStepCode): Seen {
+function see(entry: StoreWriteEntry, local: boolean, step: AnyStep): Seen {
   const prints = printsOf(entry.certificate);
   const key = keyOf(entry.key);
   // A local entry always has a key the gateway can parse; a trusted one never has a key.
@@ -238,7 +253,7 @@ interface SeenStores {
 }
 const seeStores = (
   stores: { local: readonly StoreWriteEntry[]; trusted: readonly StoreWriteEntry[] },
-  step: CertRenewalStepCode,
+  step: AnyStep,
 ): SeenStores => ({
   local: stores.local.map((one) => see(one, true, step)),
   trusted: stores.trusted.map((one) => see(one, false, step)),
@@ -290,7 +305,7 @@ interface Run {
   sent: boolean;
 }
 
-type RollBackEnd = { code: CertInstallAnswerCode; wrote: boolean } | 'retry' | undefined;
+type RollBackEnd = { code: AnyCode; wrote: boolean } | 'retry' | undefined;
 type Patient = <T>(call: () => Promise<T>) => Promise<T>;
 
 export class CertInstaller {
@@ -532,7 +547,7 @@ export class CertInstaller {
         code: stop.code,
       });
       if (!wrote || backup === undefined || run.journal === undefined) {
-        return this.#answer('failed', stop.code, steps);
+        return this.#answer('failed', stop.code as CertInstallAnswerCode, steps);
       }
       const back = await this.#rollBack(run, backup, args, {
         mode: 'automatic',
@@ -543,7 +558,7 @@ export class CertInstaller {
         this.#hold(args.renewal_id, true);
         return this.#answer('rollback_failed', 'rollback_failed', steps);
       }
-      return this.#answer('rolled_back', stop.code, steps);
+      return this.#answer('rolled_back', stop.code as CertInstallAnswerCode, steps);
     }
     // Installed: the pending pair goes. Pair and backup stay after anything else.
     this.#deps.pending.delete(args.renewal_id);
@@ -592,7 +607,7 @@ export class CertInstaller {
       this.#hold(args.renewal_id, true);
       return this.#answer('rollback_failed', 'rollback_failed', steps);
     }
-    return this.#answer('failed', failed.code, steps);
+    return this.#answer('failed', failed.code as CertInstallAnswerCode, steps);
   }
 
   /**
@@ -637,11 +652,13 @@ export class CertInstaller {
       return 'retry';
     }
     this.#running.set(engineId, journal.command_id);
+    const created = journal.kind === 'create';
     const args = {
       renewal_id: journal.renewal_id,
       alias: journal.alias,
       old_fingerprint: journal.old_fingerprint,
       new_fingerprint: journal.new_fingerprint,
+      created,
     };
     const run: Run = { engineId, session, writer, steps, journal, sent: false };
     const backup = await this.#deps.backups.get(engineId, journal.renewal_id);
@@ -665,11 +682,251 @@ export class CertInstaller {
     if (failed !== undefined) this.#hold(journal.renewal_id, true);
     // An interrupted install that was rolled back did not do what was asked: `interrupted`.
     // An interrupted roll back of a person that was finished here did: `ok`, no code.
-    const outcome =
-      failed !== undefined
+    const outcome = created
+      ? failed !== undefined
+        ? this.#answerCreate('rollback_failed', 'rollback_failed', steps, null)
+        : this.#answerCreate('rolled_back', 'interrupted', steps, null)
+      : failed !== undefined
         ? this.#answer('rollback_failed', 'rollback_failed', steps)
         : this.#answer('rolled_back', journal.kind === 'rollback' ? null : 'interrupted', steps);
     return { commandId: journal.command_id, outcome };
+  }
+
+  /**
+   * M29 C3a: adds ONE new self-signed certificate to the local store, with the discipline of
+   * an install: pre-check > generate > back up > re-read > build > write > read back. The
+   * trusted store is never written, no channel is touched and nothing is redeployed. Before
+   * the PUT every failure ends `failed`; from the PUT on it is rolled back by `#rollBack`,
+   * which removes the one entry this creation wrote.
+   */
+  async create(
+    engineId: string,
+    command: { id: string; deadline: number },
+    args: CertCreateArgs,
+  ): Promise<Outcome> {
+    const steps = new Steps(this.#deps.now);
+    if (this.busy(engineId) !== undefined) return { status: 'refused', reason: 'renewal_running' };
+    this.#running.set(engineId, command.id);
+    const session = this.#deps.session(engineId);
+    const writer = this.#deps.writer(engineId);
+    if (session === undefined || writer === undefined) {
+      return this.#answerCreate('failed', 'engine_unreachable', steps, null);
+    }
+    const run: Run = { engineId, session, writer, steps, journal: undefined, sent: false };
+    const ours = certAliasKey(args.alias);
+    const absent = (stores: KeyedStores, step: AnyStep): void => {
+      if ([...stores.local, ...stores.trusted].some((one) => certAliasKey(one.alias) === ours)) {
+        throw new Stop('alias_exists', step);
+      }
+    };
+    let backup: StoreBackup | undefined;
+    let pair: CreatedPair | undefined;
+    let wrote = false;
+    let unsettled = false;
+    const facts = (): CertCreateAnswer['certificate'] =>
+      pair === undefined
+        ? null
+        : {
+            fingerprint_sha256: pair.fingerprint,
+            not_before: new Date(pair.notBefore).toISOString(),
+            not_after: new Date(pair.notAfter).toISOString(),
+            key_algorithm: pair.keyAlgorithm,
+            key_size: pair.keySize,
+          };
+    try {
+      this.#timeLeft(command.deadline, WRITE_MIN_LEFT_MS, 'time_short', 'precheck');
+      // 1. Pre-check: nothing is written and no key is made yet.
+      const first = await this.#read(session, 'precheck');
+      absent(first, 'precheck');
+      // A roll back of the first entry would have to PUT an empty store: not something the
+      // plugin was recorded taking (stores.json), so such a creation does not start.
+      if (first.local.length === 0) throw new Stop('store_empty', 'precheck');
+      const version = await this.#deps.pluginVersion(session).catch(() => null);
+      this.#guard(asWritten(first), false, version, 'precheck');
+      if (args.key_kind === 'ec_p256' && !gatewayReleaseAtLeast(version, PLUGIN_EC_MINIMUM)) {
+        throw new Stop('key_type_unsupported', 'precheck');
+      }
+      steps.add('precheck', 'ok');
+
+      // 2. The key pair and the certificate, here and in memory only.
+      try {
+        pair = await makeNewPair(args, { now: this.#deps.now() });
+      } catch {
+        throw new Stop('generation_failed', 'generate');
+      }
+      steps.add('generate', 'ok');
+
+      // 3. Back up both stores whole, sealed.
+      backup = {
+        renewal_id: args.creation_id,
+        engine_id: engineId,
+        alias: args.alias,
+        old_fingerprint: null,
+        new_fingerprint: pair.fingerprint,
+        made_at: this.#deps.now(),
+        local: plain(first.local),
+        trusted: plain(first.trusted),
+      };
+      try {
+        await this.#deps.backups.put(backup);
+        this.#deps.backups.prune(engineId, new Set([args.creation_id]));
+      } catch {
+        throw new Stop('backup_failed', 'backup');
+      }
+      steps.add('backup', 'ok');
+
+      // 4. Re-read: any difference from the backup stops it, and the alias is looked for again.
+      const second = await this.#read(session, 'reread');
+      absent(second, 'reread');
+      const before = seeStores(backup, 'reread');
+      const again = seeStores(asWritten(second), 'reread');
+      if (!sameList(before.local, again.local) || !sameList(before.trusted, again.trusted)) {
+        throw new Stop('store_changed', 'reread');
+      }
+      steps.add('reread', 'ok');
+
+      // 5. Build: every local entry as just read, plus the one new entry.
+      const added: StoreWriteEntry = {
+        alias: args.alias,
+        certificate: pair.certificatePem,
+        key: pair.keyPem,
+      };
+      const built = { local: [...plain(second.local), added], trusted: plain(second.trusted) };
+      this.#guard(built, false, version, 'build');
+      const mine = see(added, true, 'build');
+      if (mine.prints.join() !== pair.fingerprint) throw new Stop('generation_failed', 'build');
+      steps.add('build', 'ok');
+
+      // 6. The journal, then the local store: one PUT.
+      this.#timeLeft(command.deadline, WRITE_MIN_LEFT_MS, 'time_short', 'write');
+      run.journal = {
+        engine_id: engineId,
+        renewal_id: args.creation_id,
+        command_id: command.id,
+        kind: 'create',
+        alias: args.alias,
+        old_fingerprint: null,
+        new_fingerprint: pair.fingerprint,
+        step: 'local_put',
+        trusted_changed: false,
+        channels: [],
+        started_at: this.#deps.now(),
+        step_at: this.#deps.now(),
+      };
+      try {
+        await this.#deps.journals.write(run.journal);
+      } catch {
+        run.journal = undefined;
+        throw new Stop('backup_failed', 'write');
+      }
+      const local = await writer.put('local', built.local);
+      if (local === 'not_sent') {
+        // Nothing reached the engine: nothing to roll back.
+        this.#deps.journals.remove(engineId);
+        run.journal = undefined;
+        throw new Stop('write_failed', 'write');
+      }
+      wrote = true;
+      run.sent = true;
+      unsettled = local === 'uncertain';
+      if (local !== 'written') throw new Stop('write_failed', 'write');
+      steps.add('write', 'ok');
+
+      // 7. Read back: every old entry as it was, by all its certificates and its key; the
+      // new one by its alias (as a Java keystore compares), its fingerprint and its key.
+      await this.#journal(run, 'readback');
+      const third = await this.#read(session, 'readback').catch(() => {
+        throw new Stop('readback_failed', 'readback');
+      });
+      const got = seeStores(asWritten(third), 'readback');
+      const news = got.local.filter((one) => certAliasKey(one.alias) === ours);
+      const rest = got.local.filter((one) => certAliasKey(one.alias) !== ours);
+      const made = news[0];
+      if (
+        news.length !== 1 ||
+        made === undefined ||
+        made.prints.join() !== pair.fingerprint ||
+        made.key?.digest !== mine.key?.digest ||
+        !sameList(before.local, rest) ||
+        !sameList(before.trusted, got.trusted)
+      ) {
+        throw new Stop('readback_failed', 'readback');
+      }
+      steps.add('readback', 'ok');
+    } catch (error) {
+      const stop =
+        error instanceof Stop
+          ? error
+          : wrote
+            ? new Stop(
+                steps.rows.some((one) => one.code === 'write') ? 'readback_failed' : 'write_failed',
+                steps.rows.some((one) => one.code === 'write') ? 'readback' : 'write',
+              )
+            : new Stop('engine_unreachable', steps.rows.length === 0 ? 'precheck' : 'backup');
+      steps.add(stop.step, 'failed');
+      this.#deps.log.warn('certificate.create_failed', {
+        engine_id: engineId,
+        creation_id: args.creation_id,
+        step: stop.step,
+        code: stop.code,
+      });
+      if (!wrote || backup === undefined || run.journal === undefined || pair === undefined) {
+        return this.#answerCreate('failed', stop.code, steps, null);
+      }
+      const back = await this.#rollBack(
+        run,
+        backup,
+        {
+          renewal_id: args.creation_id,
+          alias: args.alias,
+          old_fingerprint: null,
+          new_fingerprint: pair.fingerprint,
+          created: true,
+        },
+        { mode: 'automatic', probed: new Map(), unsettled },
+      );
+      if (back !== undefined) {
+        this.#hold(args.creation_id, true);
+        return this.#answerCreate('rollback_failed', 'rollback_failed', steps, facts());
+      }
+      return this.#answerCreate('rolled_back', stop.code, steps, null);
+    }
+    this.#deps.log.info('certificate.created', {
+      engine_id: engineId,
+      creation_id: args.creation_id,
+      key_algorithm: pair.keyAlgorithm,
+      key_size: pair.keySize,
+    });
+    return this.#answerCreate('created', null, steps, facts());
+  }
+
+  /** The answer of a creation: a status, a fixed code, step rows and public facts. */
+  #answerCreate(
+    status: CertCreateAnswer['status'],
+    code: AnyCode | null,
+    steps: Steps,
+    certificate: CertCreateAnswer['certificate'],
+  ): Outcome {
+    // A code of the shared pieces that a creation's answer has no word for: the state of
+    // the engine decides which fixed code stands in.
+    const known = (CERT_CREATE_ANSWER_CODES as readonly string[]).includes(code ?? '');
+    const reason: CertCreateAnswerCode | null =
+      code === null
+        ? null
+        : known
+          ? (code as CertCreateAnswerCode)
+          : status === 'failed'
+            ? 'engine_unreachable'
+            : 'rollback_failed';
+    const data: CertCreateAnswer = {
+      status,
+      reason_code: reason,
+      steps: steps.rows as CertCreateAnswer['steps'],
+      certificate,
+    };
+    return status === 'created' && reason === null
+      ? { status: 'ok', data }
+      : { status: 'failed', reason: reason ?? 'rollback_failed', data };
   }
 
   // --- pieces ------------------------------------------------------------------------------
@@ -679,19 +936,18 @@ export class CertInstaller {
     code: CertInstallAnswerCode | null,
     steps: Steps,
   ): Outcome {
-    const data: CertInstallAnswer = { status, reason_code: code, steps: steps.rows };
+    const data: CertInstallAnswer = {
+      status,
+      reason_code: code,
+      steps: steps.rows as CertInstallAnswer['steps'],
+    };
     const reached = code === null && (status === 'installed' || status === 'rolled_back');
     return reached
       ? { status: 'ok', data }
       : { status: 'failed', reason: code ?? 'rollback_failed', data };
   }
 
-  #timeLeft(
-    deadline: number,
-    needed: number,
-    code: CertInstallAnswerCode,
-    step: CertRenewalStepCode,
-  ): void {
+  #timeLeft(deadline: number, needed: number, code: AnyCode, step: AnyStep): void {
     if (deadline - this.#deps.now() < needed) throw new Stop(code, step);
   }
 
@@ -746,7 +1002,7 @@ export class CertInstaller {
     return last;
   }
 
-  async #read(session: EngineSession, step: CertRenewalStepCode): Promise<KeyedStores> {
+  async #read(session: EngineSession, step: AnyStep): Promise<KeyedStores> {
     try {
       return await readKeyedStores(() => rawPluginStores(session, READ_LIMITS));
     } catch (error) {
@@ -824,7 +1080,7 @@ export class CertInstaller {
     next: { local: readonly StoreWriteEntry[]; trusted: readonly StoreWriteEntry[] },
     trustedWritten: boolean,
     version: string | null,
-    step: CertRenewalStepCode,
+    step: AnyStep,
   ): void {
     const seen = seeStores(next, step);
     const written = trustedWritten ? [...seen.local, ...seen.trusted] : seen.local;
@@ -1080,7 +1336,15 @@ export class CertInstaller {
   async #rollBack(
     run: Run,
     backup: StoreBackup,
-    args: { renewal_id: string; alias: string; old_fingerprint: string; new_fingerprint: string },
+    args: {
+      renewal_id: string;
+      alias: string;
+      /** Null for a creation: nothing was there before. */
+      old_fingerprint: string | null;
+      new_fingerprint: string;
+      /** M29 C3a: the entry was added, not replaced: the roll back removes it. */
+      created?: boolean;
+    },
     how:
       | { mode: 'automatic'; probed: ReadonlyMap<string, string | null>; unsettled: boolean }
       | { mode: 'recovery' }
@@ -1138,11 +1402,25 @@ export class CertInstaller {
         for (const old of backup[store]) {
           if (!out.some((one) => one.alias === old.alias)) out.push(old);
         }
+        // A creation: the one entry it added goes, and only that one. The same alias (as a
+        // Java keystore compares) with the new certificate, and nothing of it in the backup.
+        // The alias with another certificate is somebody else's entry and stays.
+        if (args.created === true && store === 'local') {
+          const ours = certAliasKey(args.alias);
+          return out.filter(
+            (one) =>
+              certAliasKey(one.alias) !== ours ||
+              backup.local.some((old) => old.alias === one.alias) ||
+              printsOf(one.certificate)?.join() !== args.new_fingerprint,
+          );
+        }
         return out;
       };
       const twins = new Set(
         kept.trusted
-          .filter((one) => one.prints.includes(args.old_fingerprint))
+          .filter(
+            (one) => args.old_fingerprint !== null && one.prints.includes(args.old_fingerprint),
+          )
           .map((one) => one.alias),
       );
       const wanted = {

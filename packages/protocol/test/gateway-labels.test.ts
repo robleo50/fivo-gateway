@@ -66,16 +66,22 @@ describe('gateway feature minimums', () => {
       version: '0.1.21',
     });
     expect(gatewayFeatureMinimum('channel_definition')).toBe('0.1.21');
-    expect(GATEWAY_FEATURE_MINIMUMS).toHaveLength(20);
+    expect(GATEWAY_FEATURE_MINIMUMS).toHaveLength(21);
     expect(GATEWAY_FEATURE_MINIMUMS[15]).toEqual({ feature: 'sealed_address', version: '0.1.28' });
     // Task 4.1 of m20-channel-definition-read: released, so both are in the label and a
     // linked gateway below 0.1.21 is labelled `below_minimum`. So is every feature since,
     // up to the last M20 gate.
     // The M27 gate of U6 gave the last placeholder, `lifetime_counters`, its number.
+    // The M29 gate of C2 and C3a gave the last one, `cert_create`, its number.
     expect(GATEWAY_FEATURES_NOT_RELEASED).toEqual([]);
     expect(GATEWAY_LABEL_MINIMUMS).toEqual(GATEWAY_FEATURE_MINIMUMS);
+    expect(GATEWAY_FEATURE_MINIMUMS[20]).toEqual({ feature: 'cert_create', version: '0.1.40' });
+    expect(gatewayVersionAtLeast('0.1.39', gatewayFeatureMinimum('cert_create'))).toBe(false);
+    expect(gatewayVersionAtLeast('gateway-v0.1.40', gatewayFeatureMinimum('cert_create'))).toBe(
+      true,
+    );
     for (const placeholder of ['999.0.0', '99999.0.0']) {
-      expect(GATEWAY_FEATURE_MINIMUMS.map((entry): string => entry.version)).not.toContain(
+      expect(GATEWAY_LABEL_MINIMUMS.map((entry): string => entry.version)).not.toContain(
         placeholder,
       );
     }
@@ -111,8 +117,8 @@ describe('gateway feature minimums', () => {
     for (const version of ['0.1.34', 'gateway-v0.1.34', '0.2.0']) {
       expect(gatewayVersionAtLeast(version, gatewayFeatureMinimum('lifetime_counters'))).toBe(true);
     }
-    // The label's cut-off moves with it: a linked gateway below 0.1.34 is `below_minimum`.
-    expect(highestGatewayMinimum()).toBe('0.1.34');
+    // The label's cut-off moves with it: since M29 one below 0.1.40 is `below_minimum`.
+    expect(highestGatewayMinimum()).toBe('0.1.40');
   });
 
   it('lifecycle_events (M20) is gateway-v0.1.23, released at M20 gate 2', () => {
@@ -189,7 +195,7 @@ describe('gateway feature minimums', () => {
   });
 
   it('the highest minimum is by version, not by position', () => {
-    expect(highestGatewayMinimum()).toBe('0.1.34');
+    expect(highestGatewayMinimum()).toBe('0.1.40');
     const of = (...versions: string[]) =>
       highestGatewayMinimum(versions.map((version, n) => ({ feature: `made_up_${n}`, version })));
     expect(of('0.1.6', '0.2.0', '0.1.10')).toBe('0.2.0');
