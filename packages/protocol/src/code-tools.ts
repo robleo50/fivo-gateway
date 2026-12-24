@@ -29,8 +29,11 @@ export const CODE_LISTED_READS = ['fivo_whoami', 'fivo_fleet_status'] as const;
 export const CODE_SEARCH_LIMITS = {
   minQueryLength: 1,
   maxQueryLength: 200,
-  defaultLimit: 4,
-  maxLimit: 4,
+  defaultLimit: 8,
+  /** The most hits of one answer. A higher `limit` is cut to it, not refused. */
+  maxLimit: 12,
+  /** The longest `does` of a hit, its ellipsis included. */
+  maxDoesLength: 240,
   /** The longest tool name `fivo_read` reads at all; a longer one is invalid input. */
   maxToolNameLength: 100,
 } as const;
@@ -48,25 +51,45 @@ export const CodeSearchInputSchema = z.strictObject({
     .number()
     .int()
     .min(1)
-    .max(CODE_SEARCH_LIMITS.maxLimit)
     .default(CODE_SEARCH_LIMITS.defaultLimit)
     .describe(
       `How many tools to return at most: 1 to ${CODE_SEARCH_LIMITS.maxLimit}, ` +
-        `${CODE_SEARCH_LIMITS.defaultLimit} unless given.`,
+        `${CODE_SEARCH_LIMITS.defaultLimit} unless given. A higher number is cut to ` +
+        `${CODE_SEARCH_LIMITS.maxLimit}.`,
     ),
 });
+
+/**
+ * The number of hits a search answers for a valid `limit`: the limit, at most maxLimit. The
+ * schema has no upper bound, so that a model that asks for 20 gets 12 and not an error.
+ */
+export const codeSearchLimit = (limit: number): number =>
+  Math.min(limit, CODE_SEARCH_LIMITS.maxLimit);
 
 export const CodeSearchOutputSchema = z.strictObject({
   /** Best match first. Empty when nothing matches: that is an answer, not an error. */
   tools: z.array(
     z.strictObject({
       name: z.string(),
+      /** The first sentence of the tool's description, at most maxDoesLength characters. */
+      does: z.string(),
+      /** One line: each input but organizationId with its kind, `*` after a required one. */
+      input: z.string(),
+    }),
+  ),
+  /**
+   * Only when `query` is exactly the name of one read tool the agent may use: that tool as
+   * `/mcp` lists it, and `tools` is empty.
+   */
+  full: z
+    .strictObject({
+      name: z.string(),
       title: z.string(),
       description: z.string(),
       /** The tool's input as JSON Schema: what `input` of fivo_read has to match. */
       inputSchema: z.record(z.string(), z.unknown()),
-    }),
-  ),
+    })
+    .optional(),
 });
 export type CodeSearchOutput = z.output<typeof CodeSearchOutputSchema>;
 
@@ -99,20 +122,26 @@ export const CODE_TOOL_TEXT: Record<CodeToolName, { title: string; description: 
       'Finds the read tools you may use, by plain words matched against their names, titles ' +
       'and descriptions (fixed word matching: no AI model, and no data of an organization is ' +
       `read). query: ${CODE_SEARCH_LIMITS.minQueryLength} to ` +
-      `${CODE_SEARCH_LIMITS.maxQueryLength} characters, for example "channels with errors"; ` +
-      `limit: at most ${CODE_SEARCH_LIMITS.maxLimit} tools (1 to ${CODE_SEARCH_LIMITS.maxLimit}, ` +
-      `${CODE_SEARCH_LIMITS.defaultLimit} unless given). One query may name several things ` +
-      '(for example "pruner status and channel changes"), and a search with other words ' +
-      'finds more. Each hit has the name, the title, the description and the input schema ' +
-      'of one read tool, best match first; run it with fivo_read. No hit answers an empty ' +
-      'list: try other words. Only read tools are found: action tools are in your tool list ' +
-      'by name. Never put patient data, message content or a secret in query.',
+      `${CODE_SEARCH_LIMITS.maxQueryLength} characters; one query may name several things ` +
+      '(for example "pruner status and channel changes"). limit: ' +
+      `${CODE_SEARCH_LIMITS.defaultLimit} hits unless given, at most ` +
+      `${CODE_SEARCH_LIMITS.maxLimit} (a higher number is cut to ` +
+      `${CODE_SEARCH_LIMITS.maxLimit}). Each hit is { name, does, input }, best match first: ` +
+      'does is one sentence, input one line of the tool’s inputs with their kinds, * after ' +
+      'a required one. organizationId is optional on every read and therefore not shown; ' +
+      'engineId comes from fivo_list_engines, channelRowId from fivo_list_channels. Run a ' +
+      'hit with fivo_read. When the short line is not enough, search the exact name of one ' +
+      'tool: the answer is full, with its whole description and input schema. No hit ' +
+      'answers an empty list: try other words. Only read tools are found: action tools are ' +
+      'in your tool list by name. Never put patient data, message content or a secret in ' +
+      'query.',
   },
   fivo_read: {
     title: 'Run one read tool',
     description:
       'Runs one read tool by its name: tool is a name fivo_search_tools returned, input is ' +
-      'that tool’s input ({} when left out). The answer is { tool, answer }, answer being ' +
+      'that tool’s input ({} when left out); an input it refuses is best checked with the ' +
+      'tool’s full text (search its exact name). The answer is { tool, answer }, answer being ' +
       'exactly what the read tool answers; an error of the read tool is passed on as it is. ' +
       'Every check of the read tool holds (your organization, the engine’s agent control ' +
       'level, your ceiling), and the call is audited under the read tool’s own name. A paged ' +
@@ -139,11 +168,11 @@ export const CODE_TOOL_ANNOTATIONS = {
 export const CODE_SERVER_INSTRUCTIONS = `Fivo is an operations hub for healthcare integration engines. Call fivo_whoami first.
 
 This connection lists few tools. Read tools are not listed one by one: find one with
-fivo_search_tools (plain words; each hit gives the name, the description and the input
-schema), then run it with fivo_read (tool: the name, input: its input). Use
-fivo_fleet_status for an overview. A search finds only read tools you may use, and
-fivo_read runs read tools only. A paged read is paged inside input. Live engine reads need
-an engine's agent control level above off.
+fivo_search_tools (plain words; each hit gives the name, one sentence and the inputs; the
+exact name of one tool gives its full description and input schema), then run it with
+fivo_read (tool: the name, input: its input). Use fivo_fleet_status for an overview. A
+search finds only read tools you may use, and fivo_read runs read tools only. A paged read
+is paged inside input. Live engine reads need an engine's agent control level above off.
 
 Action tools are in your tool list by name, each with its tier and confirmation in its
 description: those that operate or change a channel are listed only when your ceiling and an

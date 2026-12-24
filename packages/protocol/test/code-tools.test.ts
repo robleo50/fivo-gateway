@@ -5,6 +5,7 @@ import {
   AGENT_TOOL_NAMES,
   CODE_LISTED_READS,
   CODE_READ_TOOL,
+  CODE_SEARCH_LIMITS,
   CODE_SEARCH_TOOL,
   CODE_SERVER_INSTRUCTIONS,
   CODE_TOOL_ANNOTATIONS,
@@ -14,6 +15,7 @@ import {
   CodeReadOutputSchema,
   CodeSearchInputSchema,
   CodeSearchOutputSchema,
+  codeSearchLimit,
   ENGINE_READ_TOOL_NAMES,
   INSTRUCTIONS_COMMAND_CHECKS,
   INSTRUCTIONS_NEVER_RETURNED,
@@ -90,36 +92,124 @@ describe('the two tools of /mcp/code', () => {
     });
   });
 
-  it('fivo_search_tools: query of 1 to 200, limit of 1 to 4 (4 unless given), nothing else', () => {
+  it('fivo_search_tools: query of 1 to 200, limit a whole number from 1 (8 unless given, cut to 12), nothing else', () => {
+    expect(CODE_SEARCH_LIMITS.defaultLimit).toBe(8);
+    expect(CODE_SEARCH_LIMITS.maxLimit).toBe(12);
     expect(CodeSearchInputSchema.parse({ query: 'made-up words' })).toEqual({
       query: 'made-up words',
-      limit: 4,
+      limit: 8,
     });
-    expect(CodeSearchInputSchema.safeParse({ query: 'x'.repeat(200), limit: 4 }).success).toBe(
+    expect(CodeSearchInputSchema.safeParse({ query: 'x'.repeat(200), limit: 12 }).success).toBe(
       true,
     );
+    // A whole number above the maximum is valid input and is cut, not refused.
+    for (const [asked, given] of [
+      [1, 1],
+      [8, 8],
+      [12, 12],
+      [13, 12],
+      [20, 12],
+      [50, 12],
+      [1_000_000, 12],
+    ] as const) {
+      const parsed = CodeSearchInputSchema.safeParse({ query: 'x', limit: asked });
+      expect(parsed.success, String(asked)).toBe(true);
+      expect(codeSearchLimit(parsed.data?.limit ?? 0), String(asked)).toBe(given);
+    }
     for (const bad of [
       {},
       { query: '' },
       { query: 'x'.repeat(201) },
       { query: 'x', limit: 0 },
-      { query: 'x', limit: 5 },
+      { query: 'x', limit: -1 },
       { query: 'x', limit: 1.5 },
+      { query: 'x', limit: 12.5 },
+      { query: 'x', limit: '8' },
+      { query: 'x', limit: null },
+      { query: 'x', limit: Number.POSITIVE_INFINITY },
+      { query: 'x', limit: Number.NaN },
       { query: 'x', organizationId: 'made-up' },
       { query: 5 },
     ]) {
       expect(CodeSearchInputSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
     }
-    const hit = {
+  });
+
+  it('the published schema and the texts state the numbers of the limit', () => {
+    const published = CodeSearchInputSchema['~standard'].jsonSchema.input({
+      target: 'draft-2020-12',
+    }) as { properties: { limit: Record<string, unknown> } };
+    const limit = published.properties.limit;
+    expect(limit.type).toBe('integer');
+    expect(limit.minimum).toBe(1);
+    expect(limit.default).toBe(8);
+    // No upper bound in the schema but the largest whole number: a client that checks the
+    // schema must not refuse 20.
+    expect(limit.maximum).toBe(Number.MAX_SAFE_INTEGER);
+    expect(limit.exclusiveMaximum).toBeUndefined();
+    expect(limit.description).toBe(
+      'How many tools to return at most: 1 to 12, 8 unless given. A higher number is cut to 12.',
+    );
+    const text = CODE_TOOL_TEXT.fivo_search_tools.description;
+    expect(text).toContain('limit: 8 hits unless given, at most 12 (a higher number is cut to 12)');
+    for (const part of [
+      'fixed word matching: no AI model',
+      '{ name, does, input }',
+      '* after a required one',
+      'organizationId is optional on every read and therefore not shown',
+      'engineId comes from fivo_list_engines, channelRowId from fivo_list_channels',
+      'one query may name several things',
+      'search the exact name of one tool',
+      'its whole description and input schema',
+      'No hit answers an empty list',
+      'action tools are in your tool list by name',
+      'Never put patient data, message content or a secret in query.',
+    ]) {
+      expect(text, part).toContain(part);
+    }
+    expect(CODE_TOOL_TEXT.fivo_read.description).toContain(
+      'an input it refuses is best checked with the tool’s full text',
+    );
+    expect(CODE_TOOL_TEXT.fivo_read.description).toContain('input is that tool’s input');
+    // Every agent reads both in every chat: they stay short.
+    expect(text.length).toBeLessThanOrEqual(1100);
+    expect(CODE_TOOL_TEXT.fivo_read.description.length).toBeLessThanOrEqual(900);
+    // The instructions no longer say that a hit gives the description and the input schema.
+    const told = CODE_SERVER_INSTRUCTIONS.replace(/\s+/g, ' ');
+    expect(told).not.toContain('each hit gives the name, the description and the input schema');
+    expect(told).toContain('each hit gives the name, one sentence and the inputs');
+    expect(told).toContain(
+      'the exact name of one tool gives its full description and input schema',
+    );
+  });
+
+  it('the answer of a search: short hits, or one read in full, and nothing else', () => {
+    const hit = { name: 'fivo_made_up', does: 'Made up.', input: 'madeUpId* id' };
+    const full = {
       name: 'fivo_made_up',
       title: 'Made up',
       description: 'Made up.',
-      inputSchema: {},
+      inputSchema: { type: 'object' },
     };
     expect(CodeSearchOutputSchema.safeParse({ tools: [] }).success).toBe(true);
     expect(CodeSearchOutputSchema.safeParse({ tools: [hit] }).success).toBe(true);
-    expect(CodeSearchOutputSchema.safeParse({ tools: [{ ...hit, extra: 1 }] }).success).toBe(false);
-    expect(CodeSearchOutputSchema.safeParse({ tools: [], extra: 1 }).success).toBe(false);
+    expect(CodeSearchOutputSchema.safeParse({ tools: [], full }).success).toBe(true);
+    for (const bad of [
+      {},
+      { full },
+      { tools: [{ ...hit, extra: 1 }] },
+      { tools: [{ ...hit, title: 'Made up' }] },
+      { tools: [{ ...hit, inputSchema: {} }] },
+      { tools: [{ name: 'fivo_made_up', does: 'Made up.' }] },
+      { tools: [full] },
+      { tools: [], extra: 1 },
+      { tools: [], full: { ...full, extra: 1 } },
+      { tools: [], full: hit },
+      { tools: [], full: { name: 'fivo_made_up' } },
+      { tools: [], full: null },
+    ]) {
+      expect(CodeSearchOutputSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
   });
 
   it('fivo_read: tool and input only, input {} when left out', () => {
