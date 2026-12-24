@@ -29,6 +29,8 @@
  *      running here                                   update_running
  * `certificate.create` (M29 C3a) changes the engine's local store: only with no issuer mark
  * (a person's), then 3, 4, 6 and 7 as above; there is no automatic creation.
+ * `certificate.assign` (M29 C3b) writes one channel's definition and redeploys it: exactly the
+ * checks of a creation, in the same order; the time left is checked first in the run.
  *
  * Secrets: the store's PEM bodies and keys, and the new key, exist only in local variables
  * of `#prepare` and inside renewal-key.ts, and on disk only sealed (renewal-store.ts). A
@@ -39,8 +41,10 @@ import { X509Certificate } from 'node:crypto';
 import { KeyedStoreError, rawPluginStores, readKeyedStores } from '@fivo/engine-connector';
 import type { EngineSession, KeyedStoreEntry } from '@fivo/engine-connector';
 import {
+  CERT_ASSIGN_TOOL,
   CERT_CREATE_TOOL,
   CERT_RENEWAL_TOOLS,
+  CertAssignArgsSchema,
   CertCreateArgsSchema,
   CertDiscardRenewalArgsSchema,
   CertExportPublicArgsSchema,
@@ -113,11 +117,14 @@ export class RenewalRunner {
     // M29 C3a: a new certificate. Only a person's (no issuer mark: never the system's, never
     // an agent's), strict arguments, controls on, one certificate write at a time on the
     // engine, and no gateway update staged or running.
-    if (tool === CERT_CREATE_TOOL) {
+    // M29 C3b: an assignment. The same checks in the same order: it writes one channel and
+    // redeploys it, so it is a person's only and never runs beside other certificate work.
+    if (tool === CERT_CREATE_TOOL || tool === CERT_ASSIGN_TOOL) {
       const { installer } = this.#deps;
       if (installer === undefined || engine === undefined) return 'tool_not_allowed';
       if (issuedBy !== undefined) return 'tool_not_allowed';
-      if (!CertCreateArgsSchema.safeParse(args).success) return 'bad_args';
+      const schema = tool === CERT_ASSIGN_TOOL ? CertAssignArgsSchema : CertCreateArgsSchema;
+      if (!schema.safeParse(args).success) return 'bad_args';
       if (!engine.controls_enabled) return 'controls_disabled';
       if (installer.busy(engine.engine_id) !== undefined) return 'renewal_running';
       if (this.#deps.updateOpen?.() === true) return 'update_running';
@@ -185,6 +192,15 @@ export class RenewalRunner {
         const parsed = CertCreateArgsSchema.safeParse(args);
         if (!parsed.success) return { status: 'refused', reason: 'bad_args' };
         return await installer.create(engineId, command, parsed.data);
+      }
+      if (tool === CERT_ASSIGN_TOOL) {
+        const { installer } = this.#deps;
+        if (installer === undefined || command === undefined) {
+          return { status: 'refused', reason: 'tool_not_allowed' };
+        }
+        const parsed = CertAssignArgsSchema.safeParse(args);
+        if (!parsed.success) return { status: 'refused', reason: 'bad_args' };
+        return await installer.assign(engineId, command, parsed.data);
       }
       if (tool === CERT_RENEWAL_TOOLS.install || tool === CERT_RENEWAL_TOOLS.rollback) {
         const { installer } = this.#deps;

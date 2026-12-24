@@ -256,15 +256,23 @@ export type {
 export type { CodePiece } from './reads/channel';
 export type { CodeEdit, EditErrorCode } from './edits';
 // M16: one connector's TLS settings of the certificate plugin, in a stored definition.
-export { applyTlsAssignment, planTlsAssignment, readConnectorTls } from './tls-settings';
+export {
+  applyTlsAssignment,
+  onlyTlsChanged,
+  planTlsAssignment,
+  readConnectorTls,
+  tlsAssignmentRule,
+} from './tls-settings';
 export type {
   ConnectorTls,
   DormantSetting,
   TlsAssignment,
+  TlsAssignmentRefusal,
   TlsCheckMode,
   TlsConnectorType,
   TlsSettings,
   TlsSide,
+  TlsTrustFacts,
 } from './tls-settings';
 export type { BackupAnswer, BackupLimits } from './reads/backup';
 export {

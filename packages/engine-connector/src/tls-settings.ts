@@ -1,7 +1,8 @@
 /**
  * M16: one connector's TLS settings of the certificate plugin (NovaMap TLS Manager 1.0.0), read
- * from and written into a stored channel definition. Used by the hub only: on the backup made
- * just before, never on the gateway and never against an engine.
+ * from and written into a stored channel definition. Used by the hub on the backup made just
+ * before (M16), and by the gateway's `certificate.assign` on the definition it has just read
+ * (M29 C3b). It makes no call to an engine itself.
  *
  * This file is the one place that knows the plugin's class name, its property names, their
  * kinds and how Mirth writes them as JSON. Everything outside speaks the engine-neutral words
@@ -514,4 +515,93 @@ export function applyTlsAssignment(definition: string, assignment: TlsAssignment
   if (found.plugins === null) found.properties.pluginProperties = { [BLOCK_CLASS]: block };
   else found.plugins[BLOCK_CLASS] = block;
   return JSON.stringify(stored);
+}
+
+/** Why an assignment that fits the connector is still not made. M16's rules, fixed words. */
+export type TlsAssignmentRefusal =
+  | 'address_not_https'
+  | 'checks_needed'
+  | 'self_signed_needs_checks_off'
+  | 'dormant_settings'
+  | 'nothing_to_change';
+
+/** What the engine's certificate stores say about the certificates a connector trusts. */
+export interface TlsTrustFacts {
+  /**
+   * For each certificate the assignment names as trusted, in its order: whether it is
+   * self-signed. Empty when the assignment names none.
+   */
+  namedSelfSigned: readonly boolean[];
+  /** True when the trusted store holds a self-signed certificate under that alias. */
+  trustedSelfSigned: (alias: string) => boolean;
+}
+
+/**
+ * The rules of M16 on a plan, in their order; the first that refuses is answered. The one
+ * place they are decided: the hub's agent tool and the gateway's `certificate.assign` both
+ * call this (M29 C3b).
+ *  - a sender whose address is plain http would never use TLS;
+ *  - a check (revocation, host name) is off only when the connector is pinned: every
+ *    certificate trusted after the change is a self-signed one of the trusted store, there is
+ *    at least one, and the public authorities are not trusted. A call that changes what is
+ *    trusted must not leave a check off without the pin either;
+ *  - a self-signed certificate has no revocation address: at hard fail nothing connects;
+ *  - earlier settings of a block that is switched off are not brought to life unnamed;
+ *  - an assignment that changes nothing is not made.
+ */
+export function tlsAssignmentRule(
+  plan: {
+    current: ConnectorTls;
+    after: TlsSettings;
+    changes: boolean;
+    dormant: readonly string[];
+  },
+  assignment: TlsAssignment,
+  trust: TlsTrustFacts,
+): TlsAssignmentRefusal | undefined {
+  const { current, after } = plan;
+  if (current.address === 'http') return 'address_not_https';
+  if (current.side === 'client') {
+    const named = assignment.trustedCertificates !== undefined;
+    const everySelfSigned = named
+      ? trust.namedSelfSigned.every((one) => one)
+      : after.trustedCertificates.every((alias) => trust.trustedSelfSigned(alias));
+    const pinned =
+      after.trustedCertificates.length > 0 && everySelfSigned && !after.trustSystemCertificates;
+    const asksOff = assignment.revocationChecksOff === true || assignment.hostnameCheckOff === true;
+    const changesTrust = named || assignment.trustSystemCertificates !== undefined;
+    const offAfter = after.crlCheck === 'off' || after.ocspCheck === 'off' || !after.hostnameCheck;
+    if (!pinned && (asksOff || (changesTrust && offAfter))) return 'checks_needed';
+    const revocationHard = after.crlCheck === 'hard_fail' || after.ocspCheck === 'hard_fail';
+    if (named && revocationHard && trust.namedSelfSigned.some((one) => one)) {
+      return 'self_signed_needs_checks_off';
+    }
+  }
+  if (plan.dormant.length > 0) return 'dormant_settings';
+  if (!plan.changes) return 'nothing_to_change';
+  return undefined;
+}
+
+/**
+ * True when two stored definitions differ in nothing but the plugin's block of one connector
+ * (and the engine's own revision of the channel): the proof, before a write, that an
+ * assignment touched no other connector, script or setting. A text that cannot be read, or
+ * a connector that cannot be found in both, is not a proof: false.
+ */
+export function onlyTlsChanged(before: string, after: string, metaDataId: number): boolean {
+  const without = (definition: string): string => {
+    const stored = parse(definition);
+    const found = locate(stored, metaDataId);
+    const rest = { ...(found.plugins ?? {}) };
+    delete rest[BLOCK_CLASS];
+    // No plugin entry left: absent, null, an empty text and an empty object mean the same.
+    found.properties.pluginProperties = Object.keys(rest).length === 0 ? null : rest;
+    delete found.channel.revision;
+    return canonical(stored);
+  };
+  try {
+    return without(before) === without(after);
+  } catch {
+    return false;
+  }
 }

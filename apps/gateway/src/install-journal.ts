@@ -24,6 +24,8 @@ const UUID_TEXT = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 const UUID = new RegExp(`^${UUID_TEXT}$`);
 const FILE = new RegExp(`^install-journal-(${UUID_TEXT})\\.sealed$`);
 const FINGERPRINT = /^[0-9a-f]{64}$/;
+/** What a probe saw before an assignment: a fingerprint, nothing, or no probe at all. */
+const PRESENTED = /^([0-9a-f]{64}|none|not_probed)$/;
 
 /**
  * The steps a journal names, in order. `started`: written, no PUT sent yet. `local_put` and
@@ -32,6 +34,8 @@ const FINGERPRINT = /^[0-9a-f]{64}$/;
  */
 export const INSTALL_JOURNAL_STEPS = [
   'started',
+  /** M29 C3b: the PUT of the channel definition of an assignment is about to be sent. */
+  'channel_put',
   'local_put',
   'trusted_put',
   'readback',
@@ -55,11 +59,28 @@ const journalSchema = z.strictObject({
   /** The command that started it: the one the answer is for. */
   command_id: z.string().min(1).max(128),
   /** `create` (M29 C3a): a new entry was being added; `renewal_id` is the creation's id. */
-  kind: z.enum(['install', 'rollback', 'create']),
+  /**
+   * `assign` (M29 C3b): the TLS settings of one connector were being written; `renewal_id`
+   * is the assignment's id, `alias` the first alias it names (or `-`), and the two
+   * fingerprints are the digests of the connector's TLS settings before and as built.
+   */
+  kind: z.enum(['install', 'rollback', 'create', 'assign']),
   alias: z.string().min(1).max(255),
   /** Null for a `create`: nothing was there before. */
   old_fingerprint: z.string().regex(FINGERPRINT).nullable(),
   new_fingerprint: z.string().regex(FINGERPRINT),
+  /** Only for an `assign`: ids, fixed words and fingerprints. Never a part of a definition. */
+  assign: z
+    .strictObject({
+      channel_id: z.string().regex(UUID),
+      meta_data_id: z.number().int().min(0),
+      /** The channel's state before anything. */
+      state: z.enum(['STARTED', 'PAUSED', 'STOPPED', 'UNDEPLOYED']),
+      presented_before: z.string().regex(PRESENTED),
+      /** The fingerprint the listener is to present after it; null when none is assigned. */
+      assigned: z.string().regex(FINGERPRINT).nullable(),
+    })
+    .optional(),
   step: z.enum(INSTALL_JOURNAL_STEPS),
   /** Whether the trusted store is written as well. */
   trusted_changed: z.boolean(),

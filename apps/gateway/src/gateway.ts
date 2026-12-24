@@ -54,6 +54,7 @@ import type { UpdaterOptions } from './update';
 import type { Identity, StateDir } from './state';
 import { RenewalRunner } from './renewals';
 import { RenewalStore } from './renewal-store';
+import { AssignBackups } from './assign-backups';
 import { CertInstaller } from './cert-install';
 import { probeFingerprint, readInstallChannelFacts, readPluginVersion } from './cert-install-reads';
 import { InstallJournals } from './install-journal';
@@ -270,6 +271,7 @@ export class Gateway {
       writer: (id) => this.#storeWriters.get(id),
       pending,
       backups: new StoreBackups(sealedFiles),
+      assignBackups: new AssignBackups(sealedFiles),
       journals: this.#journals,
       channelFacts: (session, channelId) => {
         const engineId = [...this.#storeWriters.keys()].find((id) => this.pool.get(id) === session);

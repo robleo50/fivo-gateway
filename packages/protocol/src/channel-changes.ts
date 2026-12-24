@@ -25,6 +25,9 @@ export const CHANNEL_CHANGE_LIMITS = {
   maxDays: 400,
 } as const;
 
+/** The most characters of `who.text`. The domain cuts the names of the sentence to fit it. */
+export const CHANNEL_CHANGE_WHO_TEXT_MAX = 700;
+
 /**
  * Who saved a version, from stored facts only:
  *  - `fivo_command`: a stored Fivo command that succeeded wrote exactly this version;
@@ -53,7 +56,7 @@ export const CHANNEL_CHANGE_COMMAND_TOOLS = ['channel.update', 'channel.rollback
 export const ChannelChangeWhoSchema = z.strictObject({
   kind: z.enum(CHANNEL_CHANGE_WHO_KINDS),
   /** The same fact as a sentence, for a list. Never a guess. */
-  text: z.string().max(700),
+  text: z.string().max(CHANNEL_CHANGE_WHO_TEXT_MAX),
   /** The engine's user of the stored number; null: no number, or the list does not hold it. */
   engineUser: z
     .strictObject({

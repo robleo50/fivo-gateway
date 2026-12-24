@@ -223,6 +223,10 @@ export const ASSIGN_REFUSALS = {
     'fivo_list_certificates again.',
   no_private_key:
     'A certificate the connector is to present has no private key in the engine’s local store.',
+  ca_signed_by_person:
+    'A certificate the connector is to present is not self-signed. A certificate signed by a ' +
+    'certificate authority is assigned by a person in the Fivo app (Certificates), not by an ' +
+    'agent; nothing was asked of a person and nothing was changed.',
   certificate_expired: 'A named certificate has expired.',
   certificate_not_yet_valid: 'A named certificate is not valid yet.',
   connector_not_found: 'The channel has no connector with that metaDataId.',

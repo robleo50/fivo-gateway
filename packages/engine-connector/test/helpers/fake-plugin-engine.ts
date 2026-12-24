@@ -29,7 +29,13 @@ import { X509Certificate, createPrivateKey } from 'node:crypto';
 import https from 'node:https';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { definitionXmlToJson } from '../../src/index';
+import { xmlOfText } from './save-engine';
 import { makeSelfSignedCertificate } from './self-signed';
+
+/** A channel definition in the engine's JSON form. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- tests read nested fields freely
+export type DefinitionJson = { channel: Record<string, any> & { revision: number } };
 
 export const STACK_MARKER = 'FAKE-plugin-stack-trace';
 
@@ -115,6 +121,18 @@ export class FakePluginEngine {
   reorder: ((entries: StoredEntry[], store: 'local' | 'trusted') => StoredEntry[]) | undefined;
   /** Runs after a channel was deployed. */
   onDeploy: ((channel: PluginChannel) => void) | undefined;
+  /**
+   * M29 C3b: the definitions of channels, in the engine's JSON form (`{ channel: ... }`), by
+   * channel id. GET answers one as XML; a PUT with the held revision is taken, its revision
+   * goes up by one and the channel's saved-but-not-deployed count with it.
+   */
+  readonly definitions = new Map<string, DefinitionJson>();
+  /** Runs before the nth GET of a definition is answered (n from 1). */
+  onDefinitionGet: ((channelId: string, n: number) => void) | undefined;
+  /** Runs after the nth PUT of a definition was taken (n from 1). */
+  onDefinitionPut: ((channelId: string, n: number) => void) | undefined;
+  #definitionGets = 0;
+  #definitionPuts = 0;
   /** Controls (by `action:channelId`) that answer 500 and do nothing. */
   readonly failingControls = new Set<string>();
   serverId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
@@ -417,6 +435,25 @@ export class FakePluginEngine {
       this.stores[store] = next;
       this.puts.push({ store, body, status: 204 });
       return { status: 204 };
+    }
+    const held = /^\/api\/channels\/([0-9a-f-]{36})$/.exec(path)?.[1];
+    if (held !== undefined && (method === 'GET' || method === 'PUT')) {
+      if (method === 'GET') this.onDefinitionGet?.(held, ++this.#definitionGets);
+      const current = this.definitions.get(held);
+      if (current === undefined) return { status: 404, body: { status: '404' } };
+      if (method === 'GET') {
+        return { status: 200, body: xmlOfText(JSON.stringify(current)), type: 'application/xml' };
+      }
+      const sent = JSON.parse(definitionXmlToJson(body, 64 * 1024 * 1024)) as DefinitionJson;
+      if (sent.channel.revision !== current.channel.revision) {
+        return { status: 200, body: { boolean: false } };
+      }
+      sent.channel.revision += 1;
+      this.definitions.set(held, sent);
+      const channel = this.channels.find((one) => one.id === held);
+      if (channel !== undefined) channel.delta += 1;
+      this.onDefinitionPut?.(held, ++this.#definitionPuts);
+      return { status: 200, body: { boolean: true } };
     }
     if (method === 'GET') {
       if (path === '/api/server/version') return { status: 200, body: '4.5.2', type: 'text/plain' };

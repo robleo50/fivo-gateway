@@ -29,10 +29,24 @@
  */
 import { X509Certificate, createHash, createPrivateKey } from 'node:crypto';
 import {
+  EditError,
   EngineCallError,
   KeyedStoreError,
+  ReadError,
+  RollbackError,
+  applyTlsAssignment,
+  certificateFields,
+  definitionWriteXml,
+  definitionXmlToJson,
+  onlyTlsChanged,
+  planTlsAssignment,
   rawPluginStores,
+  readConnectorTls,
   readKeyedStores,
+  runBackup,
+  runDefinitionUpdate,
+  storedDiffers,
+  tlsAssignmentRule,
 } from '@fivo/engine-connector';
 import type {
   CertificateStoreWriter,
@@ -41,14 +55,23 @@ import type {
   KeyedStoreEntry,
   KeyedStores,
   StoreWriteEntry,
+  TlsTrustFacts,
 } from '@fivo/engine-connector';
 import {
+  BACKUP_LIMITS,
+  CERT_ASSIGN_ANSWER_CODES,
   CERT_CREATE_ANSWER_CODES,
   READ_LIMITS,
   certAliasKey,
+  certAssignTls,
   gatewayReleaseAtLeast,
 } from '@fivo/protocol';
 import type {
+  CertAssignAnswer,
+  CertAssignAnswerCode,
+  CertAssignArgs,
+  CertAssignChange,
+  CertAssignStepCode,
   CertCreateAnswer,
   CertCreateAnswerCode,
   CertCreateArgs,
@@ -60,6 +83,7 @@ import type {
   CertRollbackRenewalArgs,
   Payload,
 } from '@fivo/protocol';
+import type { AssignBackup, AssignBackups } from './assign-backups';
 import type { InstallJournal, InstallJournals } from './install-journal';
 import type { Logger } from './log';
 import { makeNewPair } from './new-certificate';
@@ -130,6 +154,11 @@ export interface CertInstallerDeps {
   writer: (engineId: string) => CertificateStoreWriter | undefined;
   pending: RenewalStore;
   backups: StoreBackups;
+  /**
+   * M29 C3b: the sealed copies of a channel definition. Without it `certificate.assign` is
+   * refused with `tool_not_allowed`.
+   */
+  assignBackups?: AssignBackups;
   journals: InstallJournals;
   channelFacts: (session: EngineSession, channelId: string) => Promise<InstallChannelFacts>;
   /** The certificate plugin's version, or null when it cannot be read. */
@@ -146,8 +175,8 @@ export interface CertInstallerDeps {
 }
 
 /** The codes and steps of an install, a roll back and a creation (M29 C3a) together. */
-type AnyCode = CertInstallAnswerCode | CertCreateAnswerCode;
-type AnyStep = CertRenewalStepCode | CertCreateStepCode;
+type AnyCode = CertInstallAnswerCode | CertCreateAnswerCode | CertAssignAnswerCode;
+type AnyStep = CertRenewalStepCode | CertCreateStepCode | CertAssignStepCode;
 
 class Stop extends Error {
   constructor(
@@ -288,6 +317,90 @@ const asWritten = (
 
 const count = (statistics: readonly { status: string; count: number }[], status: string): number =>
   statistics.find((one) => one.status === status)?.count ?? 0;
+
+// --- an assignment (M29 C3b) -----------------------------------------------------------------
+
+/** What an assignment's answer carries beside its status, code and steps. Fixed words only. */
+interface AssignFacts {
+  state: Deployed | 'UNDEPLOYED' | undefined;
+  check: CertAssignAnswer['check'];
+  before: string;
+  after: string;
+  revisionAfter: number | null;
+}
+
+const STATE_WORD = {
+  STARTED: 'started',
+  PAUSED: 'paused',
+  STOPPED: 'stopped',
+  UNDEPLOYED: 'not_deployed',
+} as const;
+
+/** The codes of a failed roll back that are answered as they are; any other: `rollback_failed`. */
+const ASSIGN_ROLLBACK_CODES: readonly string[] = [
+  'channel_changed_by_other',
+  'changes_not_deployed',
+  'backup_missing',
+  'backup_unreadable',
+];
+
+/**
+ * A built definition in the form a read of the engine gives back once the engine stored
+ * exactly that: through the XML that is sent and the read side's converter.
+ */
+function readForm(definition: string, revision: number): string {
+  return definitionXmlToJson(
+    definitionWriteXml('update-channel', definition, {
+      maxBytes: BACKUP_LIMITS.maxDefinitionBytes,
+      revision,
+    }),
+    Number.MAX_SAFE_INTEGER,
+  );
+}
+
+/**
+ * Every certificate a change names, against the stores as just read: the alias holds that
+ * fingerprint in the right store (local for one the connector presents, trusted for one it
+ * trusts), a presented one with a key the gateway can parse, each valid now. The same
+ * reasons, in the same order, as the hub's check of M16. Returns what the rules of the
+ * checks need to know about trust.
+ */
+function checkNamed(
+  stores: KeyedStores,
+  change: CertAssignChange,
+  now: number,
+  step: AnyStep,
+): TlsTrustFacts {
+  const selfSigned = (entry: KeyedStoreEntry): boolean =>
+    certificateFields(entry.certificate.match(CERTIFICATE)?.[0] ?? '')?.self_signed === true;
+  const find = (store: 'local' | 'trusted', ref: { alias: string; fingerprint: string }) => {
+    const held = stores[store].filter((one) => one.alias === ref.alias);
+    if (held.length === 0) throw new Stop('certificate_not_found', step);
+    const found = held.find((one) => printsOf(one.certificate)?.[0] === ref.fingerprint);
+    if (found === undefined) throw new Stop('fingerprint_mismatch', step);
+    if (store === 'local' && keyOf(found.key) === undefined) {
+      throw new Stop('no_private_key', step);
+    }
+    // A certificate whose validity cannot be read is not known to be valid.
+    const fields = certificateFields(found.certificate.match(CERTIFICATE)?.[0] ?? '');
+    if (fields === undefined || fields.not_before === null || now < fields.not_before) {
+      throw new Stop('certificate_not_yet_valid', step);
+    }
+    if (fields.not_after === null || now > fields.not_after) {
+      throw new Stop('certificate_expired', step);
+    }
+    return fields.self_signed;
+  };
+  for (const presented of [change.server_certificate, change.client_certificate]) {
+    if (presented !== undefined) find('local', presented);
+  }
+  const named = (change.trusted_certificates ?? []).map((ref) => find('trusted', ref));
+  return {
+    namedSelfSigned: named,
+    trustedSelfSigned: (alias) =>
+      stores.trusted.some((one) => one.alias === alias && selfSigned(one)),
+  };
+}
 
 interface Plan {
   channelId: string;
@@ -652,6 +765,10 @@ export class CertInstaller {
       return 'retry';
     }
     this.#running.set(engineId, journal.command_id);
+    if (journal.kind === 'assign') {
+      const run: Run = { engineId, session, writer, steps, journal, sent: false };
+      return this.#recoverAssign(run, journal);
+    }
     const created = journal.kind === 'create';
     const args = {
       renewal_id: journal.renewal_id,
@@ -929,6 +1046,618 @@ export class CertInstaller {
       : { status: 'failed', reason: reason ?? 'rollback_failed', data };
   }
 
+  // --- an assignment (M29 C3b) ---------------------------------------------------------------
+
+  /**
+   * M29 C3b: writes the TLS settings of ONE connector of ONE channel, redeploys the channel
+   * when it was deployed, brings it back to the state it had and checks the result:
+   * pre-check > back up > re-read > build > write > read back > redeploy > verify. Before
+   * the PUT every failure ends `failed`; from the PUT on it is rolled back by
+   * `#rollBackAssign`. The PUT is the one of `channel.update` (`runDefinitionUpdate`): the
+   * revision is read first, another one sends nothing, one PUT, never retried.
+   *
+   * Nothing of a definition leaves this function but into the sealed copy: the answer, the
+   * journal and the log carry ids, fixed words, fingerprints and a revision.
+   */
+  async assign(
+    engineId: string,
+    command: { id: string; deadline: number },
+    args: CertAssignArgs,
+  ): Promise<Outcome> {
+    const steps = new Steps(this.#deps.now);
+    const copies = this.#deps.assignBackups;
+    if (copies === undefined) return { status: 'refused', reason: 'tool_not_allowed' };
+    if (this.busy(engineId) !== undefined) return { status: 'refused', reason: 'renewal_running' };
+    this.#running.set(engineId, command.id);
+    const facts: AssignFacts = {
+      state: undefined,
+      check: null,
+      before: 'not_probed',
+      after: 'not_probed',
+      revisionAfter: null,
+    };
+    const session = this.#deps.session(engineId);
+    const writer = this.#deps.writer(engineId);
+    if (session === undefined || writer === undefined) {
+      return this.#answerAssign('failed', 'engine_unreachable', steps, facts);
+    }
+    const run: Run = { engineId, session, writer, steps, journal: undefined, sent: false };
+    const channelId = args.channel_id;
+    const tls = certAssignTls(args.meta_data_id, args.change);
+    const assigned = args.change.server_certificate?.fingerprint ?? null;
+    let backup: AssignBackup | undefined;
+    let wrote = false;
+    let unsettled = false;
+    try {
+      this.#timeLeft(command.deadline, WRITE_MIN_LEFT_MS, 'time_short', 'precheck');
+      // 1. Pre-check: nothing is written.
+      const version = await this.#deps.pluginVersion(session).catch(() => null);
+      if (version === null) throw new Stop('plugin_missing', 'precheck');
+      const at = await this.#assignState(session, channelId, 'precheck');
+      facts.state = at.state;
+      const connector = at.facts.connectors.find((one) => one.metaDataId === args.meta_data_id);
+      const first = await this.#definition(session, channelId, 'precheck');
+      if (first.revision !== args.expected_revision) throw new Stop('channel_changed', 'precheck');
+      const plan = this.#tlsPlan(first.definition, tls, 'precheck');
+      if (plan.current.digest !== args.settings_digest) {
+        throw new Stop('channel_changed', 'precheck');
+      }
+      const stores = await this.#read(session, 'precheck');
+      const trust = checkNamed(stores, args.change, this.#deps.now(), 'precheck');
+      const rule = tlsAssignmentRule(plan, tls, trust);
+      if (rule !== undefined) throw new Stop(rule, 'precheck');
+      // A started listener that can be probed is probed before the change.
+      const target =
+        at.state === 'STARTED' &&
+        this.#deps.probeEnabled() &&
+        connector?.kind === 'listener' &&
+        connector.host !== null &&
+        connector.port !== null
+          ? { host: connector.host, port: connector.port }
+          : undefined;
+      if (target !== undefined) {
+        facts.before =
+          (await this.#deps.probe(target.host, target.port).catch(() => null)) ?? 'none';
+      }
+      steps.add('precheck', 'ok');
+
+      // 2. The gateway's own copy of the definition, sealed.
+      backup = {
+        assignment_id: args.assignment_id,
+        engine_id: engineId,
+        channel_id: channelId,
+        revision: first.revision,
+        definition: first.definition,
+        tls,
+        made_at: this.#deps.now(),
+      };
+      try {
+        await copies.put(backup);
+        copies.prune(engineId, new Set([args.assignment_id]));
+      } catch {
+        throw new Stop('backup_failed', 'backup');
+      }
+      steps.add('backup', 'ok');
+
+      // 3. Re-read: the definition must be the one of the copy, and every named certificate
+      // must still be where and what it was.
+      const second = await this.#definition(session, channelId, 'reread');
+      if (
+        second.revision !== first.revision ||
+        storedDiffers('channel', first.definition, second.definition)
+      ) {
+        throw new Stop('channel_changed', 'reread');
+      }
+      try {
+        checkNamed(await this.#read(session, 'reread'), args.change, this.#deps.now(), 'reread');
+      } catch (error) {
+        if (error instanceof Stop && !away(error)) throw new Stop('store_changed', 'reread');
+        throw error;
+      }
+      steps.add('reread', 'ok');
+
+      // 4. Build from what was just read, and prove that nothing else changed.
+      let built: string;
+      let builtDigest: string;
+      try {
+        built = applyTlsAssignment(second.definition, tls);
+        builtDigest = readConnectorTls(readForm(built, second.revision), args.meta_data_id).digest;
+      } catch {
+        throw new Stop('build_failed', 'build');
+      }
+      const after = this.#tlsPlan(built, tls, 'build');
+      if (
+        !onlyTlsChanged(second.definition, built, args.meta_data_id) ||
+        JSON.stringify(after.current.settings) !==
+          JSON.stringify({ ...plan.after, configured: true })
+      ) {
+        throw new Stop('build_failed', 'build');
+      }
+      steps.add('build', 'ok');
+
+      // 5. The journal, then ONE PUT.
+      this.#timeLeft(command.deadline, WRITE_MIN_LEFT_MS, 'time_short', 'write');
+      run.journal = {
+        engine_id: engineId,
+        renewal_id: args.assignment_id,
+        command_id: command.id,
+        kind: 'assign',
+        alias:
+          args.change.server_certificate?.alias ??
+          args.change.client_certificate?.alias ??
+          args.change.trusted_certificates?.[0]?.alias ??
+          '-',
+        old_fingerprint: args.settings_digest,
+        new_fingerprint: builtDigest,
+        assign: {
+          channel_id: channelId,
+          meta_data_id: args.meta_data_id,
+          state: at.state,
+          presented_before: facts.before,
+          assigned,
+        },
+        step: 'channel_put',
+        trusted_changed: false,
+        channels:
+          at.state === 'UNDEPLOYED'
+            ? []
+            : [{ channel_id: channelId, state: at.state, redeploy_begun: false }],
+        started_at: this.#deps.now(),
+        step_at: this.#deps.now(),
+      };
+      try {
+        await this.#deps.journals.write(run.journal);
+      } catch {
+        run.journal = undefined;
+        throw new Stop('backup_failed', 'write');
+      }
+      let put: { updated: boolean };
+      try {
+        put = await runDefinitionUpdate(
+          session,
+          { kind: 'channel', id: channelId },
+          built,
+          { maxDefinitionBytes: BACKUP_LIMITS.maxDefinitionBytes },
+          second.revision,
+        );
+      } catch (error) {
+        // Sent, or not known to be unsent: the roll back reads what the engine holds.
+        wrote = true;
+        run.sent = true;
+        unsettled = true;
+        if (error instanceof RollbackError && error.code === 'stored_differs') {
+          steps.add('write', 'ok');
+          throw new Stop('readback_failed', 'readback');
+        }
+        throw new Stop('write_failed', 'write');
+      }
+      if (!put.updated) {
+        // Another revision on the engine, or the engine did not take it: nothing was written.
+        this.#deps.journals.remove(engineId);
+        run.journal = undefined;
+        throw new Stop('revision_moved', 'write');
+      }
+      wrote = true;
+      run.sent = true;
+      steps.add('write', 'ok');
+
+      // 6. Read back (the update's own read back has compared the whole definition): the
+      // connector's settings as built, and the revision the engine gave it.
+      await this.#journal(run, 'readback');
+      const third = await this.#definition(session, channelId, 'readback').catch(() => {
+        throw new Stop('readback_failed', 'readback');
+      });
+      let stored: string | undefined;
+      try {
+        stored = readConnectorTls(third.definition, args.meta_data_id).digest;
+      } catch {
+        stored = undefined;
+      }
+      if (stored !== builtDigest) throw new Stop('readback_failed', 'readback');
+      facts.revisionAfter = third.revision;
+      steps.add('readback', 'ok');
+
+      if (at.state === 'UNDEPLOYED') {
+        // Saved, and not deployed: a channel nobody deployed is not deployed by this.
+        steps.add('redeploy', 'skipped');
+        steps.add('verify', 'skipped');
+        facts.check = 'not_deployed';
+        this.#deps.log.info('certificate.assigned', {
+          engine_id: engineId,
+          assignment_id: args.assignment_id,
+          check: facts.check,
+        });
+        return this.#answerAssign('saved_not_deployed', null, steps, facts);
+      }
+
+      // 7. Redeploy, back to the state it had. This command's own save is the one revision
+      // above the deployed one; another saved change must not go live with it.
+      await this.#journal(run, 'redeploy');
+      this.#timeLeft(command.deadline, FORWARD_STOP_MS, 'redeploy_failed', 'redeploy');
+      const plain = { channelId, state: at.state, facts: at.facts };
+      const done = await this.#redeploy(
+        run,
+        plain,
+        'redeploy_failed',
+        'redeploy',
+        true,
+        undefined,
+        1,
+      );
+      if (done === 'changes') throw new Stop('changes_not_deployed', 'redeploy');
+      if (done === 'undeployed') throw new Stop('redeploy_failed', 'redeploy');
+      steps.add('redeploy', 'ok');
+
+      // 8. Check. A listener that was probed must present the assigned certificate; a
+      // sender, and a listener that cannot be probed, is watched as the installer watches.
+      await this.#journal(run, 'verify');
+      const stopAt = command.deadline - FORWARD_STOP_MS;
+      if (target !== undefined && assigned !== null) {
+        const until = Date.now() + this.#timing.listenerMs;
+        for (;;) {
+          const print = await this.#deps.probe(target.host, target.port).catch(() => null);
+          facts.after = print ?? 'none';
+          if (print === assigned) break;
+          if (Date.now() >= until || this.#deps.now() >= stopAt) {
+            steps.add('verify', 'failed');
+            throw new Stop('verify_failed', 'verify');
+          }
+          await this.#sleep(this.#timing.pollMs);
+        }
+        steps.add('verify', 'ok');
+        facts.check = 'presented';
+      } else {
+        const one = {
+          channelId,
+          state: at.state,
+          facts: {
+            initialState: at.facts.initialState,
+            // Watched, never probed: the connector as a sender, whatever it is.
+            connectors:
+              connector === undefined || connector.kind === 'other'
+                ? []
+                : [{ ...connector, kind: 'sender' as const, host: null, port: null }],
+          },
+        };
+        const print = { old_fingerprint: '', new_fingerprint: '' };
+        const verified = await this.#verify(run, [one], new Map(), print, stopAt);
+        steps.add('verify', verified);
+        if (verified === 'failed') throw new Stop('verify_failed', 'verify');
+        facts.check = 'not_probed';
+      }
+    } catch (error) {
+      const order = ['write', 'readback', 'redeploy', 'verify'] as const;
+      const done = order.filter((code) => steps.rows.some((one) => one.code === code)).length;
+      const at = order[Math.min(done, order.length - 1)] as (typeof order)[number];
+      const stop =
+        error instanceof Stop
+          ? error
+          : wrote
+            ? new Stop(`${at}_failed`, at)
+            : new Stop('engine_unreachable', steps.rows.length === 0 ? 'precheck' : 'backup');
+      if (stop.step !== 'verify' || steps.rows.every((one) => one.code !== 'verify')) {
+        steps.add(stop.step, 'failed');
+      }
+      this.#deps.log.warn('certificate.assign_failed', {
+        engine_id: engineId,
+        assignment_id: args.assignment_id,
+        step: stop.step,
+        code: stop.code,
+      });
+      if (!wrote || backup === undefined || run.journal === undefined) {
+        return this.#answerAssign('failed', stop.code, steps, facts);
+      }
+      const back = await this.#rollBackAssign(run, backup, { mode: 'automatic', unsettled });
+      if (back !== undefined && back !== 'retry') {
+        this.#hold(args.assignment_id, true, true);
+        return this.#answerAssign('rollback_failed', back.code, steps, facts);
+      }
+      return this.#answerAssign('rolled_back', stop.code, steps, facts);
+    }
+    this.#deps.log.info('certificate.assigned', {
+      engine_id: engineId,
+      assignment_id: args.assignment_id,
+      check: facts.check,
+    });
+    return this.#answerAssign('assigned', null, steps, facts);
+  }
+
+  /** At start: the unfinished assignment of one engine is rolled back and answered. */
+  async #recoverAssign(
+    run: Run,
+    journal: InstallJournal,
+  ): Promise<{ commandId: string; outcome: Outcome } | 'retry'> {
+    const { engineId, steps } = run;
+    const told = journal.assign;
+    const facts: AssignFacts = {
+      state: told?.state,
+      check: null,
+      before: told?.presented_before ?? 'not_probed',
+      after: 'not_probed',
+      revisionAfter: null,
+    };
+    const backup =
+      this.#deps.assignBackups === undefined
+        ? 'missing'
+        : await this.#deps.assignBackups.get(engineId, journal.renewal_id);
+    let failed: RollBackEnd;
+    if (backup === 'missing' || backup === 'unreadable' || told === undefined) {
+      steps.add('rollback', 'failed');
+      failed = { code: backup === 'missing' ? 'backup_missing' : 'backup_unreadable', wrote: true };
+    } else {
+      failed = await this.#rollBackAssign(run, backup, { mode: 'recovery' });
+    }
+    if (failed === 'retry') {
+      this.#running.delete(engineId);
+      return 'retry';
+    }
+    this.#deps.log.warn('certificate.assign_recovered', {
+      engine_id: engineId,
+      assignment_id: journal.renewal_id,
+      code: failed === undefined ? 'rolled_back' : failed.code,
+    });
+    if (failed !== undefined) this.#hold(journal.renewal_id, true, true);
+    const outcome =
+      failed !== undefined
+        ? this.#answerAssign('rollback_failed', failed.code, steps, facts)
+        : this.#answerAssign('rolled_back', 'interrupted', steps, facts);
+    return { commandId: journal.command_id, outcome };
+  }
+
+  /** The answer of an assignment: a status, a fixed code, step rows and fixed words. */
+  #answerAssign(
+    status: CertAssignAnswer['status'],
+    code: AnyCode | null,
+    steps: Steps,
+    facts: AssignFacts,
+  ): Outcome {
+    const known = (CERT_ASSIGN_ANSWER_CODES as readonly string[]).includes(code ?? '');
+    const reason: CertAssignAnswerCode | null =
+      code === null
+        ? null
+        : status === 'rollback_failed'
+          ? ASSIGN_ROLLBACK_CODES.includes(code)
+            ? (code as CertAssignAnswerCode)
+            : 'rollback_failed'
+          : known
+            ? (code as CertAssignAnswerCode)
+            : status === 'failed'
+              ? 'engine_unreachable'
+              : 'rollback_failed';
+    const data: CertAssignAnswer = {
+      status,
+      reason_code: reason,
+      steps: steps.rows as CertAssignAnswer['steps'],
+      channel_state: facts.state === undefined ? null : STATE_WORD[facts.state],
+      check: facts.check,
+      presented_before: facts.before,
+      presented_after: facts.after,
+      revision_after: facts.revisionAfter,
+    };
+    return (status === 'assigned' || status === 'saved_not_deployed') && reason === null
+      ? { status: 'ok', data }
+      : { status: 'failed', reason: reason ?? 'rollback_failed', data };
+  }
+
+  /** One channel's definition and revision, whole, into the caller's memory only. */
+  async #definition(
+    session: EngineSession,
+    channelId: string,
+    step: AnyStep,
+  ): Promise<{ revision: number; definition: string }> {
+    let answer: { revision: number | null; definition: string };
+    try {
+      answer = await runBackup(
+        session,
+        'backup.channel',
+        { channel_id: channelId },
+        { maxDefinitionBytes: BACKUP_LIMITS.maxDefinitionBytes },
+      );
+    } catch (error) {
+      const code = error instanceof ReadError ? error.code : 'engine_error';
+      if (code === 'not_found') throw new Stop('channel_unknown', step);
+      if (code === 'engine_error') throw new Stop('engine_unreachable', step);
+      throw new Stop('definition_unreadable', step);
+    }
+    if (answer.revision === null) throw new Stop('definition_unreadable', step);
+    return { revision: answer.revision, definition: answer.definition };
+  }
+
+  /** The plan of an assignment on a definition, with the editor's fixed codes as stops. */
+  #tlsPlan(
+    definition: string,
+    tls: ReturnType<typeof certAssignTls>,
+    step: AnyStep,
+  ): ReturnType<typeof planTlsAssignment> {
+    try {
+      return planTlsAssignment(definition, tls);
+    } catch (error) {
+      const code = error instanceof EditError ? error.code : 'bad_definition';
+      if (
+        code === 'connector_not_found' ||
+        code === 'connector_not_supported' ||
+        code === 'wrong_side' ||
+        code === 'tls_settings_unknown'
+      ) {
+        throw new Stop(code, step);
+      }
+      throw new Stop('definition_unreadable', step);
+    }
+  }
+
+  /**
+   * The channel's state before an assignment, with the refusals of an install's plan: a
+   * channel between two states is waited for; saved changes that are not deployed, and a
+   * channel a redeploy would start, refuse. A channel that is not deployed stays so.
+   */
+  async #assignState(
+    session: EngineSession,
+    channelId: string,
+    step: AnyStep,
+  ): Promise<{ state: Deployed | 'UNDEPLOYED'; facts: InstallChannelFacts }> {
+    let status = await session.channelStatus(channelId);
+    const until = Date.now() + this.#timing.transitionMs;
+    while (
+      status !== undefined &&
+      status.state !== 'UNDEPLOYED' &&
+      !DEPLOYED.includes(status.state)
+    ) {
+      if (Date.now() >= until) throw new Stop('channel_would_start', step);
+      await this.#sleep(this.#timing.pollMs);
+      status = await session.channelStatus(channelId);
+    }
+    const facts = await this.#deps.channelFacts(session, channelId);
+    if (status === undefined || status.state === 'UNDEPLOYED') {
+      return { state: 'UNDEPLOYED', facts };
+    }
+    if (status.deployedRevisionDelta !== 0 || status.codeTemplatesChanged === true) {
+      throw new Stop('changes_not_deployed', step);
+    }
+    const state = status.state as Deployed;
+    const initial = facts.initialState;
+    const stopped = status.connectors.filter((one) => one.state === 'STOPPED');
+    const wouldStart =
+      (state === 'STOPPED' && initial !== 'STOPPED') ||
+      (state === 'PAUSED' && initial !== 'PAUSED') ||
+      (state === 'STARTED' && stopped.length > 0) ||
+      (state === 'PAUSED' && stopped.some((one) => one.metaDataId !== 0));
+    if (wouldStart) throw new Stop('channel_would_start', step);
+    return { state, facts };
+  }
+
+  /**
+   * The roll back of an assignment. The definition on the engine is read (after an unclear
+   * PUT, and at start right after one, until it has stayed the same for `settleMs`). Equal
+   * to the copy: nothing is put. Equal to what this assignment built: the copy is PUT once,
+   * with the revision just read. Anything else is somebody's save after this command's
+   * PUT and is never overwritten. Then the channel is redeployed to the state it had when
+   * the forward part had begun to redeploy it, and a listener probed before must present
+   * what it presented then. Only reading is repeated; never cut off by the deadline.
+   */
+  async #rollBackAssign(
+    run: Run,
+    backup: AssignBackup,
+    how: { mode: 'automatic'; unsettled: boolean } | { mode: 'recovery' },
+  ): Promise<RollBackEnd> {
+    const { session, steps, engineId } = run;
+    const patienceUntil = Date.now() + this.#timing.patienceMs;
+    const read: Patient = async (call) => {
+      let wait = this.#timing.pollMs;
+      for (;;) {
+        try {
+          return await call();
+        } catch (error) {
+          if (!away(error)) throw error;
+          if (how.mode === 'recovery' && !run.sent) throw new Retry();
+          if (Date.now() >= patienceUntil) throw error;
+          await this.#sleep(wait);
+          wait = Math.min(wait * 2, 30_000);
+        }
+      }
+    };
+    const channelId = backup.channel_id;
+    const definition = async (settle: boolean) => {
+      const once = () => read(() => this.#definition(session, channelId, 'rollback'));
+      let last = await once();
+      if (!settle) return last;
+      let since = Date.now();
+      while (Date.now() - since < this.#timing.settleMs) {
+        if (Date.now() >= patienceUntil) throw new Stop('rollback_failed', 'rollback');
+        await this.#sleep(Math.min(this.#timing.pollMs, this.#timing.settleMs));
+        const next = await once();
+        if (next.revision !== last.revision || next.definition !== last.definition) {
+          since = Date.now();
+        }
+        last = next;
+      }
+      return last;
+    };
+    try {
+      const at = run.journal;
+      const unsettled =
+        how.mode === 'automatic'
+          ? how.unsettled
+          : at !== undefined &&
+            (at.step === 'channel_put' || at.step === 'rollback') &&
+            (at.step_at === undefined || this.#deps.now() - at.step_at < RECENT_PUT_MS);
+      if (how.mode === 'automatic') await this.#journalQuiet(run, 'rollback');
+      const now = await definition(unsettled);
+      const built = readForm(applyTlsAssignment(backup.definition, backup.tls), backup.revision);
+      if (storedDiffers('channel', backup.definition, now.definition)) {
+        if (storedDiffers('channel', built, now.definition)) {
+          throw new Stop('channel_changed_by_other', 'rollback');
+        }
+        if (how.mode === 'recovery') await this.#journalQuiet(run, 'rollback');
+        run.sent = true;
+        let put: { updated: boolean } | undefined;
+        try {
+          put = await runDefinitionUpdate(
+            session,
+            { kind: 'channel', id: channelId },
+            backup.definition,
+            { maxDefinitionBytes: BACKUP_LIMITS.maxDefinitionBytes },
+            now.revision,
+          );
+        } catch {
+          put = undefined;
+        }
+        // The engine's revision moved between the read and the PUT: somebody saved.
+        if (put?.updated === false) throw new Stop('channel_changed_by_other', 'rollback');
+        if (put === undefined) {
+          // No clear answer: what the engine holds once it has settled decides.
+          const got = await definition(true);
+          if (storedDiffers('channel', backup.definition, got.definition)) {
+            throw new Stop('rollback_failed', 'rollback');
+          }
+        }
+      }
+      // The channel is redeployed only when the forward part had begun to: otherwise the
+      // deployed channel never ran the new settings.
+      const begun = (at?.channels ?? []).find((one) => one.redeploy_begun);
+      if (begun !== undefined) {
+        const plan = { channelId, state: begun.state };
+        const done = await this.#redeploy(run, plan, 'rollback_failed', 'rollback', false, read, 2);
+        if (done === 'changes') throw new Stop('changes_not_deployed', 'rollback');
+        const told = at?.assign;
+        if (done === 'done' && told !== undefined && this.#deps.probeEnabled()) {
+          const before = told.presented_before;
+          const facts = await read(() => this.#deps.channelFacts(session, channelId));
+          const one = facts.connectors.find((c) => c.metaDataId === told.meta_data_id);
+          if (
+            before !== 'not_probed' &&
+            one?.kind === 'listener' &&
+            one.host !== null &&
+            one.port !== null
+          ) {
+            const until = Date.now() + this.#timing.listenerMs;
+            for (;;) {
+              const print = await this.#deps.probe(one.host, one.port).catch(() => null);
+              const fits =
+                before === 'none'
+                  ? told.assigned === null || print !== told.assigned
+                  : print === before;
+              if (fits) break;
+              if (Date.now() >= until) throw new Stop('rollback_failed', 'rollback');
+              await this.#sleep(this.#timing.pollMs);
+            }
+          }
+        }
+      }
+      steps.add('rollback', 'ok');
+      return undefined;
+    } catch (error) {
+      if (error instanceof Retry) return 'retry';
+      steps.add('rollback', 'failed');
+      const code = error instanceof Stop ? error.code : 'rollback_failed';
+      this.#deps.log.error('certificate.assign_rollback_failed', {
+        engine_id: engineId,
+        assignment_id: backup.assignment_id,
+        code,
+      });
+      return { code, wrote: true };
+    }
+  }
+
   // --- pieces ------------------------------------------------------------------------------
 
   #answer(
@@ -967,9 +1696,10 @@ export class CertInstaller {
   }
 
   /** Marks the backup. A failure here never replaces the answer. */
-  #hold(renewalId: string, hold: boolean): void {
+  #hold(renewalId: string, hold: boolean, assign = false): void {
     try {
-      this.#deps.backups.setHold(renewalId, hold);
+      if (assign) this.#deps.assignBackups?.setHold(renewalId, hold);
+      else this.#deps.backups.setHold(renewalId, hold);
     } catch {
       this.#deps.log.error('renewal.hold_failed', { renewal_id: renewalId });
     }
@@ -1194,12 +1924,21 @@ export class CertInstaller {
     step: CertRenewalStepCode,
     journaled: boolean,
     read: Patient = (call) => call(),
+    /**
+     * M29 C3b: how many saved revisions above the deployed one are this command's own (its
+     * PUT, and the PUT of its roll back). 0 everywhere else: any saved change refuses.
+     */
+    ownSaves = 0,
   ): Promise<'done' | 'undeployed' | 'changes'> {
     const { session } = run;
     const id = plan.channelId;
     const status = await read(() => session.channelStatus(id));
     if (status === undefined || status.state === 'UNDEPLOYED') return 'undeployed';
-    if (status.deployedRevisionDelta !== 0 || status.codeTemplatesChanged === true) {
+    const delta = status.deployedRevisionDelta;
+    if (
+      (delta !== 0 && !(delta > 0 && delta <= ownSaves)) ||
+      status.codeTemplatesChanged === true
+    ) {
       return 'changes';
     }
     if (journaled && run.journal !== undefined) {

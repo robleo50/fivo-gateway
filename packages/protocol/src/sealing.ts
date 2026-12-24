@@ -59,6 +59,12 @@ export const CERT_RENEWAL_SEAL_PURPOSE = 'fivo.certificate-renewal.v1';
  */
 export const CERT_STORE_BACKUP_SEAL_PURPOSE = 'fivo.certificate-store-backup.v1';
 export const CERT_INSTALL_JOURNAL_SEAL_PURPOSE = 'fivo.certificate-install-journal.v1';
+/**
+ * M29 C3b: the gateway's sealed copy of one channel definition, made before
+ * `certificate.assign` writes it. A purpose string of its own: it opens as nothing else.
+ * `renewalId` of the binding is the assignment's id.
+ */
+export const CERT_ASSIGN_BACKUP_SEAL_PURPOSE = 'fivo.certificate-assign-backup.v1';
 
 function renewalBindingBytes(
   binding: RenewalSealBinding,
@@ -144,6 +150,26 @@ export function openStoreBackup(
   sealed: Sealed,
 ): Promise<Uint8Array> {
   const bound = renewalBindingBytes(binding, CERT_STORE_BACKUP_SEAL_PURPOSE);
+  return openBound(recipientPrivateKey, bound, sealed);
+}
+
+/** Seals the definition copy of an assignment to the gateway's own key (M29 C3b). */
+export function sealAssignBackup(
+  recipientPublicKey: Uint8Array,
+  binding: RenewalSealBinding,
+  plaintext: Uint8Array,
+): Promise<Sealed> {
+  const bound = renewalBindingBytes(binding, CERT_ASSIGN_BACKUP_SEAL_PURPOSE);
+  return sealBound(recipientPublicKey, bound, plaintext);
+}
+
+/** Opens the definition copy of an assignment. Throws SealError, one message for every cause. */
+export function openAssignBackup(
+  recipientPrivateKey: Uint8Array,
+  binding: RenewalSealBinding,
+  sealed: Sealed,
+): Promise<Uint8Array> {
+  const bound = renewalBindingBytes(binding, CERT_ASSIGN_BACKUP_SEAL_PURPOSE);
   return openBound(recipientPrivateKey, bound, sealed);
 }
 

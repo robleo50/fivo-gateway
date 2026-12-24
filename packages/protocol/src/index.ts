@@ -37,6 +37,8 @@ export * from './inventory';
 export * from './certificates';
 // M15: the renewal of an own, self-signed certificate (record, codes, schedule, commands).
 export * from './certificate-renewal';
+export * from './certificate-assign';
+export * from './certificate-assign-person';
 export * from './certificate-create';
 // M29 C1: the Certificates page and fivo_certificate_overview.
 export * from './certificate-overview';

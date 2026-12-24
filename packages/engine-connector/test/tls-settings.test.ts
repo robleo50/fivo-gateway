@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { EditError, applyChannelEdits } from '../src/edits';
-import { applyTlsAssignment, planTlsAssignment, readConnectorTls } from '../src/tls-settings';
+import {
+  applyTlsAssignment,
+  onlyTlsChanged,
+  planTlsAssignment,
+  readConnectorTls,
+  tlsAssignmentRule,
+} from '../src/tls-settings';
 import type { TlsAssignment } from '../src/tls-settings';
 
 // M16 tasks 2.4 and 2.5: one connector's TLS settings of the certificate plugin, read from and
@@ -761,5 +767,80 @@ describe('planTlsAssignment: earlier settings that are switched off (3.9)', () =
         hostnameCheckOff: true,
       }),
     ).toEqual(['subject_check']);
+  });
+});
+
+describe('tlsAssignmentRule and onlyTlsChanged (M29 C3b: one code for the hub and the gateway)', () => {
+  const trust = (named: boolean[], selfSigned: string[] = []) => ({
+    namedSelfSigned: named,
+    trustedSelfSigned: (alias: string) => selfSigned.includes(alias),
+  });
+  const rule = (shape: Shape, assignment: TlsAssignment, facts = trust([])) =>
+    tlsAssignmentRule(planTlsAssignment(text(shape), assignment), assignment, facts);
+
+  it('the rules in their order: address, checks, self-signed at hard fail, dormant, no change', () => {
+    const server: TlsAssignment = { metaDataId: 0, serverCertificate: 'made-up-a' };
+    expect(rule({}, server)).toBeUndefined();
+    expect(
+      rule(
+        {
+          source: { pluginProperties: { [BLOCK]: block({ serverCertificateAlias: 'made-up-a' }) } },
+        },
+        server,
+      ),
+    ).toBe('nothing_to_change');
+    const trusted: TlsAssignment = { metaDataId: 1, trustedCertificates: ['made-up-p'] };
+    expect(
+      rule({ dest: { host: 'http://partner.example.invalid/in' } }, trusted, trust([false])),
+    ).toBe('address_not_https');
+    // A CA-signed partner certificate at hard fail is taken; a self-signed one is not.
+    expect(rule({}, trusted, trust([false]))).toBeUndefined();
+    expect(rule({}, trusted, trust([true]))).toBe('self_signed_needs_checks_off');
+    const off: TlsAssignment = { ...trusted, revocationChecksOff: true, hostnameCheckOff: true };
+    expect(rule({}, off, trust([true]))).toBeUndefined();
+    expect(rule({}, off, trust([false]))).toBe('checks_needed');
+    expect(rule({}, { ...off, trustSystemCertificates: true }, trust([true]))).toBe(
+      'checks_needed',
+    );
+    // Checks asked off without naming what is trusted: the trusted store decides.
+    const held = {
+      dest: {
+        pluginProperties: {
+          [BLOCK]: block({
+            trustSystemTruststore: false,
+            trustedServerCertificates: { '@class': 'linked-hash-set', string: 'made-up-p' },
+          }),
+        },
+      },
+    };
+    const only: TlsAssignment = { metaDataId: 1, hostnameCheckOff: true };
+    expect(rule(held, only, trust([], ['made-up-p']))).toBeUndefined();
+    expect(rule(held, only, trust([], []))).toBe('checks_needed');
+    const dormant = {
+      source: {
+        pluginProperties: {
+          [BLOCK]: block({ isTlsManagerEnabled: false, clientAuthMode: 'REQUIRED' }),
+        },
+      },
+    };
+    expect(rule(dormant, server)).toBe('dormant_settings');
+  });
+
+  it('proves that an assignment changed nothing but the connector’s block', () => {
+    const before = text();
+    const after = applyTlsAssignment(before, { metaDataId: 0, serverCertificate: 'made-up-a' });
+    expect(onlyTlsChanged(before, after, 0)).toBe(true);
+    expect(onlyTlsChanged(before, before, 0)).toBe(true);
+    // The block of another connector, a script, a password, another plugin's entry: not this.
+    expect(onlyTlsChanged(before, after, 1)).toBe(false);
+    for (const [from, to] of [
+      [SCRIPT, '// made-up other script'],
+      [PASS_B, 'made-up-other-pass'],
+      ['"name":"Dest"', '"name":"Dest 2"'],
+    ] as const) {
+      expect(onlyTlsChanged(before, after.replace(from, to), 0)).toBe(false);
+    }
+    expect(onlyTlsChanged(before, 'not json', 0)).toBe(false);
+    expect(onlyTlsChanged(before, after, 9)).toBe(false);
   });
 });

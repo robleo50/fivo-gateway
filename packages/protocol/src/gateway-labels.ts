@@ -132,13 +132,20 @@ export const GATEWAY_FEATURE_MINIMUMS = [
    * release the M30 gate of L1 publishes (the newest public tag before it is gateway-v0.1.40).
    */
   { feature: 'agent_data_filter', version: '0.1.41' },
+  /**
+   * Runs `certificate.assign` (M29 C3b: a person assigns a certificate to a connector, with
+   * redeploy, check and roll back in one command): gateway-v0.1.42, the release the M29 gate
+   * of C3b publishes (the newest public tag before it is gateway-v0.1.41). Below it the hub
+   * never sends the command.
+   */
+  { feature: 'cert_assign', version: '0.1.42' },
 ] as const satisfies readonly { feature: string; version: string }[];
 
 /**
  * Features whose minimum is a placeholder until their release is published. They are in
  * the list above, so the hub can ask for them by name, but they are kept out of the
  * `below_minimum` label: a version no gateway has would label every linked gateway.
- * Empty since the M30 gate of L1 gave `agent_data_filter` its number.
+ * Empty since the M29 gate of C3b gave `cert_assign` its number.
  */
 export const GATEWAY_FEATURES_NOT_RELEASED: readonly string[] = [];
 
