@@ -88,6 +88,11 @@ export * from './engine-backups';
 // M10 AC6b1: enable, initial state, reprocess and clear statistics (agents only).
 export * from './agent-changes';
 export * from './agent-updates';
+export * from './safe-view';
+export * from './safe-view-answer';
+export * from './safe-view-inventory';
+export * from './safe-view-sentence';
+export * from './safe-view-sets';
 export * from './channel-save';
 export * from './message-writes';
 export * from './engine-tab-save';

@@ -9,6 +9,8 @@
  * Nothing here logs, and no error carries any part of a definition or of the code: a fixed
  * code only.
  */
+import { HIDDEN_PREFIX, MASK, maskCode } from './reads/mask';
+import type { HiddenText } from './reads/mask';
 import { channelOf, locateChannelCode, templateCodeSlot } from './reads/channel';
 import { isObj, unwrap } from './reads/mirth-json';
 import type { Obj } from './reads/mirth-json';
@@ -17,6 +19,8 @@ export type EditErrorCode =
   | 'bad_definition'
   | 'edit_target_missing'
   | 'edit_target_not_code'
+  /** M30 L1: a hidden-text marker that cannot be put back. Nothing is written. */
+  | 'hidden_text_changed'
   // M16 (tls-settings.ts): one connector's TLS settings.
   | 'connector_not_found'
   | 'connector_not_supported'
@@ -38,6 +42,24 @@ export interface CodeEdit {
   code: string;
 }
 
+/**
+ * M30 L1: an agent's code with the engine's text put back at each hidden-text marker. The
+ * agent read the filter's view of the secret-masked code, so that is what is restored from;
+ * when the masked and the plain code show the same, the plain code is. A marker that cannot
+ * be put back, or a result that would hold a marker or the mask word, is never written.
+ */
+function putBack(code: string, current: unknown, hidden: HiddenText | undefined): string {
+  if (!code.includes(HIDDEN_PREFIX)) return code;
+  const plain = typeof current === 'string' ? current : '';
+  const masked = maskCode(plain).text;
+  const view = hidden?.show(plain, 'code') === hidden?.show(masked, 'code') ? plain : masked;
+  const restored = hidden?.restore(code, view, 'code');
+  if (restored === undefined || restored.includes(HIDDEN_PREFIX) || restored.includes(MASK)) {
+    throw new EditError('hidden_text_changed');
+  }
+  return restored;
+}
+
 function parse(definition: string): Obj {
   let stored: unknown;
   try {
@@ -55,7 +77,11 @@ function parse(definition: string): Obj {
  * `edit_target_not_code` when the place holds no script to replace (a mapper-style step, whose
  * code the read side only composes for display). Either way nothing is returned.
  */
-export function applyChannelEdits(definition: string, edits: readonly CodeEdit[]): string {
+export function applyChannelEdits(
+  definition: string,
+  edits: readonly CodeEdit[],
+  hidden?: HiddenText,
+): string {
   const stored = parse(definition);
   const channel = channelOf(stored);
   for (const edit of edits) {
@@ -66,16 +92,16 @@ export function applyChannelEdits(definition: string, edits: readonly CodeEdit[]
     });
     if (slot === undefined) throw new EditError('edit_target_missing');
     if (slot.write === undefined) throw new EditError('edit_target_not_code');
-    slot.write(edit.code);
+    slot.write(putBack(edit.code, slot.read(), hidden));
   }
   return JSON.stringify(stored);
 }
 
 /** The code template definition with its code replaced. Throws EditError like the above. */
-export function applyTemplateEdit(definition: string, code: string): string {
+export function applyTemplateEdit(definition: string, code: string, hidden?: HiddenText): string {
   const stored = parse(definition);
   const slot = templateCodeSlot(unwrap(stored));
   if (slot.write === undefined) throw new EditError('edit_target_not_code');
-  slot.write(code);
+  slot.write(putBack(code, slot.read(), hidden));
   return JSON.stringify(stored);
 }

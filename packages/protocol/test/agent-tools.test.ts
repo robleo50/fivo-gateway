@@ -125,8 +125,9 @@ describe('agent tools', () => {
     expect(AGENT_SERVER_INSTRUCTIONS).toBe(block);
     // "About 400 words at most" (the design's risk: every client pays for the text).
     // 425 since M18 named fivo_acknowledge_alert and the confirmed plan's steps; 445 since
-    // M15 named fivo_get_cert_renewal and fivo_plan_cert_renewal.
-    expect(AGENT_SERVER_INSTRUCTIONS.split(/\s+/).length).toBeLessThanOrEqual(445);
+    // M15 named fivo_get_cert_renewal and fivo_plan_cert_renewal; 495 since M30 L1 explained the marker
+    // of hidden text.
+    expect(AGENT_SERVER_INSTRUCTIONS.split(/\s+/).length).toBeLessThanOrEqual(495);
   });
 
   it('the server instructions describe both groups and are not the read-only text', () => {

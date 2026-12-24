@@ -15,6 +15,27 @@
  */
 export const MASK = '***masked***';
 
+/**
+ * M30 L1: how every hidden-text marker of the agent data filter starts. The same as
+ * @fivo/protocol HIDDEN_PREFIX (this package does not depend on it; a test compares them).
+ * Nothing here ever writes a text that holds it to an engine.
+ */
+export const HIDDEN_PREFIX = '[[hidden:';
+
+/**
+ * M30 L1: the agent data filter, handed in by the caller (the gateway, the hub). `restore`
+ * puts the engine's text back at each marker of an agent's text, given the view the read
+ * filtered, and answers undefined when it cannot; `show` is the filter itself.
+ */
+export interface HiddenText {
+  restore: (
+    edited: string,
+    view: string,
+    kind: 'code' | 'text' | 'name' | 'label',
+  ) => string | undefined;
+  show: (text: string, kind: 'code' | 'text' | 'name' | 'label') => string;
+}
+
 const SECRET_NAME =
   /(?:pass(?:word|wd|phrase)?|pwd|secret|token|api[_-]?key|apikey|auth(?:orization)?|credential|private[_-]?key|access[_-]?key|client[_-]?secret|bearer|sas|signature)/i;
 

@@ -24,7 +24,8 @@
  * answer: a fixed code only.
  */
 import { createHash } from 'node:crypto';
-import { MASK, maskCode, maskText } from './reads/mask';
+import { HIDDEN_PREFIX, MASK, maskCode, maskText } from './reads/mask';
+import type { HiddenText } from './reads/mask';
 import { fetchDefinition } from './reads/definition-read';
 import { ReadError } from './reads/errors';
 import { isObj, mapEntries, obj } from './reads/mirth-json';
@@ -66,6 +67,8 @@ export type SettingsErrorCode =
   | 'not_found'
   | 'engine_error'
   | 'placeholder_unknown'
+  /** M30 L1: a hidden-text marker that cannot be put back. Nothing was sent. */
+  | 'hidden_text_changed'
   /** M20: a script, a value or a comment holds a character XML 1.0 forbids. Nothing was sent. */
   | 'forbidden_character'
   /** M20: the engine took the write, and the read after it shows something else. */
@@ -144,10 +147,16 @@ export function settingsSha256(kind: SettingsKind, definition: string): string {
  * kept only when it is exactly what the read showed of the engine's script (maskCode of
  * it), and then the engine's own script is written. Anything else: `placeholder_unknown`.
  */
-export function restoreGlobalScripts(next: ScriptSet, current: ScriptSet): ScriptSet {
+export function restoreGlobalScripts(
+  next: ScriptSet,
+  current: ScriptSet,
+  hidden?: HiddenText,
+): ScriptSet {
   return Object.fromEntries(
     NAMES.map((name) => {
-      const code = next[name];
+      // M30 L1: first the hidden-text markers, from the view the read filtered (the masked
+      // code). One that cannot be put back refuses the whole write.
+      const code = unhide(next[name], maskCode(current[name]).text, 'code', hidden);
       if (!code.includes(MASK)) return [name, code];
       if (maskCode(current[name]).text !== code) throw new SettingsError('placeholder_unknown');
       return [name, current[name]];
@@ -165,12 +174,24 @@ export function restoreGlobalScripts(next: ScriptSet, current: ScriptSet): Scrip
 export function restoreConfigurationMap(
   next: readonly MapEntry[],
   current: readonly MapEntry[],
+  hidden?: HiddenText,
 ): MapEntry[] {
   const known = new Map(current.map((entry) => [entry.key, entry]));
   return next.map((entry) => {
-    const was = known.get(entry.key);
+    // M30 L1: a key the read showed with a marker is the one engine key that shows so; a
+    // value never holds a marker (a value is never read out); a comment is put back from the
+    // view the read filtered.
+    let key = entry.key;
+    if (key.includes(HIDDEN_PREFIX)) {
+      const same = current.filter((other) => hidden?.show(other.key, 'label') === key);
+      if (same.length !== 1 || same[0] === undefined)
+        throw new SettingsError('hidden_text_changed');
+      key = same[0].key;
+    }
+    if (entry.value.includes(HIDDEN_PREFIX)) throw new SettingsError('hidden_text_changed');
+    const was = known.get(key);
     let value = entry.value;
-    let comment = entry.comment;
+    let comment = unhide(entry.comment, maskText(was?.comment ?? '').text, 'text', hidden);
     if (value === MASK) {
       if (was === undefined || was.value === '') throw new SettingsError('placeholder_unknown');
       value = was.value;
@@ -183,8 +204,23 @@ export function restoreConfigurationMap(
       }
       comment = was.comment;
     }
-    return { key: entry.key, value, comment };
+    return { key, value, comment };
   });
+}
+
+/** M30 L1: `text` with every hidden-text marker put back from `view`, or the refusal. */
+function unhide(
+  text: string,
+  view: string,
+  kind: 'code' | 'text',
+  hidden: HiddenText | undefined,
+): string {
+  if (!text.includes(HIDDEN_PREFIX)) return text;
+  const restored = hidden?.restore(text, view, kind);
+  if (restored === undefined || restored.includes(HIDDEN_PREFIX)) {
+    throw new SettingsError('hidden_text_changed');
+  }
+  return restored;
 }
 
 /** The PUT body of the four scripts, in the shape the engine's GET answers. */
@@ -341,6 +377,8 @@ export async function runSettingsUpdate(
   update: SettingsUpdate,
   expected: { sha256: string; viewSha256: string },
   limits: SettingsLimits,
+  /** M30 L1: the agent data filter; without it a text that holds a marker is refused. */
+  hidden?: HiddenText,
 ): Promise<SettingsWriteAnswer> {
   const kind = update.kind;
   const before = await readSettings(transport, kind, limits);
@@ -354,7 +392,7 @@ export async function runSettingsUpdate(
     ) {
       return { updated: false };
     }
-    body = globalScriptsBody(restoreGlobalScripts(update.scripts, current));
+    body = globalScriptsBody(restoreGlobalScripts(update.scripts, current, hidden));
   } else {
     const current = parseConfigurationMap(parsed);
     if (
@@ -363,7 +401,7 @@ export async function runSettingsUpdate(
     ) {
       return { updated: false };
     }
-    body = configurationMapBody(restoreConfigurationMap(update.entries, current));
+    body = configurationMapBody(restoreConfigurationMap(update.entries, current, hidden));
   }
   const sent = await put(transport, kind, body, limits);
   return { updated: true, viewSha256: await readBack(transport, kind, sent, limits) };

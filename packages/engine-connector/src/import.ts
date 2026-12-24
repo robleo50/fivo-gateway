@@ -18,7 +18,7 @@ import { BACKUP_CATALOGUE, READ_CALLS } from './read-calls';
 import { channelCodePieces, channelOf } from './reads/channel';
 import type { CodePiece } from './reads/channel';
 import { DEFINITION_MASK } from './reads/definition';
-import { MASK } from './reads/mask';
+import { HIDDEN_PREFIX, MASK } from './reads/mask';
 import { isObj, str } from './reads/mirth-json';
 import { ReadError } from './reads/run';
 import type { ReadTransport } from './reads/run';
@@ -138,6 +138,8 @@ export async function runChannelImport(
     facts.problem !== undefined ||
     facts.id !== id ||
     definition.includes(MASK) ||
+    // M30 L1: nor one that holds a hidden-text marker of the agent data filter.
+    definition.includes(HIDDEN_PREFIX) ||
     // M20 U5a: the definition read's mask word too.
     definition.includes(DEFINITION_MASK)
   ) {

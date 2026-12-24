@@ -123,13 +123,22 @@ export const GATEWAY_FEATURE_MINIMUMS = [
    * public tag before it is gateway-v0.1.39). Below it the hub never sends the command.
    */
   { feature: 'cert_create', version: '0.1.40' },
+  /**
+   * M30 L1: runs the agent data filter (safe-view.ts) on every read an agent issued, before
+   * the answer leaves the customer network, and puts hidden text back on an agent's save of
+   * the global scripts and the configuration map. Below it the hub sends no agent's read whose
+   * answer holds free text (`gateway_too_old`): the api's own filter would hide the text from
+   * the agent, but it would have left the customer network unfiltered. gateway-v0.1.41, the
+   * release the M30 gate of L1 publishes (the newest public tag before it is gateway-v0.1.40).
+   */
+  { feature: 'agent_data_filter', version: '0.1.41' },
 ] as const satisfies readonly { feature: string; version: string }[];
 
 /**
  * Features whose minimum is a placeholder until their release is published. They are in
  * the list above, so the hub can ask for them by name, but they are kept out of the
  * `below_minimum` label: a version no gateway has would label every linked gateway.
- * None waits now.
+ * Empty since the M30 gate of L1 gave `agent_data_filter` its number.
  */
 export const GATEWAY_FEATURES_NOT_RELEASED: readonly string[] = [];
 

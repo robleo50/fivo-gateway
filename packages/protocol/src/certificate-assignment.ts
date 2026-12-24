@@ -202,6 +202,12 @@ export const ASSIGN_REFUSALS = {
     'An alias cannot be shown to a person: it must be plain text of at most 100 characters ' +
     '(letters, digits, spaces and . _ @ # + ( ) * = / -) that does not look like a secret. ' +
     'A person must rename the certificate in the engine first.',
+  /** M30 L1: the alias as an agent read it holds a hidden-text marker. */
+  alias_hidden:
+    'A named alias holds hidden text ([[hidden:...]]): Fivo hides part of this certificate’s ' +
+    'alias from an agent, so an agent cannot name it and Fivo never matches a certificate by a ' +
+    'hidden alias. A person assigns this certificate in the engine, or renames it there ' +
+    'first. Nothing was asked of a person and nothing was changed.',
   certificate_work_open:
     'A certificate install, roll back or gateway update is open on this engine; try again ' +
     'when it has ended.',

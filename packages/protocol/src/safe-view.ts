@@ -1,0 +1,1221 @@
+/**
+ * M30 L1: the agent data filter (openspec/changes/m30-agent-data-filter). One module, used by
+ * the gateway on every live read an agent issued, before the answer leaves the customer
+ * network, and by the api on the whole answer of every tool of /mcp and /mcp/code.
+ *
+ * The rule is a list of what may be shown (Rob, 2026-12-24), never a list of what to hide:
+ *   - in code: the code itself, HL7 and FHIR paths, segment, field and message type names,
+ *     and literals and comments made only of words of the built-in list (safe-view-words.ts);
+ *     any other string literal, comment, regular expression, XML text or number of four or
+ *     more digits is replaced by a marker;
+ *   - in other free text: the words of the list stay, every other run of text is one marker.
+ * A marker gives the kind of what it hides (text, number, date, e-mail, phone) and nothing
+ * else: never a length, never a part. It is a word of its own, not the secret mask.
+ *
+ * The filter fails closed: an error, a time-out or a text over the size limit hides the whole
+ * field behind `[[hidden:unchecked]]`. It is written as one pass over the characters; the few
+ * regular expressions run on pieces of at most SAFE_VIEW_LIMITS.maxChunk characters and have
+ * no nested or overlapping repeats.
+ *
+ * A save never writes a marker to an engine: `restoreHidden` puts the engine's current text
+ * back at each marker whose line is unchanged, and says no otherwise (HIDDEN_TEXT_CHANGED).
+ */
+import { SET_KINDS, wholeValueShown } from './safe-view-sets';
+import { HL7_MESSAGE_TYPES, HL7_SEGMENTS, SAFE_WORDS } from './safe-view-words';
+
+export const HIDDEN_KINDS = ['text', 'number', 'date', 'email', 'phone', 'unchecked'] as const;
+export type HiddenKind = (typeof HIDDEN_KINDS)[number];
+
+/** Every marker starts with this; a save that holds it is restored or refused. */
+export const HIDDEN_PREFIX = '[[hidden:';
+export const hiddenMark = (kind: HiddenKind): string => `${HIDDEN_PREFIX}${kind}]]`;
+export const holdsHiddenMark = (text: string): boolean => text.includes(HIDDEN_PREFIX);
+
+/** The gateway feature (GATEWAY_FEATURE_MINIMUMS): the gateway filters an agent's reads. */
+export const AGENT_DATA_FILTER_FEATURE = 'agent_data_filter' as const;
+
+/** A save whose hidden text cannot be put back, or that puts a marker in a new place. */
+export const HIDDEN_TEXT_CHANGED = 'hidden_text_changed';
+export const HIDDEN_TEXT_CHANGED_SENTENCE =
+  'The new text holds a hidden-text marker ([[hidden:...]]) on a line that is new or changed. ' +
+  'Fivo puts hidden text back only on a line left exactly as the read showed it; nothing was saved.';
+
+/**
+ * Fivo's own sentence for the code a command ended with, chosen by the code alone: never a
+ * value of an engine or a person, so a field that holds it is `fixed`. A code is added here
+ * only with a sentence Fivo already has.
+ */
+export const RESULT_EXPLANATIONS: Readonly<Record<string, string>> = {
+  [HIDDEN_TEXT_CHANGED]: HIDDEN_TEXT_CHANGED_SENTENCE,
+};
+
+/** The sentence for the first known code in a result summary, or null. Nothing of the summary is passed on. */
+export function explanationOf(resultSummary: string | null | undefined): string | null {
+  for (const word of resultSummary?.match(/[a-z][a-z0-9_]*/g) ?? [])
+    if (Object.hasOwn(RESULT_EXPLANATIONS, word)) return RESULT_EXPLANATIONS[word] ?? null;
+  return null;
+}
+
+export const SAFE_VIEW_LIMITS = {
+  /** One field, in characters. A longer one is hidden whole. */
+  maxChars: 2_000_000,
+  /** One field, in milliseconds. */
+  maxMs: 2_000,
+  /** One run of characters without white space. A longer one is hidden. */
+  maxChunk: 256,
+} as const;
+
+/** How a field of an answer is treated (safe-view-inventory.ts names the kind of each). */
+export const SAFE_KINDS = [
+  /** Made by Fivo or the engine from a fixed set: an id, a code, a time, a digest. Shown. */
+  'fixed',
+  /** Script or template code. */
+  'code',
+  /** Free text: a description, a comment, a reason, a log line. */
+  'text',
+  /**
+   * The name a person gave to a thing Fivo or the engine manages (an organization, a facility,
+   * an agent, a gateway, an engine, a channel, a channel group, a connector, a code template,
+   * a template library, an engine alert, an extension, a certificate alias). The words are
+   * shown; only a part with the shape of a personal detail is hidden (filterName).
+   */
+  'name',
+  /**
+   * Any other short value: a map key, an event or log name, a person's name or username, a
+   * state the engine made, a product, a version. Listed words and small numbers stay.
+   */
+  'label',
+  /** A host, an address or a path: free text that may keep an IPv4 address and a port. */
+  'host',
+  /** A whole channel definition (XML). */
+  'definition',
+  /** Never shown to an agent. */
+  'opaque',
+  /**
+   * A value from a small set, or a time the engine made (safe-view-sets.ts): shown only when
+   * the whole value is on the list of its kind; anything else gets the rule of a `label`.
+   */
+  ...SET_KINDS,
+] as const;
+export type SafeKind = (typeof SAFE_KINDS)[number];
+
+/** The secret mask words: they pass, so the save paths that know them keep working. */
+const MASK_WORDS = ['***masked***', '__FIVO_MASKED__'] as const;
+
+type Piece = { keep: string } | { hide: string; kind: HiddenKind };
+
+class Out {
+  readonly pieces: Piece[] = [];
+  keep(text: string): number {
+    if (text !== '') this.pieces.push({ keep: text });
+    return this.pieces.length - 1;
+  }
+  hide(text: string, kind: HiddenKind): void {
+    if (text !== '') this.pieces.push({ hide: text, kind });
+  }
+  /** Turns a kept piece into a hidden one. */
+  retract(index: number): void {
+    const piece = this.pieces[index];
+    if (piece !== undefined && 'keep' in piece)
+      this.pieces[index] = { hide: piece.keep, kind: 'text' };
+  }
+  text(): string {
+    return this.pieces
+      .map((piece) => ('keep' in piece ? piece.keep : hiddenMark(piece.kind)))
+      .join('');
+  }
+}
+
+class TimedOut extends Error {}
+
+class Clock {
+  #steps = 0;
+  readonly #end: number;
+  readonly #now: () => number;
+  constructor(now: () => number) {
+    this.#now = now;
+    this.#end = now() + SAFE_VIEW_LIMITS.maxMs;
+  }
+  tick(): void {
+    if ((++this.#steps & 255) === 0 && this.#now() > this.#end) throw new TimedOut();
+  }
+}
+
+const isDigit = (c: string): boolean => c >= '0' && c <= '9';
+const isAscii = (c: string): boolean => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+/** A letter: ASCII, or anything outside ASCII (which is never on the list). */
+const isAlpha = (c: string): boolean => isAscii(c) || c > '\u007f';
+const isSpace = (c: string): boolean =>
+  c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\f' || c === '\v';
+/** A control character. The white space among them is taken out before this is asked. */
+const isControl = (c: string): boolean => c < ' ' || c === '\u007f';
+
+const UNSEEN = /[\p{C}\p{M}\p{N}\p{Z}]/u;
+/**
+ * Whether a text holds a character that can cut or disguise a value: a control character, an
+ * invisible format character (zero width, bidi, soft hyphen), a combining mark, a space that
+ * is not the ASCII space, or a digit or number sign outside ASCII. Letters outside ASCII are
+ * not among them.
+ */
+export function holdsDisguise(text: string): boolean {
+  for (const c of text) {
+    if (c >= ' ' && c <= '~') continue;
+    if (c <= '\u007f' || UNSEEN.test(c)) return true;
+  }
+  return false;
+}
+
+/** Words that make a small number next to them an age or a length of stay. */
+const AGE_WORDS = new Set(
+  'age aged ages year years yr yrs yo old month months mo mos day days week weeks wk wks born dob'.split(
+    ' ',
+  ),
+);
+
+const DATE_SHAPES = [
+  /^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:[T ][\d:.,+Z-]{0,24})?$/,
+  /^\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}$/,
+  /^(?:19|20)\d{6}(?:\d{2,6})?(?:[+-]\d{4})?$/,
+  /^\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d{1,6})?$/,
+];
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const IPV4 = /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?::\d{1,5})?$/;
+const HL7_PATH = /^([A-Z][A-Z0-9]{2})((?:[.-]\d{1,3}){0,4})$/;
+const HL7_TYPE = /^([A-Z]{3})(?:[\^_][A-Z]\d{2})?(?:[\^_][A-Z]{3}_[A-Z]\d{2})?$/;
+const HL7_EVENT = /^[A-Z]\d{2}$/;
+const VERSION = /^[vV]\d{1,2}(?:\.\d{1,2}){0,3}$/;
+const SMALL_VERSION = /^\d{1,2}(?:\.\d{1,2}){1,3}$/;
+const CAMEL = /[A-Z]+(?![a-z])|[A-Z]?[a-z]+/g;
+/** A date format of code: yyyyMMdd, HH:mm:ss. Groups of one repeated letter. */
+const DATE_FORMAT = /^(?:yy|yyyy|MM|dd|HH|hh|mm|ss|SSS|ZZ)+$/;
+const TRIM = new Set([
+  '"',
+  "'",
+  '(',
+  ')',
+  '[',
+  ']',
+  '{',
+  '}',
+  '<',
+  '>',
+  ',',
+  ';',
+  ':',
+  '.',
+  '!',
+  '?',
+  '=',
+  '|',
+  '*',
+  '#',
+]);
+
+type TextMode = 'text' | 'label' | 'host' | 'literal';
+/** `weak`: shown unless it stands next to something hidden or to an age word. */
+type Verdict =
+  { hidden: HiddenKind } | { weak: 'number' | 'text' } | { ok: true; ageWord?: boolean };
+
+const OK: Verdict = { ok: true };
+
+function wordAllowed(word: string, mode: TextMode): boolean {
+  const lower = word.toLowerCase();
+  if (SAFE_WORDS.has(lower)) return true;
+  if (lower.length > 3 && lower.endsWith('s') && SAFE_WORDS.has(lower.slice(0, -1))) return true;
+  return mode === 'literal' && DATE_FORMAT.test(word);
+}
+
+/** One run of characters without white space. */
+function judge(chunk: string, mode: TextMode): Verdict {
+  if (chunk.length > SAFE_VIEW_LIMITS.maxChunk) return { hidden: 'text' };
+  // Markers and mask words inside the run are taken out first: they are Fivo's own words.
+  let rest = chunk;
+  for (const word of MASK_WORDS) if (rest.includes(word)) rest = rest.split(word).join(' ');
+  for (const kind of HIDDEN_KINDS) {
+    const mark = hiddenMark(kind);
+    if (rest.includes(mark)) rest = rest.split(mark).join(' ');
+  }
+  if (rest !== chunk) {
+    let weak = false;
+    for (const part of rest.split(' ')) {
+      const verdict = judge(part, mode);
+      if ('hidden' in verdict) return verdict;
+      weak ||= 'weak' in verdict;
+    }
+    return weak ? { hidden: 'text' } : OK;
+  }
+  let from = 0;
+  let to = chunk.length;
+  while (from < to && TRIM.has(chunk.charAt(from))) from++;
+  while (to > from && TRIM.has(chunk.charAt(to - 1))) to--;
+  const core = chunk.slice(from, to);
+  if (core === '') return OK;
+
+  let digits = 0;
+  let letters = 0;
+  let others = 0;
+  for (const c of core) {
+    if (isDigit(c)) digits++;
+    else if (isAlpha(c)) letters++;
+    // A control character cuts a value in parts that each look harmless: never read through.
+    else if (isControl(c)) return { hidden: 'text' };
+    else others++;
+  }
+  // An id Fivo or the engine made: shown (it is all digits and dashes for some).
+  if (UUID.test(core)) return OK;
+  const at = core.indexOf('@');
+  if (at > 0 && at < core.length - 1 && letters > 0) return { hidden: 'email' };
+  if (digits > 0 && DATE_SHAPES.some((shape) => shape.test(core))) return { hidden: 'date' };
+  if (letters === 0 && digits > 0) {
+    if (mode === 'host' && IPV4.test(core)) return OK;
+    if (mode !== 'text' && SMALL_VERSION.test(core)) return { weak: 'number' };
+    if (digits >= 7 && digits <= 15 && (others > 0 || core.startsWith('+')))
+      return { hidden: 'phone' };
+    const small = others === 0 && digits <= (mode === 'host' ? 5 : 3);
+    return mode !== 'text' && small ? { weak: 'number' } : { hidden: 'number' };
+  }
+  const path = HL7_PATH.exec(core);
+  // Six or more digits in the run are a number cut in parts, not a path (the loop below).
+  if (path !== null && digits < 6) {
+    const segment = path[1] ?? '';
+    if (HL7_SEGMENTS.has(segment)) return OK;
+    if (segment.startsWith('Z') && (path[2] !== '' || mode === 'literal')) return OK;
+  }
+  const type = HL7_TYPE.exec(core);
+  if (type !== null && HL7_MESSAGE_TYPES.has(type[1] ?? '')) return OK;
+  if (HL7_EVENT.test(core) || VERSION.test(core)) return OK;
+
+  // Runs of letters and runs of digits; everything else only separates them.
+  let ageWord = false;
+  let single = false;
+  let hasDigits = false;
+  let digitRuns = 0;
+  let i = 0;
+  while (i < core.length) {
+    const c = core.charAt(i);
+    let j = i + 1;
+    if (isDigit(c)) {
+      while (j < core.length && isDigit(core.charAt(j))) j++;
+      if (j - i > 3) return { hidden: 'text' };
+      hasDigits = true;
+      digitRuns++;
+    } else if (isAlpha(c)) {
+      while (j < core.length && isAlpha(core.charAt(j))) j++;
+      const run = core.slice(i, j);
+      for (const c2 of run) if (!isAscii(c2)) return { hidden: 'text' };
+      if (mode === 'literal' && HL7_SEGMENTS.has(run)) {
+        i = j;
+        continue;
+      }
+      const words = wordAllowed(run, mode) ? [run] : (run.match(CAMEL) ?? []);
+      for (const word of words) {
+        if (word.length === 1) single = true;
+        else if (!wordAllowed(word, mode)) return { hidden: 'text' };
+        if (AGE_WORDS.has(word.toLowerCase())) ageWord = true;
+      }
+    } else if (c === '\\' || c === '%' || c === '&') {
+      // An escape, a percent code or an entity: an encoded value is never read through.
+      return { hidden: 'text' };
+    }
+    i = j;
+  }
+  if (hasDigits && ageWord) return { hidden: 'number' };
+  // A number of six or more digits cut in short groups by signs (123-456-789) beside a word.
+  if (digitRuns >= 2 && digits >= 6) return { hidden: 'number' };
+  if (single && letters === 1) return { weak: 'text' };
+  return ageWord ? { ok: true, ageWord: true } : OK;
+}
+
+interface Chunk {
+  from: number;
+  to: number;
+  verdict: Verdict;
+}
+
+function chunksOf(text: string, mode: TextMode, clock: Clock): Chunk[] {
+  const chunks: Chunk[] = [];
+  let i = 0;
+  while (i < text.length) {
+    clock.tick();
+    if (isSpace(text.charAt(i))) {
+      i++;
+      continue;
+    }
+    let j = i + 1;
+    while (j < text.length && !isSpace(text.charAt(j))) j++;
+    chunks.push({ from: i, to: j, verdict: judge(text.slice(i, j), mode) });
+    i = j;
+  }
+  // A weak piece (a small number, a single letter) next to a hidden one or to an age word
+  // is hidden too: forward, then backward, so a run of them goes together.
+  const settle = (at: number, neighbour: Chunk | undefined): void => {
+    const chunk = chunks[at];
+    if (chunk === undefined || !('weak' in chunk.verdict) || neighbour === undefined) return;
+    const next = neighbour.verdict;
+    if (
+      'hidden' in next ||
+      // A small number beside a single letter: a unit, an initial, a part of something cut.
+      // Or beside another number: a phone number written with spaces.
+      ('weak' in next && (next.weak !== chunk.verdict.weak || next.weak === 'number')) ||
+      ('ok' in next && next.ageWord === true && chunk.verdict.weak === 'number')
+    ) {
+      chunk.verdict = { hidden: chunk.verdict.weak };
+    }
+  };
+  for (let at = 0; at < chunks.length; at++) settle(at, chunks[at - 1]);
+  for (let at = chunks.length - 1; at >= 0; at--) settle(at, chunks[at + 1]);
+  for (let at = 0; at < chunks.length; at++) settle(at, chunks[at - 1]);
+  return chunks;
+}
+
+interface Span {
+  from: number;
+  to: number;
+  kind: HiddenKind;
+}
+
+/** The runs of a free text that are hidden: every run of chunks that are not shown. */
+function hiddenRuns(text: string, mode: TextMode, clock: Clock): Span[] {
+  const chunks = chunksOf(text, mode, clock);
+  const runs: Span[] = [];
+  let index = 0;
+  while (index < chunks.length) {
+    const chunk = chunks[index];
+    if (chunk === undefined) break;
+    if (!('hidden' in chunk.verdict)) {
+      index++;
+      continue;
+    }
+    let last = index;
+    let kind: HiddenKind = chunk.verdict.hidden;
+    for (;;) {
+      const next = chunks[last + 1];
+      if (next === undefined || !('hidden' in next.verdict)) break;
+      if (next.verdict.hidden !== kind) kind = 'text';
+      last++;
+    }
+    runs.push({ from: chunk.from, to: chunks[last]?.to ?? chunk.to, kind });
+    index = last + 1;
+  }
+  return runs;
+}
+
+/** Writes a text with its hidden runs (sorted, not overlapping) as markers. */
+function emit(text: string, runs: readonly Span[], out: Out): void {
+  let at = 0;
+  for (const run of runs) {
+    out.keep(text.slice(at, run.from));
+    out.hide(text.slice(run.from, run.to), run.kind);
+    at = run.to;
+  }
+  out.keep(text.slice(at));
+}
+
+/** Free text: listed words stay, each run of anything else becomes one marker. */
+function filterText(text: string, mode: TextMode, out: Out, clock: Clock): void {
+  emit(text, hiddenRuns(text, mode, clock), out);
+}
+
+/** A name longer than this is not read as a name: the strict rule of a label. */
+const NAME_MAX = 256;
+/** A name that holds one of these is pasted HL7, XML or JSON: the strict rule of a label. */
+const PASTED = /[<>{}\\|~`\r\n]|["']\s*:|\^[^^]*\^/;
+const NAME_UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+/** An IPv4 address, with or without a port, that stands alone. */
+const NAME_IPV4 = /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?(?![\d.])/g;
+const isAddress = (found: string): boolean =>
+  (found.split(':')[0] ?? '')
+    .split('.')
+    .every((part) => Number(part) <= 255 && (part === '0' || !part.startsWith('0')));
+const NAME_ENCODED = /%[0-9A-Fa-f]{2}|&#?[A-Za-z0-9]{1,8};|:\/\/|^www\./i;
+const NAME_EMAIL = /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,128}/g;
+const MONTH = '(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]{0,6}';
+const NAME_DATES = [
+  /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}/g,
+  /\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}/g,
+  new RegExp(`\\d{1,2}(?:st|nd|rd|th)?[\\s,._/-]{0,3}${MONTH}[\\s,._/-]{0,3}\\d{2,4}`, 'gi'),
+  new RegExp(`\\b${MONTH}[\\s,._/-]{0,3}\\d{1,2}(?:st|nd|rd|th)?[\\s,]{1,3}\\d{2,4}`, 'gi'),
+];
+const AGE = [...AGE_WORDS].join('|');
+/** A small number beside an age word; the number is the first group. */
+const NAME_AGES = [
+  new RegExp(`(?<![A-Za-z0-9])(\\d{1,3})[\\s-]{0,2}(?:${AGE})(?![A-Za-z])`, 'gi'),
+  new RegExp(`(?<![A-Za-z])(?:${AGE})[\\s:=-]{0,3}(\\d{1,3})(?![A-Za-z0-9])`, 'gi'),
+];
+/** A house number, up to three words and a street word; then up to a postal code. */
+const NAME_ADDRESS =
+  /(?<![A-Za-z0-9])\d{1,6}[A-Za-z]?\s+(?:[A-Za-z'.]{1,40}\s+){0,3}(?:street|st|avenue|ave|road|rd|boulevard|blvd|lane|ln|drive|dr|crescent|terrace|highway|hwy|parkway)(?![A-Za-z])\.?/gi;
+const NAME_POSTAL = /^(?:[\s,]{1,3}[A-Za-z'.]{1,40}){0,4}[\s,]{1,3}\d{5}(?:-\d{4})?(?![A-Za-z0-9])/;
+const BASE64_INDEX = new Map(
+  [...'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'].map((c, at) => [c, at]),
+);
+
+/** Whether a run of base64 characters is base64 of plain text, or of a document. */
+function looksEncoded(token: string, padded: boolean): boolean {
+  if (token.length < 8) return padded && token.length >= 2;
+  if (padded) return true;
+  // Three or more runs of digits inside the letters of a long run: not a word.
+  if (token.length >= 16 && (token.match(/[A-Za-z]\d+(?=[A-Za-z])/g) ?? []).length >= 3)
+    return true;
+  if (token.length % 4 === 1) return false;
+  let bits = 0;
+  let held = 0;
+  let bytes = 0;
+  for (const c of token) {
+    bits = ((bits << 6) | (BASE64_INDEX.get(c) ?? 0)) & 0xffff;
+    held += 6;
+    if (held < 8) continue;
+    held -= 8;
+    const byte = (bits >> held) & 0xff;
+    if (!(byte === 9 || byte === 10 || byte === 13 || (byte >= 32 && byte <= 126))) return false;
+    bytes++;
+  }
+  return bytes >= 6;
+}
+
+/** The parts of a name that have the shape of a personal detail. The name is short. */
+function shapeRuns(name: string): Span[] {
+  const spans: Span[] = [];
+  // An id Fivo or the engine made is never cut: it is taken out of the search.
+  // Nor is an IPv4 address with its port: the address of a system may stand in a name.
+  const text = name
+    .replace(NAME_UUID, (id) => '#'.repeat(id.length))
+    .replace(NAME_IPV4, (found) => (isAddress(found) ? '#'.repeat(found.length) : found));
+  const all = (shape: RegExp, kind: HiddenKind, group = 0): void => {
+    shape.lastIndex = 0;
+    for (let m = shape.exec(text); m !== null; m = shape.exec(text)) {
+      const part = m[group] ?? '';
+      const from = group === 0 ? m.index : m.index + m[0].indexOf(part);
+      if (part !== '') spans.push({ from, to: from + part.length, kind });
+      if (m[0] === '') shape.lastIndex++;
+    }
+  };
+  // An encoded value or a web address: the run without white space it stands in.
+  let i = 0;
+  while (i < text.length) {
+    if (isSpace(text.charAt(i))) {
+      i++;
+      continue;
+    }
+    let j = i + 1;
+    while (j < text.length && !isSpace(text.charAt(j))) j++;
+    if (NAME_ENCODED.test(text.slice(i, j))) spans.push({ from: i, to: j, kind: 'text' });
+    i = j;
+  }
+  all(NAME_EMAIL, 'email');
+  for (const shape of NAME_DATES) all(shape, 'date');
+  for (const shape of NAME_AGES) all(shape, 'number', 1);
+  NAME_ADDRESS.lastIndex = 0;
+  for (let m = NAME_ADDRESS.exec(text); m !== null; m = NAME_ADDRESS.exec(text)) {
+    const end = m.index + m[0].length;
+    const postal = NAME_POSTAL.exec(text.slice(end));
+    spans.push({ from: m.index, to: end + (postal?.[0].length ?? 0), kind: 'text' });
+  }
+  // A phone number written with separators: seven to fifteen digits in one run of digits,
+  // spaces and separators.
+  const inRegion = (c: string): boolean => isDigit(c) || ' ()._-/+'.includes(c);
+  i = 0;
+  while (i < text.length) {
+    if (!isDigit(text.charAt(i))) {
+      i++;
+      continue;
+    }
+    let j = i;
+    let last = i;
+    let digits = 0;
+    while (j < text.length && inRegion(text.charAt(j))) {
+      if (isDigit(text.charAt(j))) {
+        digits++;
+        last = j;
+      }
+      j++;
+    }
+    let from = i;
+    while (from > 0 && '(+'.includes(text.charAt(from - 1))) from--;
+    const separated = last + 1 - i > digits;
+    const region = text.slice(i, last + 1);
+    // A date with separators is a date (NAME_DATES), not a phone number.
+    const dated = DATE_SHAPES[0]?.test(region) === true || DATE_SHAPES[1]?.test(region) === true;
+    if (separated && digits >= 7 && !dated) spans.push({ from, to: last + 1, kind: 'phone' });
+    i = last + 1;
+  }
+  // A run of letters and digits: one that holds five or more digits in a row (a date when
+  // it is eight digits of one), and one that is encoded text.
+  const inToken = (c: string): boolean => isAscii(c) || isDigit(c) || c === '+' || c === '/';
+  i = 0;
+  while (i < text.length) {
+    if (!inToken(text.charAt(i))) {
+      i++;
+      continue;
+    }
+    let j = i + 1;
+    while (j < text.length && inToken(text.charAt(j))) j++;
+    let padEnd = j;
+    while (padEnd < text.length && padEnd - j < 2 && text.charAt(padEnd) === '=') padEnd++;
+    const token = text.slice(i, j);
+    if (looksEncoded(token, padEnd > j)) spans.push({ from: i, to: padEnd, kind: 'text' });
+    // Within it, each run of letters and digits alone.
+    let a = i;
+    while (a < j) {
+      if (text.charAt(a) === '+' || text.charAt(a) === '/') {
+        a++;
+        continue;
+      }
+      let b = a + 1;
+      while (b < j && text.charAt(b) !== '+' && text.charAt(b) !== '/') b++;
+      const word = text.slice(a, b);
+      if (/\d{5}/.test(word)) {
+        const date = DATE_SHAPES[2]?.test(word) === true;
+        spans.push({ from: a, to: b, kind: date ? 'date' : 'number' });
+      }
+      a = b;
+    }
+    i = j;
+  }
+  return spans;
+}
+
+/** Sorted, and joined where two overlap or touch. */
+function joined(spans: Span[]): Span[] {
+  spans.sort((a, b) => a.from - b.from || a.to - b.to);
+  const out: Span[] = [];
+  for (const span of spans) {
+    const last = out[out.length - 1];
+    if (last !== undefined && span.from <= last.to) {
+      if (span.kind !== last.kind) last.kind = 'text';
+      last.to = Math.max(last.to, span.to);
+    } else out.push({ ...span });
+  }
+  return out;
+}
+
+function nameRuns(text: string, clock: Clock): Span[] {
+  // A disguised digit or an invisible character is not read by the shapes below.
+  const strict = text.length > NAME_MAX || PASTED.test(text) || holdsDisguise(text);
+  const spans = strict ? hiddenRuns(text, 'label', clock) : [];
+  if (text.length <= NAME_MAX) spans.push(...shapeRuns(text));
+  return joined(spans);
+}
+
+/**
+ * The name of a thing: its words are shown. Hidden is the part with the shape of an e-mail
+ * address, a phone number, a date, five or more digits in a row, a small number beside an
+ * age word, a street address, a web address or an encoded value. A name that is long, or
+ * that looks like pasted HL7, XML or JSON, gets the strict rule of a label as well. A
+ * person's name written in words is shown: the recorded limit (design.md).
+ */
+function filterName(text: string, out: Out, clock: Clock): void {
+  const runs = nameRuns(text, clock);
+  if (runs.length > 0) {
+    // The same after a second pass, always: when what is shown would be cut again, the
+    // whole name is one marker.
+    const shown = new Out();
+    emit(text, runs, shown);
+    if (nameRuns(shown.text(), clock).length > 0) {
+      out.hide(text, 'text');
+      return;
+    }
+  }
+  emit(text, runs, out);
+}
+
+/** A literal, a comment or an XML text: shown whole or not at all. Undefined: shown. */
+function literalKind(
+  body: string,
+  clock: Clock,
+  mode: 'literal' | 'host' = 'literal',
+): HiddenKind | undefined {
+  if (body === '') return undefined;
+  const chunks = chunksOf(body, mode, clock);
+  let kind: HiddenKind | undefined;
+  let all = true;
+  for (const chunk of chunks) {
+    if ('hidden' in chunk.verdict) {
+      kind = kind === undefined || kind === chunk.verdict.hidden ? chunk.verdict.hidden : 'text';
+    } else all = false;
+  }
+  return kind === undefined ? undefined : all ? kind : 'text';
+}
+
+/** A literal of code: the usual escapes count as white space, any other escape hides it. */
+function codeLiteralKind(body: string, clock: Clock): HiddenKind | undefined {
+  let plain = '';
+  for (let i = 0; i < body.length; i++) {
+    const c = body.charAt(i);
+    if (c !== '\\') {
+      plain += c;
+      continue;
+    }
+    const next = body.charAt(i + 1);
+    if (!'nrt\\\'"/`'.includes(next) || next === '') return 'text';
+    plain += ' ';
+    i++;
+  }
+  return literalKind(plain, clock);
+}
+
+/** Words after which a name, a literal or a number may follow on the same line. */
+const KEYWORDS = new Set(
+  (
+    'var let const return typeof new in of instanceof function else case throw delete void yield await async ' +
+    'class extends get set static do default export import from as if for each while with switch try catch finally'
+  ).split(' '),
+);
+
+/** Keywords that are only followed by `(`; anywhere else the word is a plain word. */
+const PAREN_KEYWORDS = new Set('for if while switch with catch'.split(' '));
+
+const NONE = -1;
+const HIDDEN = -2;
+
+const isNameStart = (c: string): boolean => isAlpha(c) || c === '_' || c === '$';
+const isNamePart = (c: string): boolean => isNameStart(c) || isDigit(c);
+
+const IDENTIFIER_DATE = /\d{4}[_$]\d{1,2}[_$]\d{1,2}|\d{1,2}[_$]\d{1,2}[_$]\d{2,4}/;
+
+/**
+ * An identifier is code and is shown, unless it holds six or more digits in a row, the
+ * shape of a date, or sixteen or more characters that read as base64: then it is one marker. A person's name used as an identifier is shown
+ * (the recorded limit, design.md).
+ */
+function identifierKind(name: string): HiddenKind | undefined {
+  if (name.length > SAFE_VIEW_LIMITS.maxChunk) return 'text';
+  // A character outside ASCII: a digit of another script or an invisible one could be in it.
+  for (const c of name) if (c > '\u007f') return 'text';
+  if (IDENTIFIER_DATE.test(name)) return 'date';
+  // A long run that reads as base64 (an embedded document pasted outside a literal) is no name.
+  if (name.length >= 16 && looksEncoded(name, false)) return 'text';
+  return /\d{6}/.test(name) ? 'number' : undefined;
+}
+
+/** Script or template code. */
+function filterCode(text: string, out: Out, clock: Clock): void {
+  let i = 0;
+  /** Whether the last token ends a value: then `/` divides and `<` compares. */
+  let afterValue = false;
+  /** The piece of the last name, literal or number of this line, when nothing but spaces followed. */
+  let adjacent = NONE;
+
+  /** The kept names, literals and numbers of this line, and whether the line is not code. */
+  let lineValues: number[] = [];
+  let notCode = false;
+  /** This line is not code as Fivo reads it: every name, literal and number of it is hidden. */
+  const taint = (): void => {
+    for (const index of lineValues) out.retract(index);
+    lineValues = [];
+    notCode = true;
+  };
+  const value = (raw: string, kind?: HiddenKind, open = '', close = ''): void => {
+    if (adjacent !== NONE && !notCode) taint(); // Two values side by side is not code.
+    if (notCode) {
+      out.hide(open + raw + close, 'text');
+      adjacent = HIDDEN;
+    } else if (kind !== undefined) {
+      out.keep(open);
+      out.hide(raw, kind);
+      out.keep(close);
+      adjacent = HIDDEN;
+    } else {
+      adjacent = out.keep(open + raw + close);
+      lineValues.push(adjacent);
+    }
+    afterValue = true;
+  };
+  const rest = (from: number): void => {
+    out.hide(text.slice(from), 'unchecked');
+    i = text.length;
+  };
+
+  while (i < text.length) {
+    clock.tick();
+    const c = text.charAt(i);
+    const next = text.charAt(i + 1);
+    if (c === '\n') {
+      out.keep(c);
+      adjacent = NONE;
+      lineValues = [];
+      notCode = false;
+      i++;
+    } else if (isSpace(c)) {
+      out.keep(c);
+      i++;
+    } else if (c === '/' && next === '/') {
+      let j = text.indexOf('\n', i);
+      if (j < 0) j = text.length;
+      const body = text.slice(i + 2, j);
+      const kind = literalKind(body, clock);
+      out.keep('//');
+      if (kind === undefined) out.keep(body);
+      else out.hide(body, kind);
+      i = j;
+    } else if (c === '/' && next === '*') {
+      const found = text.indexOf('*/', i + 2);
+      const j = found < 0 ? text.length : found;
+      const body = text.slice(i + 2, j);
+      const kind = literalKind(body, clock);
+      out.keep('/*');
+      if (kind === undefined) out.keep(body);
+      else out.hide(body, kind);
+      out.keep(found < 0 ? '' : '*/');
+      i = found < 0 ? text.length : found + 2;
+    } else if (c === '"' || c === "'" || c === '`') {
+      let j = i + 1;
+      let closed = false;
+      while (j < text.length) {
+        const d = text.charAt(j);
+        if (d === '\\') j += 2;
+        else if (d === c) {
+          closed = true;
+          break;
+        } else if (d === '\n' && c !== '`') break;
+        else j++;
+      }
+      if (!closed) {
+        // A literal that does not end is not code as Fivo reads it: nothing after it is shown.
+        rest(i);
+        break;
+      }
+      const body = text.slice(i + 1, j);
+      value(body, codeLiteralKind(body, clock), c, c);
+      i = j + 1;
+    } else if (c === '/' && !afterValue && !notCode) {
+      // A regular expression, when it ends on its line; else a division sign.
+      let j = i + 1;
+      let inClass = false;
+      let closed = false;
+      while (j < text.length) {
+        const d = text.charAt(j);
+        if (d === '\n') break;
+        if (d === '\\') j += 2;
+        else if (d === '[') {
+          inClass = true;
+          j++;
+        } else if (d === ']') {
+          inClass = false;
+          j++;
+        } else if (d === '/' && !inClass) {
+          closed = true;
+          break;
+        } else j++;
+      }
+      if (!closed) {
+        // No regular expression ends here: the line is not read as code (and is not
+        // scanned again for one).
+        taint();
+        out.keep(c);
+        adjacent = NONE;
+        afterValue = false;
+        i++;
+        continue;
+      }
+      const body = text.slice(i + 1, j);
+      let plain = '';
+      for (let k = 0; k < body.length; k++) {
+        const d = body.charAt(k);
+        if (d === '\\') {
+          plain += ' ';
+          k++;
+        } else plain += isAlpha(d) || isDigit(d) ? d : ' ';
+      }
+      j++;
+      const flagsFrom = j;
+      while (j < text.length && isAscii(text.charAt(j))) j++;
+      value(body, literalKind(plain, clock), '/', `/${text.slice(flagsFrom, j)}`);
+      i = j;
+    } else if (
+      c === '<' &&
+      !afterValue &&
+      (isNameStart(next) || next === '>' || next === '!' || next === '?')
+    ) {
+      // An XML literal (E4X).
+      const end = filterXml(text, i, out, clock, true);
+      if (end < 0) {
+        rest(-end - 1);
+        break;
+      }
+      i = end;
+      afterValue = true;
+      adjacent = NONE;
+    } else if (isDigit(c)) {
+      let j = i + 1;
+      let digits = 1;
+      while (j < text.length && (isNamePart(text.charAt(j)) || text.charAt(j) === '.')) {
+        if (isDigit(text.charAt(j))) digits++;
+        j++;
+      }
+      const number = text.slice(i, j);
+      let foreign = false;
+      for (const d of number) foreign ||= d > '\u007f';
+      value(number, digits >= 4 || foreign ? 'number' : undefined);
+      i = j;
+    } else if (isNameStart(c)) {
+      let j = i + 1;
+      while (j < text.length && isNamePart(text.charAt(j))) j++;
+      const name = text.slice(i, j);
+      let after = j;
+      while (after < text.length && (text.charAt(after) === ' ' || text.charAt(after) === '\t'))
+        after++;
+      const opens =
+        text.charAt(after) === '(' || (name === 'for' && text.startsWith('each', after));
+      if (KEYWORDS.has(name) && (opens || !PAREN_KEYWORDS.has(name))) {
+        out.keep(name);
+        adjacent = NONE;
+        afterValue = false;
+      } else value(name, identifierKind(name));
+      i = j;
+    } else {
+      // The separators of an HL7 message (| ^ ~ \) are not operators of the scripts Fivo
+      // reads: a line that holds one is a pasted message, not code.
+      const pipe = c === '|' && next !== '|' && text.charAt(i - 1) !== '|';
+      // A control character between two values cuts one value in parts: not code either.
+      if (pipe || c === '^' || c === '~' || c === '\\' || isControl(c)) taint();
+      out.keep(c);
+      adjacent = NONE;
+      afterValue = c === ')' || c === ']';
+      i++;
+    }
+  }
+}
+
+const ENTITIES: Readonly<Record<string, string>> = {
+  '&lt;': '<',
+  '&gt;': '>',
+  '&amp;': '&',
+  '&quot;': '"',
+  '&apos;': "'",
+  '&#xd;': '\r',
+  '&#xD;': '\r',
+  '&#13;': '\r',
+  '&#xa;': '\n',
+  '&#xA;': '\n',
+  '&#10;': '\n',
+  '&#x9;': '\t',
+  '&#9;': '\t',
+};
+
+function decodeEntities(text: string): string {
+  if (!text.includes('&')) return text;
+  let outText = '';
+  let i = 0;
+  while (i < text.length) {
+    const c = text.charAt(i);
+    if (c === '&') {
+      const end = text.indexOf(';', i);
+      const entity = end > i && end - i <= 6 ? ENTITIES[text.slice(i, end + 1)] : undefined;
+      if (entity !== undefined && end > i) {
+        outText += entity;
+        i = end + 1;
+        continue;
+      }
+    }
+    outText += c;
+    i++;
+  }
+  return outText;
+}
+
+const encodeEntities = (text: string): string =>
+  text.split('&').join('&amp;').split('<').join('&lt;').split('>').join('&gt;');
+
+/** Elements of a channel definition whose text is code, and those whose text is free text. */
+const XML_CODE = new Set(
+  'script code deployScript undeployScript preprocessingScript postprocessingScript'.split(' '),
+);
+const XML_TEXT = new Set('description comment notes'.split(' '));
+/** The elements whose <name> is the name of a thing: a channel, a connector, a template, a library. */
+const XML_NAMED = new Set(
+  'channel connector sourceConnector codeTemplate codeTemplateLibrary'.split(' '),
+);
+
+/**
+ * XML from `start` to the end of its first element (or, for a definition, of the text).
+ * Returns where it ended; when the XML does not close, minus the place it stopped, minus one.
+ */
+function filterXml(text: string, start: number, out: Out, clock: Clock, e4x: boolean): number {
+  const stack: string[] = [];
+  let i = start;
+  const failed = (at: number): number => -at - 1;
+  const shown = (word: string): void => {
+    const kind = literalKind(word, clock);
+    if (kind === undefined) out.keep(word);
+    else out.hide(word, kind);
+  };
+  const textNode = (raw: string): void => {
+    let from = 0;
+    let to = raw.length;
+    while (from < to && isSpace(raw.charAt(from))) from++;
+    while (to > from && isSpace(raw.charAt(to - 1))) to--;
+    out.keep(raw.slice(0, from));
+    const core = raw.slice(from, to);
+    const element = stack[stack.length - 1] ?? '';
+    if (core !== '') {
+      if (e4x) {
+        const kind = literalKind(core, clock);
+        if (kind === undefined) out.keep(core);
+        else out.hide(core, kind);
+      } else if (XML_CODE.has(element) || XML_TEXT.has(element) || element === 'name') {
+        const inner = new Out();
+        if (XML_CODE.has(element)) filterCode(decodeEntities(core), inner, clock);
+        else if (XML_TEXT.has(element)) filterText(decodeEntities(core), 'text', inner, clock);
+        else if (XML_NAMED.has(stack[stack.length - 2] ?? ''))
+          filterName(decodeEntities(core), inner, clock);
+        else filterText(decodeEntities(core), 'label', inner, clock);
+        for (const piece of inner.pieces) {
+          if ('keep' in piece) out.keep(encodeEntities(piece.keep));
+          else out.hide(piece.hide, piece.kind);
+        }
+      } else {
+        const kind = literalKind(decodeEntities(core), clock, 'host');
+        if (kind === undefined) out.keep(core);
+        else out.hide(core, kind);
+      }
+    }
+    out.keep(raw.slice(to));
+  };
+
+  while (i < text.length) {
+    clock.tick();
+    if (text.startsWith('<!--', i)) {
+      const end = text.indexOf('-->', i + 4);
+      if (end < 0) return failed(i);
+      out.keep('<!--');
+      const body = text.slice(i + 4, end);
+      const kind = literalKind(body, clock);
+      if (kind === undefined) out.keep(body);
+      else out.hide(body, kind);
+      out.keep('-->');
+      i = end + 3;
+    } else if (text.startsWith('<![CDATA[', i)) {
+      const end = text.indexOf(']]>', i + 9);
+      if (end < 0) return failed(i);
+      out.keep('<![CDATA[');
+      textNode(text.slice(i + 9, end));
+      out.keep(']]>');
+      i = end + 3;
+    } else if (text.startsWith('<?', i)) {
+      const end = text.indexOf('?>', i + 2);
+      if (end < 0) return failed(i);
+      out.keep('<?');
+      shown(text.slice(i + 2, end));
+      out.keep('?>');
+      i = end + 2;
+    } else if (text.startsWith('</', i)) {
+      const end = text.indexOf('>', i + 2);
+      if (end < 0) return failed(i);
+      out.keep('</');
+      shown(text.slice(i + 2, end));
+      out.keep('>');
+      i = end + 1;
+      stack.pop();
+      if (stack.length === 0 && e4x) return i;
+    } else if (text.charAt(i) === '<') {
+      // An opening tag: its name, then attributes.
+      let j = i + 1;
+      while (
+        j < text.length &&
+        !isSpace(text.charAt(j)) &&
+        text.charAt(j) !== '>' &&
+        text.charAt(j) !== '/'
+      )
+        j++;
+      const name = text.slice(i + 1, j);
+      out.keep('<');
+      shown(name);
+      let selfClosing = false;
+      for (;;) {
+        clock.tick();
+        if (j >= text.length) return failed(i);
+        const c = text.charAt(j);
+        if (isSpace(c)) {
+          out.keep(c);
+          j++;
+        } else if (c === '>') {
+          out.keep('>');
+          j++;
+          break;
+        } else if (c === '/' && text.charAt(j + 1) === '>') {
+          out.keep('/>');
+          j += 2;
+          selfClosing = true;
+          break;
+        } else {
+          let k = j;
+          while (
+            k < text.length &&
+            text.charAt(k) !== '=' &&
+            !isSpace(text.charAt(k)) &&
+            text.charAt(k) !== '>'
+          )
+            k++;
+          if (text.charAt(k) !== '=') return failed(i);
+          shown(text.slice(j, k));
+          out.keep('=');
+          const quote = text.charAt(k + 1);
+          if (quote === '"' || quote === "'") {
+            const end = text.indexOf(quote, k + 2);
+            if (end < 0) return failed(i);
+            const body = text.slice(k + 2, end);
+            const kind = literalKind(decodeEntities(body), clock, 'host');
+            out.keep(quote);
+            if (kind === undefined) out.keep(body);
+            else out.hide(body, kind);
+            out.keep(quote);
+            j = end + 1;
+          } else if (e4x && quote === '{') {
+            const end = text.indexOf('}', k + 2);
+            if (end < 0) return failed(i);
+            out.keep('{');
+            filterCode(text.slice(k + 2, end), out, clock);
+            out.keep('}');
+            j = end + 1;
+          } else return failed(i);
+        }
+      }
+      i = j;
+      if (!selfClosing) stack.push(name);
+      else if (stack.length === 0 && e4x) return i;
+    } else {
+      let end = text.indexOf('<', i);
+      if (end < 0) {
+        if (e4x || stack.length > 0) return failed(i);
+        end = text.length;
+      }
+      const raw = text.slice(i, end);
+      const brace = e4x ? raw.indexOf('{') : -1;
+      if (brace >= 0) {
+        // E4X: `{expression}` inside XML is code.
+        const close = text.indexOf('}', i + brace);
+        if (close < 0) return failed(i);
+        textNode(raw.slice(0, brace));
+        out.keep('{');
+        filterCode(text.slice(i + brace + 1, close), out, clock);
+        out.keep('}');
+        i = close + 1;
+      } else {
+        if (stack.length === 0 && !e4x) {
+          // Outside the root of a definition only white space may stand.
+          for (const c of raw) if (!isSpace(c)) return failed(i);
+          out.keep(raw);
+        } else textNode(raw);
+        i = end;
+      }
+    }
+  }
+  return stack.length === 0 && !e4x ? i : failed(i);
+}
+
+function piecesOf(
+  value: string,
+  kind: Exclude<SafeKind, 'fixed' | 'opaque'>,
+  now: () => number,
+): Piece[] {
+  if (value.length > SAFE_VIEW_LIMITS.maxChars) throw new Error('too large');
+  const out = new Out();
+  const clock = new Clock(now);
+  if (kind === 'code') filterCode(value, out, clock);
+  else if (kind === 'definition') {
+    if (filterXml(value, 0, out, clock, false) < 0) throw new Error('not a definition');
+  } else if (kind === 'name') filterName(value, out, clock);
+  else if (kind === 'text' || kind === 'label' || kind === 'host')
+    filterText(value, kind, out, clock);
+  else if (wholeValueShown(value, kind)) out.keep(value);
+  else filterText(value, 'label', out, clock);
+  return out.pieces;
+}
+
+export interface SafeText {
+  text: string;
+  /** How many markers were put in. */
+  hidden: number;
+  /** The filter failed closed: the whole field is `[[hidden:unchecked]]`. */
+  failed: boolean;
+}
+
+/** One field as an agent may see it. Never throws: a failure hides the field. */
+export function safeText(value: string, kind: SafeKind, now: () => number = Date.now): SafeText {
+  if (kind === 'fixed' || value === '') return { text: value, hidden: 0, failed: false };
+  if (kind === 'opaque') return { text: hiddenMark('text'), hidden: 1, failed: false };
+  try {
+    const pieces = piecesOf(value, kind, now);
+    const out = new Out();
+    out.pieces.push(...pieces);
+    return {
+      text: out.text(),
+      hidden: pieces.filter((piece) => 'hide' in piece).length,
+      failed: false,
+    };
+  } catch {
+    return { text: hiddenMark('unchecked'), hidden: 1, failed: true };
+  }
+}
+
+const MARK = /\[\[hidden:(?:text|number|date|email|phone|unchecked)\]\]/g;
+
+/** The same-line text on both sides of each marker: the place a marker stands at. */
+function places(parts: readonly string[], marks: readonly string[]): string[] {
+  return marks.map((mark, at) => {
+    const before = parts[at] ?? '';
+    const after = parts[at + 1] ?? '';
+    const lineStart = before.lastIndexOf('\n');
+    const lineEnd = after.indexOf('\n');
+    const left = lineStart < 0 ? (at === 0 ? '' : '\u0000') + before : before.slice(lineStart + 1);
+    const right =
+      lineEnd < 0 ? after + (at === marks.length - 1 ? '' : '\u0000') : after.slice(0, lineEnd);
+    return `${left}\u0001${mark}\u0001${right}`;
+  });
+}
+
+/**
+ * An agent's new text with the engine's current text put back at every marker. `current` is
+ * the text the read filtered (so, the secret-masked view). A marker is restored only when
+ * its line is exactly as the read showed it and that place is not ambiguous; otherwise, or
+ * when a marker is broken, the answer is undefined and nothing may be written.
+ */
+export function restoreHidden(
+  edited: string,
+  current: string,
+  kind: 'code' | 'text' | 'name' | 'label' | 'host',
+  now: () => number = Date.now,
+): string | undefined {
+  if (!holdsHiddenMark(edited)) return edited;
+  let pieces: Piece[];
+  try {
+    pieces = piecesOf(current, kind, now);
+  } catch {
+    // The read showed the whole field as one marker: only the unchanged field goes back.
+    return edited === hiddenMark('unchecked') ? current : undefined;
+  }
+  const shownParts: string[] = [''];
+  const shownMarks: string[] = [];
+  const originals: string[] = [];
+  for (const piece of pieces) {
+    if ('keep' in piece) shownParts[shownParts.length - 1] += piece.keep;
+    else {
+      shownMarks.push(hiddenMark(piece.kind));
+      originals.push(piece.hide);
+      shownParts.push('');
+    }
+  }
+  const byPlace = new Map<string, string[]>();
+  places(shownParts, shownMarks).forEach((place, at) => {
+    const list = byPlace.get(place) ?? [];
+    list.push(originals[at] ?? '');
+    byPlace.set(place, list);
+  });
+
+  const parts = edited.split(MARK);
+  const marks = edited.match(MARK) ?? [];
+  if (parts.some((part) => holdsHiddenMark(part))) return undefined;
+  const editedPlaces = places(parts, marks);
+  const counts = new Map<string, number>();
+  for (const place of editedPlaces) counts.set(place, (counts.get(place) ?? 0) + 1);
+  for (const [place, count] of counts) if (byPlace.get(place)?.length !== count) return undefined;
+  const taken = new Map<string, number>();
+  let text = parts[0] ?? '';
+  editedPlaces.forEach((place, at) => {
+    const index = taken.get(place) ?? 0;
+    taken.set(place, index + 1);
+    text += (byPlace.get(place)?.[index] ?? '') + (parts[at + 1] ?? '');
+  });
+  return holdsHiddenMark(text) ? undefined : text;
+}

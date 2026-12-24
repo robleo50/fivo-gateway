@@ -274,7 +274,8 @@ export {
   lineDiff,
 } from './reads/compare';
 export type { CodeChange, DefinitionComparison, DiffLine } from './reads/compare';
-export { MASK, maskCode, maskText } from './reads/mask';
+export { HIDDEN_PREFIX, MASK, maskCode, maskText } from './reads/mask';
+export type { HiddenText } from './reads/mask';
 export {
   CertificateStoreWriter,
   EngineBackoffError,

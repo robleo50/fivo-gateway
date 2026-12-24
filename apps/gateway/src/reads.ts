@@ -28,6 +28,7 @@ import {
   readEntry,
   readResultLimit,
   readResultSchemas,
+  safeReadResult,
 } from '@fivo/protocol';
 import type {
   EngineConfig,
@@ -105,6 +106,12 @@ export class ReadRunner {
     engineId: string,
     command: ReadCommand,
     args: Record<string, unknown>,
+    /**
+     * M30 L1: who the signed command says asked. Absent is a person. Anything else (`agent`,
+     * `system`, a word this release does not know) is treated as an agent: the answer goes
+     * through the agent data filter before it leaves this gateway.
+     */
+    issuedBy?: string,
   ): Promise<Outcome> {
     const session = this.#deps.session(engineId);
     if (session === undefined) return this.#failed(command, 'engine_not_ready');
@@ -139,7 +146,19 @@ export class ReadRunner {
     }
     const checked = readResultSchemas[command].safeParse(built);
     if (!checked.success) return this.#failed(command, 'bad_answer');
-    const data = checked.data as Record<string, unknown>;
+    let data = checked.data as Record<string, unknown>;
+    if (issuedBy !== undefined) {
+      // M30 L1: the filter. It never throws; a field it cannot check is hidden whole. The log
+      // line holds counts only, never a path's value.
+      const safe = safeReadResult(command, data);
+      data = safe.value;
+      if (safe.unlisted.length > 0) {
+        this.#deps.log.warn('read.unlisted_fields', {
+          read: command,
+          fields: safe.unlisted.length,
+        });
+      }
+    }
     if (Buffer.byteLength(JSON.stringify(data), 'utf8') > readResultLimit(command)) {
       return this.#failed(command, content ? 'content_too_large' : 'result_too_large');
     }

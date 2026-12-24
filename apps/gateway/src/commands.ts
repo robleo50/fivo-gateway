@@ -7,6 +7,8 @@
  * checks after the first four (see update.ts and discover.ts). Anything else is reported as `refused` with the reason. A control is sent once and never retried; afterwards the channel's status is
  * re-read every 2 s until the expected state or the deadline, with a `progress` each time.
  */
+import { restoreHidden, safeText } from '@fivo/protocol';
+import type { HiddenText } from '@fivo/engine-connector';
 import type { KeyObject } from 'node:crypto';
 import {
   ChannelCreateError,
@@ -129,6 +131,12 @@ const CONTROLS: Record<
   'channel.deploy': { action: 'deploy', done: (state) => state !== UNDEPLOYED },
   'channel.redeploy': { action: 'deploy', done: (state) => state !== UNDEPLOYED },
   'channel.undeploy': { action: 'undeploy', done: (state) => state === UNDEPLOYED },
+};
+
+/** M30 L1: the agent data filter as the engine connector takes it (it does not import it). */
+const HIDDEN_TEXT: HiddenText = {
+  restore: (edited, view, kind) => restoreHidden(edited, view, kind),
+  show: (text, kind) => safeText(text, kind).text,
 };
 
 export interface RunnerDeps {
@@ -258,7 +266,12 @@ export class CommandRunner {
       } else if (isBackupCommand(command.tool) && this.#deps.backups !== undefined) {
         outcome = await this.#deps.backups.run(command.engine_id, command.tool, command.args);
       } else if (isReadCommand(command.tool) && this.#deps.reads !== undefined) {
-        outcome = await this.#deps.reads.run(command.engine_id, command.tool, command.args);
+        outcome = await this.#deps.reads.run(
+          command.engine_id,
+          command.tool,
+          command.args,
+          command.issued_by,
+        );
       } else if (isMessageWriteCommand(command.tool) && this.#deps.messageWrites !== undefined) {
         // Commands that change an engine never run late.
         outcome =
@@ -786,6 +799,7 @@ export class CommandRunner {
           { kind: 'global_scripts', scripts: args.data.scripts },
           { sha256: args.data.expected_sha256, viewSha256: args.data.expected_view_sha256 },
           limits,
+          HIDDEN_TEXT,
         );
     } else {
       const args = updateArgsSchemas['configuration_map.update'].safeParse(command.args);
@@ -796,6 +810,7 @@ export class CommandRunner {
           { kind: 'configuration_map', entries: args.data.entries },
           { sha256: args.data.expected_sha256, viewSha256: args.data.expected_view_sha256 },
           limits,
+          HIDDEN_TEXT,
         );
     }
     if (this.#cancelled.has(command.id)) return { status: 'cancelled' };

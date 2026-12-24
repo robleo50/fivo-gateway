@@ -35,10 +35,11 @@ const SHARED = [
 describe('the two tools of /mcp/code', () => {
   it('the text of /mcp is byte for byte what it was before its paragraphs became constants', () => {
     // The SHA-256 and the length of AGENT_SERVER_INSTRUCTIONS at 46e8789, before M28, plus the
-    // one change since: M29 C3a names fivo_plan_certificate on the Propose line (12 characters).
-    expect(AGENT_SERVER_INSTRUCTIONS).toHaveLength(3201);
+    // two changes since: M29 C3a names fivo_plan_certificate on the Propose line, and the M30 gate
+    // of L1 says what a [[hidden:...]] marker is.
+    expect(AGENT_SERVER_INSTRUCTIONS).toHaveLength(3407);
     expect(createHash('sha256').update(AGENT_SERVER_INSTRUCTIONS, 'utf8').digest('hex')).toBe(
-      'da9ca4f15d3c6a1b5b3e439d75933693353e3b046e9cc8e65a561fae7c2becb6',
+      '87a728320a553fb1852f9ac206bd3471a63d00b309f5b0534e27b5ef4dc78ec0',
     );
   });
 
@@ -76,7 +77,8 @@ describe('the two tools of /mcp/code', () => {
     expect(CODE_SERVER_INSTRUCTIONS).toContain('Call fivo_whoami first.');
     const listedAlways: readonly string[] = [...CODE_LISTED_READS, ...CODE_TOOL_NAMES];
     for (const name of names) expect(listedAlways, name).toContain(name);
-    expect(CODE_SERVER_INSTRUCTIONS.split(/\s+/).length).toBeLessThanOrEqual(400);
+    // 400 until M30 L1 explained the marker of hidden text in the shared last paragraph.
+    expect(CODE_SERVER_INSTRUCTIONS.split(/\s+/).length).toBeLessThanOrEqual(440);
   });
 
   it('neither name is a read, so neither can be the tool of fivo_read', () => {

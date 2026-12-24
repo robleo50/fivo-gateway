@@ -259,6 +259,13 @@ const uuid = z
   .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)
   .transform((value) => value.toLowerCase());
 
+/**
+ * M30 L1: set by the hub exactly when the agent's text holds a hidden-text marker. A gateway
+ * from before the agent data filter does not know the field, so its strict schema refuses
+ * the frame (`bad_args`) and nothing is written; it could not have put the text back.
+ */
+const restoreHidden = z.literal(true).optional();
+
 /** The arguments of each signed update frame. Strict: anything else is `bad_args`. */
 export const updateArgsSchemas = {
   /** Exactly a rollback's frame: the edited definition and the backup's revision. */
@@ -277,11 +284,13 @@ export const updateArgsSchemas = {
     scripts: globalScriptsSchema,
     expected_view_sha256: sha256Hex,
     expected_sha256: sha256Hex,
+    restore_hidden: restoreHidden,
   }),
   'configuration_map.update': z.strictObject({
     entries: z.array(configurationEntrySchema).max(UPDATE_LIMITS.maxMapEntries),
     expected_view_sha256: sha256Hex,
     expected_sha256: sha256Hex,
+    restore_hidden: restoreHidden,
   }),
 } as const;
 
@@ -327,5 +336,7 @@ export const UPDATE_FAILURE_CODES = [
   'bad_definition',
   // M20 U8a.
   'placeholder_unknown',
+  // M30 L1 (safe-view.ts HIDDEN_TEXT_CHANGED).
+  'hidden_text_changed',
   UPDATE_CONFLICT,
 ] as const;

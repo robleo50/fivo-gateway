@@ -1,0 +1,167 @@
+/**
+ * M30 L1: the agent data filter over a whole answer (a read's result on the gateway, a tool's
+ * answer on the api). Every string of the answer is looked up by its path:
+ *
+ *   - the inventory (safe-view-inventory.ts) names the kind of each field whose text comes
+ *     from an engine or a person, and of each field Fivo makes that its schema leaves open;
+ *   - a string the schema itself pins to a fixed set (an enum, a constant, a UUID, a time) is
+ *     shown as it is;
+ *   - a string at any other path is hidden (`[[hidden:unchecked]]`): a field nobody listed is
+ *     never shown.
+ *
+ * Paths: `a.b` a field, `a[]` every item of a list, `a.{}` every value of a map with free
+ * keys and `a.{key}` its keys.
+ */
+import { hiddenMark, safeText } from './safe-view';
+import type { SafeKind } from './safe-view';
+
+/** `node`: a declared field that is not a string (a number, a flag, an object, a list). */
+export type Leaf = 'fixed' | 'free' | 'node';
+
+const FIXED_FORMATS = new Set(['uuid', 'date-time', 'date', 'time', 'duration']);
+
+/**
+ * Every declared field of a JSON Schema by path. A string is `fixed` when the schema pins it,
+ * else `free`; anything else is a `node`.
+ */
+export function stringLeaves(schema: unknown): Map<string, Leaf> {
+  const leaves = new Map<string, Leaf>();
+  const root = schema as Record<string, unknown>;
+  const defs = { ...(root.definitions as object), ...(root.$defs as object) } as Record<
+    string,
+    unknown
+  >;
+  const put = (path: string, leaf: Leaf): void => {
+    if (leaves.get(path) !== 'free') leaves.set(path, leaf);
+  };
+  const walk = (node: unknown, path: string, seen: readonly string[]): void => {
+    if (typeof node !== 'object' || node === null) return;
+    const at = node as Record<string, unknown>;
+    if (typeof at.$ref === 'string') {
+      const name = at.$ref.split('/').pop() ?? '';
+      if (at.$ref === '#') {
+        if (!seen.includes('#')) walk(root, path, [...seen, '#']);
+      } else if (!seen.includes(name)) walk(defs[name], path, [...seen, name]);
+      return;
+    }
+    for (const key of ['anyOf', 'oneOf', 'allOf'] as const) {
+      const options = at[key];
+      if (Array.isArray(options)) for (const option of options) walk(option, path, seen);
+    }
+    const types = Array.isArray(at.type) ? at.type : [at.type];
+    if (Array.isArray(at.enum)) {
+      if (at.enum.some((value) => typeof value === 'string')) put(path, 'fixed');
+    } else if (typeof at.const === 'string') put(path, 'fixed');
+    else if (types.includes('string')) {
+      put(path, typeof at.format === 'string' && FIXED_FORMATS.has(at.format) ? 'fixed' : 'free');
+    } else if (at.type === undefined && Object.keys(at).length === 0) {
+      // No schema at all: anything may stand here.
+      put(path, 'free');
+    }
+    if (typeof at.properties === 'object' && at.properties !== null) {
+      for (const [key, value] of Object.entries(at.properties)) {
+        const named = path === '' ? key : `${path}.${key}`;
+        if (!leaves.has(named)) leaves.set(named, 'node');
+        walk(value, named, seen);
+      }
+    }
+    if (typeof at.additionalProperties === 'object' && at.additionalProperties !== null) {
+      const names = at.propertyNames as Record<string, unknown> | undefined;
+      put(`${path}.{key}`, Array.isArray(names?.enum) ? 'fixed' : 'free');
+      walk(at.additionalProperties, `${path}.{}`, seen);
+    }
+    if (typeof at.items === 'object' && at.items !== null) walk(at.items, `${path}[]`, seen);
+    if (Array.isArray(at.prefixItems))
+      for (const item of at.prefixItems) walk(item, `${path}[]`, seen);
+  };
+  walk(schema, '', []);
+  return leaves;
+}
+
+/** The kind of each path of one answer: the inventory first, then what the schema pins. */
+export interface SafeScope {
+  kindOf: (path: string) => SafeKind | undefined;
+  /** Whether a path, or anything below it, is known. */
+  known: (path: string) => boolean;
+}
+
+export function safeScope(
+  listed: Readonly<Record<string, SafeKind>> | undefined,
+  leaves: ReadonlyMap<string, Leaf>,
+): SafeScope {
+  const prefixes = new Set<string>();
+  for (const path of [...Object.keys(listed ?? {}), ...leaves.keys()]) {
+    for (let i = 1; i < path.length; i++) {
+      const c = path.charAt(i);
+      if (c === '.' || c === '[') prefixes.add(path.slice(0, i));
+    }
+    prefixes.add(path);
+  }
+  // `a.**`: everything below `a`, keys and values, is of one kind (Fivo's own JSON).
+  const whole = Object.entries(listed ?? {})
+    .filter(([path]) => path.endsWith('.**'))
+    .map(([path, kind]) => [path.slice(0, -3), kind] as const);
+  const wholeKind = (path: string): SafeKind | undefined =>
+    whole.find(
+      ([prefix]) =>
+        path === prefix || path.startsWith(`${prefix}.`) || path.startsWith(`${prefix}[`),
+    )?.[1];
+  return {
+    kindOf: (path) =>
+      listed?.[path] ?? wholeKind(path) ?? (leaves.get(path) === 'fixed' ? 'fixed' : undefined),
+    known: (path) => prefixes.has(path) || wholeKind(path) !== undefined,
+  };
+}
+
+export interface SafeAnswer<T> {
+  value: T;
+  /** Markers put in. */
+  hidden: number;
+  /** Paths of strings that are in no list: each was hidden. */
+  unlisted: string[];
+}
+
+/** A copy of `value` with every string as an agent may see it. Never throws. */
+export function safeAnswer<T>(
+  value: T,
+  scope: SafeScope,
+  now: () => number = Date.now,
+): SafeAnswer<T> {
+  let hidden = 0;
+  const unlisted = new Set<string>();
+  const text = (input: string, path: string, fallback?: SafeKind): string => {
+    const kind = scope.kindOf(path) ?? fallback;
+    if (kind === undefined) {
+      if (input === '') return input;
+      unlisted.add(path);
+      hidden++;
+      return hiddenMark('unchecked');
+    }
+    const safe = safeText(input, kind, now);
+    hidden += safe.hidden;
+    return safe.text;
+  };
+  const walk = (node: unknown, path: string): unknown => {
+    if (typeof node === 'string') return text(node, path);
+    if (Array.isArray(node)) return node.map((item) => walk(item, `${path}[]`));
+    if (typeof node !== 'object' || node === null) return node;
+    const out: Record<string, unknown> = {};
+    for (const [key, child] of Object.entries(node)) {
+      const named = path === '' ? key : `${path}.${key}`;
+      if (scope.known(named)) {
+        out[key] = walk(child, named);
+        continue;
+      }
+      // A map with free keys, or a key no schema names: the key is text too.
+      let shown = text(key, `${path}.{key}`, 'text');
+      for (let n = 2; shown in out; n++) shown = `${text(key, `${path}.{key}`, 'text')} (${n})`;
+      out[shown] = walk(child, `${path}.{}`);
+    }
+    return out;
+  };
+  try {
+    return { value: walk(value, '') as T, hidden, unlisted: [...unlisted] };
+  } catch {
+    return { value: hiddenMark('unchecked') as T, hidden: 1, unlisted: ['*'] };
+  }
+}
