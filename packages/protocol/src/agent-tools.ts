@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ChannelActivitySchema } from './channel-activity';
 import { ChannelSavedChangeSchema } from './channel-changes';
 import {
   AgentChannelContextSchema,
@@ -494,6 +495,11 @@ export const AgentToolInputSchemas = {
     groupNameContains: z.string().min(1).max(AGENT_READ_LIMITS.maxNameLength).optional(),
     /** M17 F8: true lists only channels in no group. */
     ungrouped: z.boolean().optional(),
+    /**
+     * M27 U7: true adds `activity` to each channel (last message, the last 24 hours, time in
+     * state, open alerts), from Fivo's history. Left out, the answer is as before.
+     */
+    includeActivity: z.boolean().optional(),
     limit,
     cursor,
   }),
@@ -725,7 +731,15 @@ export const AgentToolOutputSchemas = {
       lastStartedAt: Time.nullable(),
     }),
   }),
-  fivo_list_channels: z.strictObject({ channels: z.array(AgentChannel), nextCursor: NextCursor }),
+  fivo_list_channels: z.strictObject({
+    channels: z.array(
+      AgentChannel.extend({
+        /** M27 U7: only when the call asked with `includeActivity: true`. */
+        activity: ChannelActivitySchema.optional(),
+      }),
+    ),
+    nextCursor: NextCursor,
+  }),
   fivo_get_channel: z.strictObject({
     channel: AgentChannel.extend({
       engine: z.strictObject({

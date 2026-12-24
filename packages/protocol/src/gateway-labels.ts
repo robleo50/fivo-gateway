@@ -112,20 +112,20 @@ export const GATEWAY_FEATURE_MINIMUMS = [
   { feature: 'deployment_facts', version: '0.1.18' },
   /**
    * Knows the config switch `lifetime_counters` and sends the `lifetime_*` fields of a channel
-   * state (M27, openspec/changes/m27-deploy-facts). A placeholder no gateway has until the
-   * release that carries it is published (task 7.1 of that change sets it): until then the
-   * hub sends the switch to no gateway.
+   * state (M27 U6): gateway-v0.1.34, the release that gate published. Proved from the public
+   * release tags on 2026-12-23: gateway-v0.1.33 lacks the key, gateway-v0.1.34 has it. Below
+   * it the hub leaves the switch out of the config, whose strict schema would refuse it.
    */
-  { feature: 'lifetime_counters', version: '99999.0.0' },
+  { feature: 'lifetime_counters', version: '0.1.34' },
 ] as const satisfies readonly { feature: string; version: string }[];
 
 /**
  * Features whose minimum is a placeholder until their release is published. They are in
  * the list above, so the hub can ask for them by name, but they are kept out of the
  * `below_minimum` label: a version no gateway has would label every linked gateway.
- * `lifetime_counters` (M27) waits for the release its gate publishes.
+ * None waits now.
  */
-export const GATEWAY_FEATURES_NOT_RELEASED: readonly string[] = ['lifetime_counters'];
+export const GATEWAY_FEATURES_NOT_RELEASED: readonly string[] = [];
 
 /** The minimums the `below_minimum` label is computed from: the released features. */
 export const GATEWAY_LABEL_MINIMUMS: readonly { feature: string; version: string }[] =

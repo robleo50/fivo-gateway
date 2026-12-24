@@ -71,18 +71,19 @@ describe('gateway feature minimums', () => {
     // Task 4.1 of m20-channel-definition-read: released, so both are in the label and a
     // linked gateway below 0.1.21 is labelled `below_minimum`. So is every feature since,
     // up to the last M20 gate.
-    // The last M20 gate gave the last two placeholders their number. M27 added one that
-    // waits for its release: `lifetime_counters`, kept out of the label until then.
-    expect(GATEWAY_FEATURES_NOT_RELEASED).toEqual(['lifetime_counters']);
-    expect(GATEWAY_LABEL_MINIMUMS).toEqual(
-      GATEWAY_FEATURE_MINIMUMS.filter((entry) => entry.feature !== 'lifetime_counters'),
-    );
-    expect(GATEWAY_FEATURE_MINIMUMS.map((entry): string => entry.version)).not.toContain('999.0.0');
+    // The M27 gate of U6 gave the last placeholder, `lifetime_counters`, its number.
+    expect(GATEWAY_FEATURES_NOT_RELEASED).toEqual([]);
+    expect(GATEWAY_LABEL_MINIMUMS).toEqual(GATEWAY_FEATURE_MINIMUMS);
+    for (const placeholder of ['999.0.0', '99999.0.0']) {
+      expect(GATEWAY_FEATURE_MINIMUMS.map((entry): string => entry.version)).not.toContain(
+        placeholder,
+      );
+    }
     expect(gatewayVersionAtLeast('0.1.20', gatewayFeatureMinimum('message_list'))).toBe(false);
     expect(gatewayVersionAtLeast('0.1.21', gatewayFeatureMinimum('message_list'))).toBe(true);
   });
 
-  it('M27: deployment_facts is gateway-v0.1.18 and in the label; lifetime_counters is a placeholder no gateway has', () => {
+  it('M27: deployment_facts is gateway-v0.1.18 and in the label; lifetime_counters is gateway-v0.1.34', () => {
     // Proved from the public release tags: gateway-v0.1.17 lacks the config key and the
     // tracker, gateway-v0.1.18 has both.
     expect(GATEWAY_FEATURE_MINIMUMS[18]).toEqual({
@@ -96,19 +97,22 @@ describe('gateway feature minimums', () => {
     for (const version of ['0.1.18', 'gateway-v0.1.18', '0.1.33']) {
       expect(gatewayVersionAtLeast(version, gatewayFeatureMinimum('deployment_facts'))).toBe(true);
     }
-    // Not released: the hub sends the switch to no released gateway, and the label ignores it.
+    // Proved from the public release tags: gateway-v0.1.33 lacks the key, gateway-v0.1.34 has it.
     expect(GATEWAY_FEATURE_MINIMUMS[19]).toEqual({
       feature: 'lifetime_counters',
-      version: '99999.0.0',
+      version: '0.1.34',
     });
-    expect(GATEWAY_LABEL_MINIMUMS.map((entry) => entry.feature)).not.toContain('lifetime_counters');
-    for (const version of ['0.1.18', '0.1.33', '0.1.34', '9.9.9', undefined]) {
+    expect(GATEWAY_LABEL_MINIMUMS.map((entry) => entry.feature)).toContain('lifetime_counters');
+    for (const version of ['0.1.18', '0.1.33', 'test-1', undefined]) {
       expect(gatewayVersionAtLeast(version, gatewayFeatureMinimum('lifetime_counters'))).toBe(
         false,
       );
     }
-    // The label's cut-off is unchanged by both.
-    expect(highestGatewayMinimum()).toBe('0.1.31');
+    for (const version of ['0.1.34', 'gateway-v0.1.34', '0.2.0']) {
+      expect(gatewayVersionAtLeast(version, gatewayFeatureMinimum('lifetime_counters'))).toBe(true);
+    }
+    // The label's cut-off moves with it: a linked gateway below 0.1.34 is `below_minimum`.
+    expect(highestGatewayMinimum()).toBe('0.1.34');
   });
 
   it('lifecycle_events (M20) is gateway-v0.1.23, released at M20 gate 2', () => {
@@ -185,7 +189,7 @@ describe('gateway feature minimums', () => {
   });
 
   it('the highest minimum is by version, not by position', () => {
-    expect(highestGatewayMinimum()).toBe('0.1.31');
+    expect(highestGatewayMinimum()).toBe('0.1.34');
     const of = (...versions: string[]) =>
       highestGatewayMinimum(versions.map((version, n) => ({ feature: `made_up_${n}`, version })));
     expect(of('0.1.6', '0.2.0', '0.1.10')).toBe('0.2.0');

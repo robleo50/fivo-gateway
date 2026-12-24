@@ -17,8 +17,10 @@ export const ACCESS_WHY = [
   'own_membership',
   /** An operator-level role is not given or changed in an organization. */
   'operator_staff',
-  /** Content can be on for a test engine only. */
+  /** An operator admin switches content on for a test engine only (D-208). */
   'test_engines_only',
+  /** Needs the person's authenticator app (an engine that is not a test engine, M27 U9). */
+  'second_factor_needed',
   /** A person with only auditor roles never opens messages. */
   'auditor',
   'retired',

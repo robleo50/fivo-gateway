@@ -7,7 +7,8 @@
  *    whatever the config says;
  * 2. channel controls are on for the engine, as for every channel control;
  * 3. message content is on for the engine (`sensitive_reads` lists `message_content`): the
- *    hub lists it only for a test engine whose content switch is on;
+ *    hub lists it for any engine whose content switch is on. It does not keep writes to test
+ *    engines: the api does (`checkMessageWrite` and the read broker);
  * 4. the arguments match the command's strict schema.
  *
  * Each write is sent to the engine once and never retried. A bulk write counts the filter

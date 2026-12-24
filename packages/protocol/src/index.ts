@@ -46,6 +46,7 @@ export * from './deployments';
 export * from './sealing';
 // M7: the read tools of /mcp (names, limits, instructions, strict schemas).
 export * from './agent-tools';
+export * from './channel-activity';
 export * from './agent-control';
 // M12 A1: gateway labels, the feature minimums and their limits.
 export * from './gateway-labels';

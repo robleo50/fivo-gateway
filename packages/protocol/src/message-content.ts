@@ -38,8 +38,11 @@ export const CONTENT_REFUSAL_REASONS = [
   'off_for_engine',
   /** The person is not a named content viewer of the organization, or no longer is. */
   'not_a_viewer',
-  /** The engine is not a test engine; until D-160 is built content opens on test engines only. */
-  'not_a_test_engine',
+  /**
+   * The engine is not a test engine (M27 U9): the person has no authenticator app, or the
+   * fresh check was not made with its code.
+   */
+  'second_factor_needed',
   /** The engine's gateway is older than the `message_content` release. */
   'gateway_too_old',
   /** The message or attachment is over the content reply limit. */
@@ -133,6 +136,11 @@ export const ContentSwitchResponseSchema = z.strictObject({
   enabled: z.boolean(),
   /** True when the engine is a test engine (`phi_classification = 'test'`). */
   testEngine: z.boolean(),
+  /**
+   * True when the engine is not a test engine and the caller has no authenticator app: content
+   * cannot open for them until they set one up (M27 U9).
+   */
+  secondFactorNeeded: z.boolean(),
   /** True when the caller is an organization admin and may turn the switch. */
   canManage: z.boolean(),
   setAt: IsoTime.nullable(),
@@ -141,7 +149,16 @@ export const ContentSwitchResponseSchema = z.strictObject({
 export type ContentSwitchResponse = z.infer<typeof ContentSwitchResponseSchema>;
 
 /** PUT .../content-switch. */
-export const SetContentSwitchRequestSchema = z.strictObject({ enabled: z.boolean() });
+/**
+ * The fixed code of the ticked sentence, for an engine that is not a test engine (M27 U9):
+ * its messages hold real patient data, who can open them, every view is recorded, and the
+ * customer agreement (BAA) must cover it.
+ */
+export const CONTENT_SWITCH_ACKNOWLEDGEMENT = 'patient_data_acknowledged';
+export const SetContentSwitchRequestSchema = z.strictObject({
+  enabled: z.boolean(),
+  acknowledgement: z.literal(CONTENT_SWITCH_ACKNOWLEDGEMENT).optional(),
+});
 export type SetContentSwitchRequest = z.infer<typeof SetContentSwitchRequestSchema>;
 
 /** The longest an operator staff member is named for (D-155). */
