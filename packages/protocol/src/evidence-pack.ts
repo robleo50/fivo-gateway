@@ -1158,6 +1158,9 @@ export const EVIDENCE_READINESS_CODES = [
   'certificates_expiring',
   'access_never_read',
   'gateway_shares_account',
+  // M33 C7: the signed access reviews (0155). Shown in the list only: no part of a pack.
+  'engines_never_reviewed',
+  'last_review',
   'checks_never_ran',
   'findings_open',
   'findings_without_owner',

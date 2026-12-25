@@ -424,3 +424,140 @@ export const SetGroupRemediationResponseSchema = z.strictObject({
   updated: GroupCount,
 });
 export type SetGroupRemediationResponse = z.infer<typeof SetGroupRemediationResponseSchema>;
+
+// ---------------------------------------------------------------------------------------
+// M33 C7: the access review of one engine (0155)
+// ---------------------------------------------------------------------------------------
+//
+// A person says Needed or Not needed for every account of ONE connected engine and signs.
+// Fivo stores and audits the review and changes nothing on the engine. A signed review is
+// never changed; a new look is a new review. It is no part of an evidence pack.
+
+/** What a person signs. Versioned: the review row stores the version the person saw. */
+export const ACCESS_REVIEW_STATEMENT_VERSION = 1;
+export const ACCESS_REVIEW_STATEMENT =
+  'I have looked at the accounts of this engine listed here and marked each as needed or ' +
+  'not needed. My signature cannot be undone or changed. Fivo records my review and changes ' +
+  'nothing on the engine: an account marked not needed stays as it is until someone ' +
+  'disables or removes it there. This review is evidence for the organization\u2019s own ' +
+  'program; it is not a certification and does not state that the organization meets any rule.';
+
+export const ACCESS_REVIEW_DECISIONS = ['needed', 'not_needed'] as const;
+export type AccessReviewDecision = (typeof ACCESS_REVIEW_DECISIONS)[number];
+
+/** The longest reason a person may write beside a decision. */
+export const ACCESS_REVIEW_REASON_MAX = 500;
+/** An engine's accounts the Access tab reads at most, so a review holds at most this many. */
+export const ACCESS_REVIEW_ACCOUNTS_MAX = 500;
+/** The earlier reviews of an engine the list shows, newest first. */
+export const ACCESS_REVIEW_LIST_MAX = 50;
+
+/** Why a signature is refused. Nothing is written with any of them. */
+export const ACCESS_REVIEW_REFUSALS = {
+  account_missing: 'The review leaves out an account of the engine. Decide on every account.',
+  account_unknown: 'The review names an account that is not a current account of this engine.',
+  account_duplicate: 'The review names an account twice.',
+  accounts_changed:
+    'The accounts of the engine changed since you opened the review. Load them again and decide on the new list.',
+  pass_unknown: 'The review names an access read that Fivo does not hold.',
+  access_never_read:
+    'Fivo has not read the accounts of this engine yet, so there is nothing to review.',
+  engine_retired: 'The engine is retired. A retired engine is not reviewed.',
+  no_accounts: 'Fivo holds no current account of this engine, so there is nothing to review.',
+} as const;
+export type AccessReviewRefusal = keyof typeof ACCESS_REVIEW_REFUSALS;
+
+/** GET and POST /orgs/:orgId/compliance/engines/:engineId/access-reviews. */
+export const AccessReviewParamsSchema = z.object({
+  orgId: Uuid,
+  engineId: Uuid,
+  reviewId: Uuid,
+});
+
+/**
+ * POST .../access-reviews: the decision of EVERY current account of the engine, and the time
+ * of the access pass the person saw (`lastPassAt` of the access read).
+ */
+export const SignAccessReviewRequestSchema = z.strictObject({
+  passAt: z.iso.datetime(),
+  statementVersion: z.literal(ACCESS_REVIEW_STATEMENT_VERSION),
+  accounts: z
+    .array(
+      z.strictObject({
+        engineUserId: Uuid,
+        decision: z.enum(ACCESS_REVIEW_DECISIONS),
+        /** Optional; trimmed, and empty is stored as none. */
+        reason: z.string().max(ACCESS_REVIEW_REASON_MAX).nullable().optional(),
+      }),
+    )
+    .max(ACCESS_REVIEW_ACCOUNTS_MAX),
+});
+export type SignAccessReviewRequest = z.infer<typeof SignAccessReviewRequestSchema>;
+
+export const AccessReviewSummarySchema = z.strictObject({
+  id: Uuid,
+  signedAt: IsoTime,
+  /** The reviewer's name; null when the caller may not see who it is. */
+  reviewerName: z.string().nullable(),
+  /** True when the caller signed it. */
+  reviewedByYou: z.boolean(),
+  statementVersion: z.number().int(),
+  /** The newest access pass at the signature: the review's accounts are that pass's list. */
+  passAt: IsoTime,
+  accountCount: z.number().int().nonnegative(),
+  neededCount: z.number().int().nonnegative(),
+  notNeededCount: z.number().int().nonnegative(),
+});
+export type AccessReviewSummary = z.infer<typeof AccessReviewSummarySchema>;
+
+export const AccessReviewAccountSchema = z.strictObject({
+  engineUserId: Uuid,
+  /** The engine's user number and user name as they stood at the signature. */
+  mirthUserId: z.number().int().nonnegative(),
+  username: z.string(),
+  isGatewayAccount: z.boolean(),
+  serviceAccount: z.boolean(),
+  decision: z.enum(ACCESS_REVIEW_DECISIONS),
+  reason: z.string().nullable(),
+  /** Whether the engine's user list still holds the account now. */
+  stillOnEngine: z.boolean(),
+});
+export type AccessReviewAccount = z.infer<typeof AccessReviewAccountSchema>;
+
+/** One review with its accounts: the answer of a signature and of GET .../:reviewId. */
+export const AccessReviewResponseSchema = z.strictObject({
+  engineId: Uuid,
+  review: AccessReviewSummarySchema,
+  statement: z.strictObject({ version: z.number().int(), text: z.string() }),
+  accounts: z.array(AccessReviewAccountSchema),
+});
+export type AccessReviewResponse = z.infer<typeof AccessReviewResponseSchema>;
+
+/** GET .../access-reviews: the last reviews of an engine and what changed since the last. */
+export const EngineAccessReviewsResponseSchema = z.strictObject({
+  engineId: Uuid,
+  serverTime: IsoTime,
+  /** The access pass a review signed now would rest on; null when the accounts were never read. */
+  passAt: IsoTime.nullable(),
+  /** Whether the caller may sign (an admin or approver at organization or operator level). */
+  canSign: z.boolean(),
+  /** Why nobody can sign a review of this engine now; null when a review can be signed. */
+  blocked: z.enum(['access_never_read', 'engine_retired', 'no_accounts']).nullable(),
+  /** The statement a signature made now stores. */
+  statement: z.strictObject({ version: z.number().int(), text: z.string() }),
+  /** Newest first, ACCESS_REVIEW_LIST_MAX at most. */
+  reviews: z.array(AccessReviewSummarySchema),
+  /**
+   * Against the newest review; null when the engine was never reviewed. Ids of rows of the
+   * access read (`users[].id`).
+   */
+  sinceLast: z
+    .strictObject({
+      /** Current accounts the last review did not hold. */
+      newAccountIds: z.array(Uuid),
+      /** Accounts the last review marked not needed that the engine still lists. */
+      notNeededStillPresentIds: z.array(Uuid),
+    })
+    .nullable(),
+});
+export type EngineAccessReviewsResponse = z.infer<typeof EngineAccessReviewsResponseSchema>;
