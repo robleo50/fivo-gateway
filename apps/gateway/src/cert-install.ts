@@ -61,6 +61,7 @@ import {
   BACKUP_LIMITS,
   CERT_ASSIGN_ANSWER_CODES,
   CERT_CREATE_ANSWER_CODES,
+  CERT_HAND_ANSWER_CODES,
   READ_LIMITS,
   certAliasKey,
   certAssignTls,
@@ -76,9 +77,18 @@ import type {
   CertCreateAnswerCode,
   CertCreateArgs,
   CertCreateStepCode,
+  CertHandAnswer,
+  CertHandAnswerCode,
+  CertHandStepCode,
   CertInstallAnswer,
   CertInstallAnswerCode,
   CertInstallRenewalArgs,
+  CertImportKeyedArgs,
+  Sealed,
+  CertImportTrustedArgs,
+  CertInstallSignedArgs,
+  CertRemoveArgs,
+  CertUndoRemoveArgs,
   CertRenewalStepCode,
   CertRollbackRenewalArgs,
   Payload,
@@ -89,6 +99,9 @@ import type { Logger } from './log';
 import { makeNewPair } from './new-certificate';
 import type { CreatedPair } from './new-certificate';
 import type { RenewalStore } from './renewal-store';
+import type { RequestKeys } from './request-keys';
+import { readKeyedImport } from './keyed-import';
+import { SigningRequestError, checkSigned, checkTrusted, issuerNameOf } from './signing-request';
 import type { StoreBackup, StoreBackups } from './store-backups';
 
 type Outcome = Omit<Payload<'result'>, 'command_id' | 'at'>;
@@ -160,6 +173,17 @@ export interface CertInstallerDeps {
    */
   assignBackups?: AssignBackups;
   journals: InstallJournals;
+  /**
+   * M29 C4: the kept keys of open signing requests. Without it `certificate.install_signed`
+   * is refused with `tool_not_allowed`.
+   */
+  requestKeys?: RequestKeys;
+  /**
+   * M29 C4: opens the sealed text of `certificate.import_keyed` with this gateway's sealing
+   * key, bound to the organization, this gateway, the engine and the action. Throws when it
+   * does not open. Without it the command is refused with `tool_not_allowed`.
+   */
+  openImport?: (engineId: string, actionId: string, sealed: Sealed) => Promise<Uint8Array>;
   channelFacts: (session: EngineSession, channelId: string) => Promise<InstallChannelFacts>;
   /** The certificate plugin's version, or null when it cannot be read. */
   pluginVersion: (session: EngineSession) => Promise<string | null>;
@@ -175,8 +199,9 @@ export interface CertInstallerDeps {
 }
 
 /** The codes and steps of an install, a roll back and a creation (M29 C3a) together. */
-type AnyCode = CertInstallAnswerCode | CertCreateAnswerCode | CertAssignAnswerCode;
-type AnyStep = CertRenewalStepCode | CertCreateStepCode | CertAssignStepCode;
+type AnyCode =
+  CertInstallAnswerCode | CertCreateAnswerCode | CertAssignAnswerCode | CertHandAnswerCode;
+type AnyStep = CertRenewalStepCode | CertCreateStepCode | CertAssignStepCode | CertHandStepCode;
 
 class Stop extends Error {
   constructor(
@@ -400,6 +425,94 @@ function checkNamed(
     trustedSelfSigned: (alias) =>
       stores.trusted.some((one) => one.alias === alias && selfSigned(one)),
   };
+}
+
+/**
+ * One new entry for the local store: a new self-signed certificate (M29 C3a) or the signed
+ * certificate of a signing request with its kept key (M29 C4). `#add` writes both alike.
+ */
+interface AddSpec {
+  /** The creation's or the action's id: the backup, the journal and the hold carry it. */
+  id: string;
+  idField: 'creation_id' | 'action_id';
+  alias: string;
+  /** True when it is known before anything is read that the key will be no RSA key. */
+  ec: boolean;
+  /** The step that makes or checks the pair. */
+  step: 'generate' | 'check_upload';
+  failedEvent: string;
+  doneEvent: string;
+  /** The certificate and its key, in memory only. Throws a Stop with a fixed code. */
+  make: (pluginVersion: string | null) => Promise<CreatedPair>;
+  /**
+   * M29 C4: when the read back shows ANOTHER entry than the new one changed, the answer
+   * says so (`other_entry_changed`) and the roll back puts that entry back from the backup
+   * too. A creation (C3a) leaves such an entry as another writer's.
+   */
+  restoreOthers: boolean;
+  /** Called once the entry was written and read back. */
+  done?: () => void;
+  answer: (
+    status: 'done' | 'failed' | 'rolled_back' | 'rollback_failed',
+    code: AnyCode | null,
+    steps: Steps,
+    pair: CreatedPair | null,
+  ) => Outcome;
+}
+
+type RawStores = { local: unknown; trusted: unknown };
+
+/** What one store shall hold after an action by hand, and the public facts it answers. */
+interface PlannedChange {
+  store: 'local' | 'trusted';
+  entries: StoreWriteEntry[];
+  /** The entry that goes (a removal); null when one is added. */
+  oldFingerprint: string | null;
+  newFingerprint: string;
+  certificate: CertHandAnswer['certificate'];
+}
+
+interface HandChange {
+  id: string;
+  alias: string;
+  failedEvent: string;
+  doneEvent: string;
+  /** Throws a Stop with a fixed code. `raw` is the plugin's answer of this very read. */
+  plan: (stores: KeyedStores, step: AnyStep, raw: RawStores) => PlannedChange;
+}
+
+/**
+ * True when the plugin's answer says, for the entry at this alias, whether channels use it:
+ * the entry carries a `channelsInUse` field (null when none does, as recorded on 17 Dec
+ * 2026). An answer without the field for the entry tells nothing, and is not taken for "no".
+ */
+function useKnown(store: unknown, alias: string): boolean {
+  const list = (store as { list?: unknown } | null)?.list;
+  if (typeof list !== 'object' || list === null) return false;
+  const inner = Object.values(list as Record<string, unknown>)[0];
+  const entries = Array.isArray(inner) ? inner : [inner];
+  const found = entries.filter(
+    (one): one is Record<string, unknown> =>
+      typeof one === 'object' && one !== null && (one as { alias?: unknown }).alias === alias,
+  );
+  return found.length === 1 && Object.hasOwn(found[0] as object, 'channelsInUse');
+}
+
+/** The public facts of one stored certificate, for an answer. Null when it cannot be read. */
+function factsOf(pem: string, fingerprint: string): CertHandAnswer['certificate'] {
+  try {
+    const certificate = new X509Certificate(pem);
+    return {
+      fingerprint_sha256: fingerprint,
+      not_before: new Date(certificate.validFrom).toISOString(),
+      not_after: new Date(certificate.validTo).toISOString(),
+      chain_length: 0,
+      issuer_name: issuerNameOf(certificate),
+      self_issued: certificate.issuer === certificate.subject,
+    };
+  } catch {
+    return null;
+  }
 }
 
 interface Plan {
@@ -769,6 +882,32 @@ export class CertInstaller {
       const run: Run = { engineId, session, writer, steps, journal, sent: false };
       return this.#recoverAssign(run, journal);
     }
+    if (journal.kind === 'hand') {
+      // M29 C4: an import of a trusted certificate, a removal or an undo that was cut off:
+      // both stores go back to what the action's backup holds.
+      const run: Run = { engineId, session, writer, steps, journal, sent: false };
+      const kept = await this.#deps.backups.get(engineId, journal.renewal_id);
+      let code: AnyCode | undefined;
+      if (kept === 'missing' || kept === 'unreadable') {
+        steps.add('rollback', 'failed');
+        code = kept === 'missing' ? 'backup_missing' : 'backup_unreadable';
+      } else {
+        code = await this.#restoreAll(run, kept, true);
+      }
+      this.#deps.log.warn('renewal.recovered', {
+        engine_id: engineId,
+        renewal_id: journal.renewal_id,
+        code: code === undefined ? 'rolled_back' : 'rollback_failed',
+      });
+      if (code !== undefined) this.#hold(journal.renewal_id, true);
+      return {
+        commandId: journal.command_id,
+        outcome:
+          code === undefined
+            ? this.#answerHand('rolled_back', 'interrupted', steps, null)
+            : this.#answerHand('rollback_failed', 'rollback_failed', steps, null),
+      };
+    }
     const created = journal.kind === 'create';
     const args = {
       renewal_id: journal.renewal_id,
@@ -821,16 +960,610 @@ export class CertInstaller {
     command: { id: string; deadline: number },
     args: CertCreateArgs,
   ): Promise<Outcome> {
+    const iso = (at: number): string => new Date(at).toISOString();
+    return this.#add(engineId, command, {
+      id: args.creation_id,
+      idField: 'creation_id',
+      alias: args.alias,
+      ec: args.key_kind === 'ec_p256',
+      step: 'generate',
+      failedEvent: 'certificate.create_failed',
+      restoreOthers: false,
+      doneEvent: 'certificate.created',
+      make: () => makeNewPair(args, { now: this.#deps.now() }),
+      answer: (status, code, steps, pair) =>
+        this.#answerCreate(
+          status === 'done' ? 'created' : status,
+          code,
+          steps,
+          pair === null
+            ? null
+            : {
+                fingerprint_sha256: pair.fingerprint,
+                not_before: iso(pair.notBefore),
+                not_after: iso(pair.notAfter),
+                key_algorithm: pair.keyAlgorithm,
+                key_size: pair.keySize,
+              },
+        ),
+    });
+  }
+
+  /**
+   * M29 C4: installs the signed certificate of a signing request with the key kept for it,
+   * as ONE new entry of the local store, by the same steps as a creation: pre-check > check
+   * the upload > back up > re-read > build > write > read back. The upload is refused with a
+   * fixed code, and nothing is written, unless its first certificate carries the kept key's
+   * public key, is valid now, and every certificate after it issued and signed the one
+   * before. Only the first certificate is stored: the plugin damages or refuses an entry
+   * with a chain on a rewrite (the header of this file), so the chain is checked, counted
+   * and left out. The kept key is deleted once the entry was read back; a failure keeps it.
+   */
+  async installSigned(
+    engineId: string,
+    command: { id: string; deadline: number },
+    args: CertInstallSignedArgs,
+  ): Promise<Outcome> {
+    const keys = this.#deps.requestKeys;
+    if (keys === undefined) return { status: 'refused', reason: 'tool_not_allowed' };
+    const iso = (at: number): string => new Date(at).toISOString();
+    const step = 'check_upload';
+    let chain = 0;
+    let issuer: { name: string | null; self: boolean } = { name: null, self: false };
+    return this.#add(engineId, command, {
+      id: args.action_id,
+      idField: 'action_id',
+      alias: args.alias,
+      ec: false,
+      step,
+      failedEvent: 'certificate.install_signed_failed',
+      restoreOthers: true,
+      doneEvent: 'certificate.signed_installed',
+      make: async (version) => {
+        const kept = await keys.get(engineId, args.request_id);
+        if (kept === 'missing') throw new Stop('request_missing', step);
+        if (kept === 'unreadable') throw new Stop('request_unreadable', step);
+        if (kept.alias !== args.alias || kept.public_key_sha256 !== args.public_key_sha256) {
+          throw new Stop('key_mismatch', step);
+        }
+        let checked;
+        try {
+          checked = checkSigned(args.certificate_pem, kept.key_pem, this.#deps.now());
+        } catch (error) {
+          // A fixed code only: never what a parser said of the file.
+          throw new Stop(
+            error instanceof SigningRequestError ? error.code : 'upload_unreadable',
+            step,
+          );
+        }
+        if (checked.keyAlgorithm !== 'rsa' && !gatewayReleaseAtLeast(version, PLUGIN_EC_MINIMUM)) {
+          throw new Stop('key_type_unsupported', step);
+        }
+        chain = checked.chainLength;
+        issuer = { name: checked.issuerName, self: checked.selfIssued };
+        return {
+          certificatePem: checked.certificatePem,
+          keyPem: kept.key_pem,
+          fingerprint: checked.fingerprint,
+          notBefore: checked.notBefore,
+          notAfter: checked.notAfter,
+          keyAlgorithm: checked.keyAlgorithm,
+          keySize: checked.keySize,
+        };
+      },
+      // The key is in the engine's store now: the gateway keeps no second copy.
+      done: () => void keys.delete(args.request_id),
+      answer: (status, code, steps, pair) =>
+        this.#answerHand(
+          status,
+          code,
+          steps,
+          pair === null
+            ? null
+            : {
+                fingerprint_sha256: pair.fingerprint,
+                not_before: iso(pair.notBefore),
+                not_after: iso(pair.notAfter),
+                chain_length: chain,
+                issuer_name: issuer.name,
+                self_issued: issuer.self,
+              },
+        ),
+    });
+  }
+
+  /**
+   * M29 C4: imports a certificate with its private key as ONE new entry of the local store,
+   * by the same steps as a creation: pre-check > check what was sealed > back up > re-read >
+   * build > write > read back, and a roll back from the backup when the write or the read
+   * back fails. Before anything is written: the sealed text opens for this engine and this
+   * action, it holds one certificate with exactly one private key, the key is the
+   * certificate's, of an allowed type and size, the certificate is valid now and its chain
+   * is in order; the alias is free and the store is as it was read (the writer's own
+   * checks). Only the first certificate is stored, as for a signed certificate.
+   *
+   * The key is open in memory from the check until this call returns, and nowhere else: the
+   * journal holds ids and fingerprints, the backup is the store as it was before, and no
+   * log line and no answer carries more than a fixed code and public facts.
+   */
+  async importKeyed(
+    engineId: string,
+    command: { id: string; deadline: number },
+    args: CertImportKeyedArgs,
+  ): Promise<Outcome> {
+    const open = this.#deps.openImport;
+    if (open === undefined) return { status: 'refused', reason: 'tool_not_allowed' };
+    const iso = (at: number): string => new Date(at).toISOString();
+    const step = 'check_upload';
+    let chain = 0;
+    let issuer: { name: string | null; self: boolean } = { name: null, self: false };
+    return this.#add(engineId, command, {
+      id: args.action_id,
+      idField: 'action_id',
+      alias: args.alias,
+      ec: false,
+      step,
+      failedEvent: 'certificate.import_keyed_failed',
+      restoreOthers: true,
+      doneEvent: 'certificate.keyed_imported',
+      make: async (version) => {
+        let opened: Uint8Array;
+        try {
+          opened = await open(engineId, args.action_id, args.sealed);
+        } catch {
+          throw new Stop('seal_unreadable', step);
+        }
+        let checked;
+        let keyPem: string;
+        try {
+          const read = readKeyedImport(opened);
+          keyPem = read.keyPem;
+          checked = checkSigned(read.certificatesPem, keyPem, this.#deps.now());
+        } catch (error) {
+          // A fixed code only: never what a parser said of the file or the key.
+          throw new Stop(
+            error instanceof SigningRequestError
+              ? error.code === 'upload_unreadable' || error.code === 'request_unreadable'
+                ? 'import_unreadable'
+                : error.code
+              : 'import_unreadable',
+            step,
+          );
+        }
+        if (checked.keyAlgorithm !== 'rsa' && !gatewayReleaseAtLeast(version, PLUGIN_EC_MINIMUM)) {
+          throw new Stop('key_type_unsupported', step);
+        }
+        chain = checked.chainLength;
+        issuer = { name: checked.issuerName, self: checked.selfIssued };
+        return {
+          certificatePem: checked.certificatePem,
+          keyPem,
+          fingerprint: checked.fingerprint,
+          notBefore: checked.notBefore,
+          notAfter: checked.notAfter,
+          keyAlgorithm: checked.keyAlgorithm,
+          keySize: checked.keySize,
+        };
+      },
+      answer: (status, code, steps, pair) =>
+        this.#answerHand(
+          status,
+          code,
+          steps,
+          pair === null
+            ? null
+            : {
+                fingerprint_sha256: pair.fingerprint,
+                not_before: iso(pair.notBefore),
+                not_after: iso(pair.notAfter),
+                chain_length: chain,
+                issuer_name: issuer.name,
+                self_issued: issuer.self,
+              },
+        ),
+    });
+  }
+
+  /**
+   * M29 C4: one certificate without a key, as ONE new entry of the trusted store. Refused,
+   * and nothing written, unless it parses alone and is valid now, and no entry of either
+   * store has the alias.
+   */
+  async importTrusted(
+    engineId: string,
+    command: { id: string; deadline: number },
+    args: CertImportTrustedArgs,
+  ): Promise<Outcome> {
+    const iso = (at: number): string => new Date(at).toISOString();
+    return this.#change(engineId, command, {
+      id: args.action_id,
+      alias: args.alias,
+      failedEvent: 'certificate.import_trusted_failed',
+      doneEvent: 'certificate.trusted_imported',
+      plan: (stores, step) => {
+        const ours = certAliasKey(args.alias);
+        if ([...stores.local, ...stores.trusted].some((one) => certAliasKey(one.alias) === ours)) {
+          throw new Stop('alias_exists', step);
+        }
+        // A roll back of the first entry would have to PUT an empty store, which the gate of
+        // the connector never sends (storeBodyFits): such an import does not start.
+        if (stores.trusted.length === 0) throw new Stop('store_empty', step);
+        let checked;
+        try {
+          checked = checkTrusted(args.certificate_pem, this.#deps.now());
+        } catch (error) {
+          // A fixed code only: never what a parser said of the file.
+          throw new Stop(
+            error instanceof SigningRequestError ? error.code : 'upload_unreadable',
+            'check_upload',
+          );
+        }
+        return {
+          store: 'trusted',
+          entries: [
+            ...plain(stores.trusted),
+            { alias: args.alias, certificate: checked.certificatePem },
+          ],
+          oldFingerprint: null,
+          newFingerprint: checked.fingerprint,
+          certificate: {
+            fingerprint_sha256: checked.fingerprint,
+            not_before: iso(checked.notBefore),
+            not_after: iso(checked.notAfter),
+            chain_length: 0,
+            issuer_name: checked.issuerName,
+            self_issued: checked.selfIssued,
+          },
+        };
+      },
+    });
+  }
+
+  /**
+   * M29 C4: one entry of one store goes. Before the backup and again right before the write
+   * the LIVE engine is asked: the entry must be there under exactly this alias with exactly
+   * this one certificate (`alias_missing`, `alias_changed`), the plugin must say whether a
+   * channel uses it (`in_use_unknown` when its answer has no such field for the entry) and
+   * must name none (`in_use`). What Fivo has stored about its use is not asked here at all.
+   * The backup of this action stays on the gateway: an undo puts the entry back from it.
+   */
+  async remove(
+    engineId: string,
+    command: { id: string; deadline: number },
+    args: CertRemoveArgs,
+  ): Promise<Outcome> {
+    return this.#change(engineId, command, {
+      id: args.action_id,
+      alias: args.alias,
+      failedEvent: 'certificate.remove_failed',
+      doneEvent: 'certificate.removed',
+      plan: (stores, step, raw) => {
+        const found = stores[args.store].filter((one) => one.alias === args.alias);
+        const entry = found[0];
+        if (entry === undefined) throw new Stop('alias_missing', step);
+        const prints = printsOf(entry.certificate);
+        if (found.length !== 1 || prints === undefined) throw new Stop('store_shape_unknown', step);
+        if (prints.length !== 1) throw new Stop('certificate_chain', step);
+        if (prints[0] !== args.fingerprint_sha256) throw new Stop('alias_changed', step);
+        // The plugin's own word on its use, from this very read. No field: not known.
+        if (!useKnown(raw[args.store], args.alias)) throw new Stop('in_use_unknown', step);
+        if (entry.channelNames.length > 0) throw new Stop('in_use', step);
+        const rest = stores[args.store].filter((one) => one.alias !== args.alias);
+        // The gate of the connector never sends an empty store (storeBodyFits).
+        if (rest.length === 0) throw new Stop('store_empty', step);
+        return {
+          store: args.store,
+          entries: plain(rest),
+          oldFingerprint: args.fingerprint_sha256,
+          newFingerprint: args.fingerprint_sha256,
+          certificate: factsOf(entry.certificate, args.fingerprint_sha256),
+        };
+      },
+    });
+  }
+
+  /**
+   * M29 C4: the undo of a removal. The entry is read from the sealed backup of that removal
+   * on this gateway (`backup_missing`, `backup_unreadable`) and added again, with its key
+   * when it had one, only while neither store has anything at the alias (`alias_exists`:
+   * the store changed there since, and nothing is overwritten).
+   */
+  async undoRemove(
+    engineId: string,
+    command: { id: string; deadline: number },
+    args: CertUndoRemoveArgs,
+  ): Promise<Outcome> {
+    const kept = await this.#deps.backups.get(engineId, args.remove_id);
+    return this.#change(engineId, command, {
+      id: args.action_id,
+      alias: args.alias,
+      failedEvent: 'certificate.undo_remove_failed',
+      doneEvent: 'certificate.remove_undone',
+      plan: (stores, step) => {
+        if (kept === 'missing') throw new Stop('backup_missing', step);
+        if (kept === 'unreadable') throw new Stop('backup_unreadable', step);
+        const old = kept[args.store].find((one) => one.alias === args.alias);
+        const prints = old === undefined ? undefined : printsOf(old.certificate);
+        if (
+          old === undefined ||
+          kept.alias !== args.alias ||
+          prints?.join() !== args.fingerprint_sha256
+        ) {
+          throw new Stop('backup_unreadable', step);
+        }
+        const ours = certAliasKey(args.alias);
+        if ([...stores.local, ...stores.trusted].some((one) => certAliasKey(one.alias) === ours)) {
+          throw new Stop('alias_exists', step);
+        }
+        return {
+          store: args.store,
+          entries: [...plain(stores[args.store]), old],
+          oldFingerprint: null,
+          newFingerprint: args.fingerprint_sha256,
+          certificate: factsOf(old.certificate, args.fingerprint_sha256),
+        };
+      },
+    });
+  }
+
+  /**
+   * The one writer of an import of a trusted certificate, a removal and its undo: pre-check
+   * > back up > re-read > build > write > read back, one PUT of one store. `plan` looks at
+   * the stores as just read and says what that store shall hold; it runs at the pre-check
+   * and again on the re-read, right before the write. After the write BOTH stores must be
+   * exactly as planned: the written one entry for entry, the other as the backup holds it.
+   * Anything else puts both stores back as the backup holds them (`other_entry_changed`
+   * when an entry that was not this action's differs).
+   */
+  async #change(
+    engineId: string,
+    command: { id: string; deadline: number },
+    spec: HandChange,
+  ): Promise<Outcome> {
     const steps = new Steps(this.#deps.now);
     if (this.busy(engineId) !== undefined) return { status: 'refused', reason: 'renewal_running' };
     this.#running.set(engineId, command.id);
     const session = this.#deps.session(engineId);
     const writer = this.#deps.writer(engineId);
     if (session === undefined || writer === undefined) {
-      return this.#answerCreate('failed', 'engine_unreachable', steps, null);
+      return this.#answerHand('failed', 'engine_unreachable', steps, null);
     }
     const run: Run = { engineId, session, writer, steps, journal: undefined, sent: false };
-    const ours = certAliasKey(args.alias);
+    const look = async (step: AnyStep): Promise<{ stores: KeyedStores; raw: RawStores }> => {
+      let raw: RawStores | undefined;
+      const stores = await this.#read(session, step, (seen) => (raw = seen));
+      if (raw === undefined) throw new Stop('store_shape_unknown', step);
+      return { stores, raw };
+    };
+    let backup: StoreBackup | undefined;
+    let planned: PlannedChange | undefined;
+    let wrote = false;
+    let unsettled = false;
+    try {
+      this.#timeLeft(command.deadline, WRITE_MIN_LEFT_MS, 'time_short', 'precheck');
+      // 1. Pre-check: nothing is written.
+      const first = await look('precheck');
+      const version = await this.#deps.pluginVersion(session).catch(() => null);
+      planned = spec.plan(first.stores, 'precheck', first.raw);
+      this.#guard(asWritten(first.stores), planned.store === 'trusted', version, 'precheck');
+      steps.add('precheck', 'ok');
+
+      // 2. Back up both stores whole, sealed.
+      backup = {
+        renewal_id: spec.id,
+        engine_id: engineId,
+        alias: spec.alias,
+        old_fingerprint: planned.oldFingerprint,
+        new_fingerprint: planned.newFingerprint,
+        made_at: this.#deps.now(),
+        local: plain(first.stores.local),
+        trusted: plain(first.stores.trusted),
+      };
+      try {
+        await this.#deps.backups.put(backup);
+        this.#deps.backups.prune(engineId, new Set([spec.id]));
+      } catch {
+        throw new Stop('backup_failed', 'backup');
+      }
+      steps.add('backup', 'ok');
+
+      // 3. Re-read, right before the write: any difference from the backup stops it, and
+      // the plan is made again from what the live engine says now (its use among it).
+      const second = await look('reread');
+      const before = seeStores(backup, 'reread');
+      const again = seeStores(asWritten(second.stores), 'reread');
+      if (!sameList(before.local, again.local) || !sameList(before.trusted, again.trusted)) {
+        throw new Stop('store_changed', 'reread');
+      }
+      planned = spec.plan(second.stores, 'reread', second.raw);
+      steps.add('reread', 'ok');
+
+      // 4. Build: the one store as planned, the other as just read.
+      const other = planned.store === 'local' ? 'trusted' : 'local';
+      const built = {
+        local: planned.store === 'local' ? planned.entries : plain(second.stores.local),
+        trusted: planned.store === 'trusted' ? planned.entries : plain(second.stores.trusted),
+      };
+      this.#guard(built, planned.store === 'trusted', version, 'build');
+      const want = seeStores(built, 'build');
+      steps.add('build', 'ok');
+
+      // 5. The journal, then the one store: one PUT.
+      this.#timeLeft(command.deadline, WRITE_MIN_LEFT_MS, 'time_short', 'write');
+      run.journal = {
+        engine_id: engineId,
+        renewal_id: spec.id,
+        command_id: command.id,
+        kind: 'hand',
+        alias: spec.alias,
+        old_fingerprint: planned.oldFingerprint,
+        new_fingerprint: planned.newFingerprint,
+        step: planned.store === 'local' ? 'local_put' : 'trusted_put',
+        trusted_changed: planned.store === 'trusted',
+        channels: [],
+        started_at: this.#deps.now(),
+        step_at: this.#deps.now(),
+      };
+      try {
+        await this.#deps.journals.write(run.journal);
+      } catch {
+        run.journal = undefined;
+        throw new Stop('backup_failed', 'write');
+      }
+      const put = await writer.put(planned.store, planned.entries);
+      if (put === 'not_sent') {
+        // Nothing reached the engine: nothing to roll back.
+        this.#deps.journals.remove(engineId);
+        run.journal = undefined;
+        throw new Stop('write_failed', 'write');
+      }
+      wrote = true;
+      run.sent = true;
+      unsettled = put === 'uncertain';
+      if (put !== 'written') throw new Stop('write_failed', 'write');
+      steps.add('write', 'ok');
+
+      // 6. Read back: both stores, every entry by all its certificates and its key.
+      await this.#journal(run, 'readback');
+      const third = await this.#read(session, 'readback').catch(() => {
+        throw new Stop('readback_failed', 'readback');
+      });
+      const got = seeStores(asWritten(third), 'readback');
+      if (!sameList(want[other], got[other])) throw new Stop('other_entry_changed', 'readback');
+      // This action's own entry is compared by its alias as a Java keystore compares (the
+      // engine may answer it in another case); every other entry by its alias as it was.
+      const mine = certAliasKey(spec.alias);
+      const own = (list: readonly Seen[]): Seen[] =>
+        list.map((one) => (certAliasKey(one.alias) === mine ? { ...one, alias: mine } : one));
+      if (!sameList(own(want[planned.store]), own(got[planned.store]))) {
+        // An entry that this action did not add or take out and that is not as it was.
+        const others = (list: readonly Seen[]): Seen[] =>
+          list.filter((one) => certAliasKey(one.alias) !== mine);
+        throw new Stop(
+          sameList(others(want[planned.store]), others(got[planned.store]))
+            ? 'readback_failed'
+            : 'other_entry_changed',
+          'readback',
+        );
+      }
+      steps.add('readback', 'ok');
+    } catch (error) {
+      const stop =
+        error instanceof Stop
+          ? error
+          : wrote
+            ? new Stop('readback_failed', 'readback')
+            : new Stop('engine_unreachable', steps.rows.length === 0 ? 'precheck' : 'backup');
+      steps.add(stop.step, 'failed');
+      this.#deps.log.warn(spec.failedEvent, {
+        engine_id: engineId,
+        action_id: spec.id,
+        step: stop.step,
+        code: stop.code,
+      });
+      if (!wrote || backup === undefined || run.journal === undefined) {
+        return this.#answerHand('failed', stop.code, steps, null);
+      }
+      const back = await this.#restoreAll(run, backup, unsettled);
+      if (back !== undefined) {
+        this.#hold(spec.id, true);
+        return this.#answerHand('rollback_failed', 'rollback_failed', steps, null);
+      }
+      return this.#answerHand('rolled_back', stop.code, steps, null);
+    }
+    this.#deps.log.info(spec.doneEvent, { engine_id: engineId, action_id: spec.id });
+    return this.#answerHand('done', null, steps, planned.certificate);
+  }
+
+  /**
+   * Puts both stores back exactly as a backup holds them: reads (after a PUT with no answer
+   * until the store has settled), writes each store that differs once, guarded, and reads
+   * back. `undefined`: the stores are as the backup. Otherwise a fixed code.
+   */
+  async #restoreAll(run: Run, backup: StoreBackup, settle: boolean): Promise<AnyCode | undefined> {
+    const { session, writer, steps } = run;
+    const limit = Date.now() + this.#timing.patienceMs;
+    const once = (): Promise<KeyedStores> => this.#read(session, 'rollback');
+    try {
+      await this.#journalQuiet(run, 'rollback');
+      const now = settle ? await this.#settled(once, limit) : await once();
+      const have = seeStores(asWritten(now), 'rollback');
+      const wanted = { local: [...backup.local], trusted: [...backup.trusted] };
+      const want = seeStores(wanted, 'rollback');
+      const localDiffers = !sameList(have.local, want.local);
+      const trustedDiffers = !sameList(have.trusted, want.trusted);
+      if (localDiffers || trustedDiffers) {
+        const version = await this.#deps.pluginVersion(session).catch(() => null);
+        this.#guard(wanted, trustedDiffers, version, 'rollback');
+        let uncertain = false;
+        for (const store of ['local', 'trusted'] as const) {
+          if (store === 'local' ? !localDiffers : !trustedDiffers) continue;
+          const outcome = await writer.put(store, wanted[store]);
+          run.sent = run.sent || outcome !== 'not_sent';
+          uncertain = uncertain || outcome === 'uncertain';
+        }
+        const after = uncertain ? await this.#settled(once, limit) : await once();
+        const got = seeStores(asWritten(after), 'rollback');
+        if (!sameList(got.local, want.local) || !sameList(got.trusted, want.trusted)) {
+          throw new Stop('rollback_failed', 'rollback');
+        }
+      }
+      steps.add('rollback', 'ok');
+      return undefined;
+    } catch (error) {
+      steps.add('rollback', 'failed');
+      const code = error instanceof Stop ? error.code : 'rollback_failed';
+      this.#deps.log.error('renewal.rollback_failed', {
+        engine_id: run.engineId,
+        renewal_id: backup.renewal_id,
+        code,
+      });
+      return code;
+    }
+  }
+
+  /** The answer of an action by hand: a status, a fixed code, step rows and public facts. */
+  #answerHand(
+    status: CertHandAnswer['status'],
+    code: AnyCode | null,
+    steps: Steps,
+    certificate: CertHandAnswer['certificate'],
+  ): Outcome {
+    const known = (CERT_HAND_ANSWER_CODES as readonly string[]).includes(code ?? '');
+    const reason: CertHandAnswerCode | null =
+      status === 'done'
+        ? null
+        : code !== null && known
+          ? (code as CertHandAnswerCode)
+          : status === 'failed'
+            ? 'engine_unreachable'
+            : 'rollback_failed';
+    const data: CertHandAnswer = {
+      status,
+      reason_code: reason,
+      steps: steps.rows as CertHandAnswer['steps'],
+      request: null,
+      certificate,
+    };
+    return reason === null ? { status: 'ok', data } : { status: 'failed', reason, data };
+  }
+
+  /** The one writer of a new local entry (AddSpec). */
+  async #add(
+    engineId: string,
+    command: { id: string; deadline: number },
+    spec: AddSpec,
+  ): Promise<Outcome> {
+    const steps = new Steps(this.#deps.now);
+    if (this.busy(engineId) !== undefined) return { status: 'refused', reason: 'renewal_running' };
+    this.#running.set(engineId, command.id);
+    const session = this.#deps.session(engineId);
+    const writer = this.#deps.writer(engineId);
+    if (session === undefined || writer === undefined) {
+      return spec.answer('failed', 'engine_unreachable', steps, null);
+    }
+    const run: Run = { engineId, session, writer, steps, journal: undefined, sent: false };
+    const ours = certAliasKey(spec.alias);
     const absent = (stores: KeyedStores, step: AnyStep): void => {
       if ([...stores.local, ...stores.trusted].some((one) => certAliasKey(one.alias) === ours)) {
         throw new Stop('alias_exists', step);
@@ -840,16 +1573,6 @@ export class CertInstaller {
     let pair: CreatedPair | undefined;
     let wrote = false;
     let unsettled = false;
-    const facts = (): CertCreateAnswer['certificate'] =>
-      pair === undefined
-        ? null
-        : {
-            fingerprint_sha256: pair.fingerprint,
-            not_before: new Date(pair.notBefore).toISOString(),
-            not_after: new Date(pair.notAfter).toISOString(),
-            key_algorithm: pair.keyAlgorithm,
-            key_size: pair.keySize,
-          };
     try {
       this.#timeLeft(command.deadline, WRITE_MIN_LEFT_MS, 'time_short', 'precheck');
       // 1. Pre-check: nothing is written and no key is made yet.
@@ -860,24 +1583,24 @@ export class CertInstaller {
       if (first.local.length === 0) throw new Stop('store_empty', 'precheck');
       const version = await this.#deps.pluginVersion(session).catch(() => null);
       this.#guard(asWritten(first), false, version, 'precheck');
-      if (args.key_kind === 'ec_p256' && !gatewayReleaseAtLeast(version, PLUGIN_EC_MINIMUM)) {
+      if (spec.ec && !gatewayReleaseAtLeast(version, PLUGIN_EC_MINIMUM)) {
         throw new Stop('key_type_unsupported', 'precheck');
       }
       steps.add('precheck', 'ok');
 
       // 2. The key pair and the certificate, here and in memory only.
       try {
-        pair = await makeNewPair(args, { now: this.#deps.now() });
-      } catch {
-        throw new Stop('generation_failed', 'generate');
+        pair = await spec.make(version);
+      } catch (error) {
+        throw error instanceof Stop ? error : new Stop('generation_failed', spec.step);
       }
-      steps.add('generate', 'ok');
+      steps.add(spec.step, 'ok');
 
       // 3. Back up both stores whole, sealed.
       backup = {
-        renewal_id: args.creation_id,
+        renewal_id: spec.id,
         engine_id: engineId,
-        alias: args.alias,
+        alias: spec.alias,
         old_fingerprint: null,
         new_fingerprint: pair.fingerprint,
         made_at: this.#deps.now(),
@@ -886,7 +1609,7 @@ export class CertInstaller {
       };
       try {
         await this.#deps.backups.put(backup);
-        this.#deps.backups.prune(engineId, new Set([args.creation_id]));
+        this.#deps.backups.prune(engineId, new Set([spec.id]));
       } catch {
         throw new Stop('backup_failed', 'backup');
       }
@@ -904,7 +1627,7 @@ export class CertInstaller {
 
       // 5. Build: every local entry as just read, plus the one new entry.
       const added: StoreWriteEntry = {
-        alias: args.alias,
+        alias: spec.alias,
         certificate: pair.certificatePem,
         key: pair.keyPem,
       };
@@ -918,10 +1641,10 @@ export class CertInstaller {
       this.#timeLeft(command.deadline, WRITE_MIN_LEFT_MS, 'time_short', 'write');
       run.journal = {
         engine_id: engineId,
-        renewal_id: args.creation_id,
+        renewal_id: spec.id,
         command_id: command.id,
         kind: 'create',
-        alias: args.alias,
+        alias: spec.alias,
         old_fingerprint: null,
         new_fingerprint: pair.fingerprint,
         step: 'local_put',
@@ -960,6 +1683,12 @@ export class CertInstaller {
       const rest = got.local.filter((one) => certAliasKey(one.alias) !== ours);
       const made = news[0];
       if (
+        spec.restoreOthers &&
+        (!sameList(before.local, rest) || !sameList(before.trusted, got.trusted))
+      ) {
+        throw new Stop('other_entry_changed', 'readback');
+      }
+      if (
         news.length !== 1 ||
         made === undefined ||
         made.prints.join() !== pair.fingerprint ||
@@ -981,40 +1710,42 @@ export class CertInstaller {
               )
             : new Stop('engine_unreachable', steps.rows.length === 0 ? 'precheck' : 'backup');
       steps.add(stop.step, 'failed');
-      this.#deps.log.warn('certificate.create_failed', {
+      this.#deps.log.warn(spec.failedEvent, {
         engine_id: engineId,
-        creation_id: args.creation_id,
+        [spec.idField]: spec.id,
         step: stop.step,
         code: stop.code,
       });
       if (!wrote || backup === undefined || run.journal === undefined || pair === undefined) {
-        return this.#answerCreate('failed', stop.code, steps, null);
+        return spec.answer('failed', stop.code, steps, null);
       }
       const back = await this.#rollBack(
         run,
         backup,
         {
-          renewal_id: args.creation_id,
-          alias: args.alias,
+          renewal_id: spec.id,
+          alias: spec.alias,
           old_fingerprint: null,
           new_fingerprint: pair.fingerprint,
           created: true,
+          ...(spec.restoreOthers ? { restoreOthers: true } : {}),
         },
         { mode: 'automatic', probed: new Map(), unsettled },
       );
       if (back !== undefined) {
-        this.#hold(args.creation_id, true);
-        return this.#answerCreate('rollback_failed', 'rollback_failed', steps, facts());
+        this.#hold(spec.id, true);
+        return spec.answer('rollback_failed', 'rollback_failed', steps, pair ?? null);
       }
-      return this.#answerCreate('rolled_back', stop.code, steps, null);
+      return spec.answer('rolled_back', stop.code, steps, null);
     }
-    this.#deps.log.info('certificate.created', {
+    spec.done?.();
+    this.#deps.log.info(spec.doneEvent, {
       engine_id: engineId,
-      creation_id: args.creation_id,
+      [spec.idField]: spec.id,
       key_algorithm: pair.keyAlgorithm,
       key_size: pair.keySize,
     });
-    return this.#answerCreate('created', null, steps, facts());
+    return spec.answer('done', null, steps, pair ?? null);
   }
 
   /** The answer of a creation: a status, a fixed code, step rows and public facts. */
@@ -1732,9 +2463,17 @@ export class CertInstaller {
     return last;
   }
 
-  async #read(session: EngineSession, step: AnyStep): Promise<KeyedStores> {
+  async #read(
+    session: EngineSession,
+    step: AnyStep,
+    raw?: (seen: RawStores) => void,
+  ): Promise<KeyedStores> {
     try {
-      return await readKeyedStores(() => rawPluginStores(session, READ_LIMITS));
+      return await readKeyedStores(async () => {
+        const seen = await rawPluginStores(session, READ_LIMITS);
+        raw?.(seen);
+        return seen;
+      });
     } catch (error) {
       const code = error instanceof KeyedStoreError ? error.code : 'engine_error';
       if (code === 'plugin_missing') throw new Stop('plugin_missing', step);
@@ -2083,6 +2822,8 @@ export class CertInstaller {
       new_fingerprint: string;
       /** M29 C3a: the entry was added, not replaced: the roll back removes it. */
       created?: boolean;
+      /** M29 C4: every entry of the backup that differs now is put back, not only ours. */
+      restoreOthers?: boolean;
     },
     how:
       | { mode: 'automatic'; probed: ReadonlyMap<string, string | null>; unsettled: boolean }
@@ -2130,6 +2871,13 @@ export class CertInstaller {
       ): StoreWriteEntry[] => {
         const out = current[store].map((one) => {
           const old = backup[store].find((entry) => entry.alias === one.alias);
+          if (old !== undefined && !isOurs(one.alias) && args.restoreOthers === true) {
+            const was = kept[store].find((entry) => entry.alias === one.alias) as Seen;
+            const same =
+              printsOf(one.certificate)?.join() === was.prints.join() &&
+              keyOf(one.key)?.digest === was.key?.digest;
+            return same ? one : old;
+          }
           if (old === undefined || !isOurs(one.alias)) return one;
           const prints = printsOf(one.certificate);
           const before = kept[store].find((entry) => entry.alias === one.alias) as Seen;

@@ -29,6 +29,8 @@ export interface FakeChannel {
    * `value-first`: the entry's metadata object is written before its key. `none`: no entry.
    */
   listMetadata?: 'value-first' | 'none';
+  /** M29 C3c: the alias the source listener is set to present. Left out: no plugin block. */
+  serverCertificateAlias?: string;
 }
 
 export const channelId = (n: number): string =>
@@ -183,7 +185,20 @@ export function definition(channel: FakeChannel): unknown {
         name: 'sourceConnector',
         properties: {
           '@class': 'com.mirth.connect.connectors.tcp.TcpReceiverProperties',
-          pluginProperties: null,
+          pluginProperties:
+            channel.serverCertificateAlias === undefined
+              ? null
+              : {
+                  'org.openintegrationengine.tlsmanager.shared.properties.TLSConnectorProperties': {
+                    '@version': '1.0.0',
+                    isTlsManagerEnabled: true,
+                    trustSystemTruststore: true,
+                    crlMode: 'HARD_FAIL',
+                    ocspMode: 'HARD_FAIL',
+                    isHostnameVerificationEnabled: true,
+                    serverCertificateAlias: channel.serverCertificateAlias,
+                  },
+                },
           listenerConnectorProperties: { host: '0.0.0.0', port: '6661' },
           sourceConnectorProperties: {
             responseVariable: 'None',

@@ -228,7 +228,8 @@ function rowSchema<E extends z.ZodRawShape>(
     fields[name] = optional.includes(name) ? kindSchema(kind).optional() : kindSchema(kind);
   }
   return z.strictObject({ ...fields, ...extra }) as unknown as z.ZodType<
-    Record<string, unknown> & { [K in keyof E]: z.infer<E[K]> }
+    // An optional key of `extra` stays optional (M29 C3c); no extra adds nothing.
+    Record<string, unknown> & (keyof E extends never ? unknown : z.infer<z.ZodObject<E>>)
   >;
 }
 
@@ -250,6 +251,13 @@ const connectorSchema = rowSchema(CONNECTOR_SPEC, {
   transformer_steps: z
     .array(rowSchema(TRANSFORMER_STEP_SPEC, { sequence_number: sequence, response: z.boolean() }))
     .max(2048),
+  /**
+   * M29 C3c (0143): the alias of the certificate assigned to a listener connector of the
+   * certificate plugin; null when none is assigned. Left out ("not reported") by a gateway
+   * whose config has no `certificate_alias_facts`, for a connector that is no such listener,
+   * and when its TLS settings could not be read. Nothing else of the TLS settings is sent.
+   */
+  server_certificate_alias: z.string().min(1).max(255).nullable().optional(),
 });
 export type ConnectorFacts = z.infer<typeof connectorSchema>;
 

@@ -39,10 +39,12 @@ export * from './certificates';
 export * from './certificate-renewal';
 export * from './certificate-assign';
 export * from './certificate-assign-person';
+export * from './certificate-by-hand';
 export * from './certificate-create';
 // M29 C1: the Certificates page and fivo_certificate_overview.
 export * from './certificate-overview';
 export * from './certificate-automation';
+export * from './certificate-presented';
 // M13 CC2: the TLS handshake probe and the `tls_probes` frame.
 export * from './tls-probes';
 // M13 CC4: the engine access audit and the `access` frame.
@@ -1307,6 +1309,7 @@ export const ALERT_KINDS = [
   'agent_breaker_open',
   'agent_engine_added',
   'cert_renewal_failed',
+  'cert_presented_mismatch',
 ] as const;
 export const AlertKindSchema = z.enum(ALERT_KINDS);
 
@@ -1457,6 +1460,12 @@ export const AlertRuleParamsSchemas = {
    * One alert per engine and alias.
    */
   cert_renewal_failed: z.strictObject({}),
+  /**
+   * M29 C3c (0143): a listener presents another certificate than the one assigned to its
+   * connector. No numbers: the stored assignment, certificate and handshake decide. One
+   * alert per connector.
+   */
+  cert_presented_mismatch: z.strictObject({}),
 } as const;
 export type AlertRuleParams = {
   [K in AlertKindName]: z.infer<(typeof AlertRuleParamsSchemas)[K]>;

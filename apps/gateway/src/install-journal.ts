@@ -64,7 +64,12 @@ const journalSchema = z.strictObject({
    * is the assignment's id, `alias` the first alias it names (or `-`), and the two
    * fingerprints are the digests of the connector's TLS settings before and as built.
    */
-  kind: z.enum(['install', 'rollback', 'create', 'assign']),
+  /**
+   * `hand` (M29 C4): one store was being written by an import of a trusted certificate, a
+   * removal or its undo; `renewal_id` is the action's id. At start both stores are put back
+   * as the action's backup holds them.
+   */
+  kind: z.enum(['install', 'rollback', 'create', 'assign', 'hand']),
   alias: z.string().min(1).max(255),
   /** Null for a `create`: nothing was there before. */
   old_fingerprint: z.string().regex(FINGERPRINT).nullable(),

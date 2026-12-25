@@ -979,4 +979,48 @@ describe('a pass that is asked for', () => {
     expect(listReads).toBe(3);
     inventory.stop();
   });
+
+  it('M29 C3c: sends each listener’s assigned certificate alias only under the config switch, and nothing else new', async () => {
+    const engine = new FakeInventoryEngine(2);
+    const [first] = [...engine.channels.values()];
+    first!.serverCertificateAlias = 'made-up-one';
+    const inventory = inventoryOf(engine, ENGINE);
+    // Without the switch (an older hub): no connector carries the key.
+    const before = await inventory.pass();
+    const keyed = (facts: typeof before.facts) =>
+      (facts?.details ?? []).flatMap((detail) =>
+        detail.connectors
+          .filter((connector) => Object.hasOwn(connector, 'server_certificate_alias'))
+          .map((connector) => [
+            detail.channel_id,
+            connector.meta_data_id,
+            connector.server_certificate_alias,
+          ]),
+      );
+    expect(before.facts?.details).toHaveLength(2);
+    expect(keyed(before.facts)).toEqual([]);
+    const calls = engine.detailCalls;
+    // The switch comes on: every channel is read again, and the source listeners answer.
+    inventory.sync.configure([{ engine_id: ENGINE, certificate_alias_facts: true } as never]);
+    const after = await inventory.pass();
+    inventory.stop();
+    expect(engine.detailCalls).toBe(calls + 2);
+    const ids = [...engine.channels.keys()];
+    expect(keyed(after.facts)).toEqual([
+      [ids[0], 0, 'made-up-one'],
+      [ids[1], 0, null],
+    ]);
+    // Nothing else is new on the wire: without the key the two passes say the same.
+    const bare = (facts: typeof before.facts) =>
+      (facts?.details ?? []).map((detail) => ({
+        ...detail,
+        connectors: detail.connectors.map((connector) => {
+          const rest: Record<string, unknown> = { ...connector };
+          delete rest.server_certificate_alias;
+          return rest;
+        }),
+      }));
+    expect(bare(after.facts)).toEqual(bare(before.facts));
+    expect(engineFactsSchema.safeParse(after.facts).success).toBe(true);
+  });
 });

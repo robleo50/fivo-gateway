@@ -139,13 +139,30 @@ export const GATEWAY_FEATURE_MINIMUMS = [
    * never sends the command.
    */
   { feature: 'cert_assign', version: '0.1.42' },
+  /**
+   * Knows the config switch `certificate_alias_facts` and sends `server_certificate_alias`
+   * with each listener connector of the inventory sync (M29 C3c): gateway-v0.1.44, the
+   * release the M29 gate of C3c and C4 publishes (the newest public tag before it is
+   * gateway-v0.1.43, read on 2026-12-25). Below it the hub leaves the switch out of the
+   * config, whose strict schema would refuse it.
+   */
+  { feature: 'cert_alias_facts', version: '0.1.44' },
+  /**
+   * Runs the commands of M29 C4 (CA-signed certificates by hand): `certificate.request`,
+   * `certificate.cancel_request`, `certificate.install_signed`, `certificate.import_keyed`,
+   * `certificate.import_trusted`, `certificate.remove` and `certificate.undo_remove`:
+   * gateway-v0.1.44, the release the M29 gate of C3c and C4 publishes (the newest public tag
+   * before it is gateway-v0.1.43). Below it the hub never sends them (`gateway_too_old`).
+   */
+  { feature: 'cert_by_hand', version: '0.1.44' },
 ] as const satisfies readonly { feature: string; version: string }[];
 
 /**
  * Features whose minimum is a placeholder until their release is published. They are in
  * the list above, so the hub can ask for them by name, but they are kept out of the
  * `below_minimum` label: a version no gateway has would label every linked gateway.
- * Empty since the M29 gate of C3b gave `cert_assign` its number.
+ * None today: the M29 gate of C3c and C4 gave the last two, `cert_alias_facts` and
+ * `cert_by_hand`, their number.
  */
 export const GATEWAY_FEATURES_NOT_RELEASED: readonly string[] = [];
 

@@ -12,6 +12,7 @@ import {
   SealError,
   openCredentials,
   sameEngineAddress,
+  openImportedKey,
 } from '@fivo/protocol';
 import type { AnyEnvelope, ConfigBody, EngineCredentials, Envelope } from '@fivo/protocol';
 import { importSigningPublicKey, openSigned } from '@fivo/protocol/signing';
@@ -54,6 +55,7 @@ import type { UpdaterOptions } from './update';
 import type { Identity, StateDir } from './state';
 import { RenewalRunner } from './renewals';
 import { RenewalStore } from './renewal-store';
+import { RequestKeys } from './request-keys';
 import { AssignBackups } from './assign-backups';
 import { CertInstaller } from './cert-install';
 import { probeFingerprint, readInstallChannelFacts, readPluginVersion } from './cert-install-reads';
@@ -263,6 +265,8 @@ export class Gateway {
       sealingPrivateKey: () => state.sealingPrivateKey(),
     };
     const pending = new RenewalStore({ ...sealedFiles, now: () => this.link.hubNow() });
+    // M29 C4: the keys of open signing requests, sealed in the state folder.
+    const requestKeys = new RequestKeys({ ...sealedFiles, now: () => this.link.hubNow() });
     // M15 R3: the install and the roll back. The store writers come from the sessions
     // (#applyConfig) and are handed to this runner and to nothing else.
     this.#journals = new InstallJournals(sealedFiles);
@@ -273,6 +277,20 @@ export class Gateway {
       backups: new StoreBackups(sealedFiles),
       assignBackups: new AssignBackups(sealedFiles),
       journals: this.#journals,
+      requestKeys,
+      // M29 C4: the sealed key of an import opens here, with this gateway's own key, for
+      // this organization, this gateway, the engine and the one action it was sealed for.
+      openImport: (engineId, actionId, sealed) =>
+        openImportedKey(
+          state.sealingPrivateKey(),
+          {
+            orgId: identity.org_id,
+            gatewayId: identity.gateway_id,
+            engineId,
+            renewalId: actionId,
+          },
+          sealed,
+        ),
       channelFacts: (session, channelId) => {
         const engineId = [...this.#storeWriters.keys()].find((id) => this.pool.get(id) === session);
         const baseUrl = this.#config?.engines.find((e) => e.engine_id === engineId)?.base_url;
@@ -290,6 +308,7 @@ export class Gateway {
       now: () => this.link.hubNow(),
       log,
       installer: this.#installer,
+      requestKeys,
       updateOpen: () => this.#update.open,
       afterRenewal: (id) => void this.#afterRenewal(id),
     });

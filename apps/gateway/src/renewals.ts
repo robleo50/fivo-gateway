@@ -43,17 +43,34 @@ import type { EngineSession, KeyedStoreEntry } from '@fivo/engine-connector';
 import {
   CERT_ASSIGN_TOOL,
   CERT_CREATE_TOOL,
+  CERT_HAND_REQUEST_MAX_DAYS,
+  CERT_HAND_TOOLS,
   CERT_RENEWAL_TOOLS,
   CertAssignArgsSchema,
+  CertCancelRequestArgsSchema,
   CertCreateArgsSchema,
   CertDiscardRenewalArgsSchema,
   CertExportPublicArgsSchema,
   CertInstallRenewalArgsSchema,
+  CertImportKeyedArgsSchema,
+  CertImportTrustedArgsSchema,
+  CertInstallSignedArgsSchema,
+  CertRemoveArgsSchema,
+  CertUndoRemoveArgsSchema,
   CertPrepareRenewalArgsSchema,
+  CertRequestArgsSchema,
   CertRollbackRenewalArgsSchema,
   READ_LIMITS,
+  isCertHandTool,
 } from '@fivo/protocol';
-import type { CommandBody, EngineConfig, Payload, RefusalReason } from '@fivo/protocol';
+import type {
+  CertHandAnswer,
+  CertHandAnswerCode,
+  CommandBody,
+  EngineConfig,
+  Payload,
+  RefusalReason,
+} from '@fivo/protocol';
 import type { CertInstaller } from './cert-install';
 import type { Logger } from './log';
 import {
@@ -64,6 +81,8 @@ import {
   makeRenewalPair,
 } from './renewal-key';
 import type { PendingPair, RenewalStore } from './renewal-store';
+import type { KeptRequestKey, RequestKeys } from './request-keys';
+import { makeSigningRequest } from './signing-request';
 import { toPem } from './state';
 
 type Outcome = Omit<Payload<'result'>, 'command_id' | 'at'>;
@@ -91,6 +110,11 @@ export interface RenewalRunnerDeps {
    * `certificate.rollback_renewal` are refused with `tool_not_allowed`.
    */
   installer?: CertInstaller;
+  /**
+   * M29 C4: the kept keys of open signing requests. Without it the commands by hand are
+   * refused with `tool_not_allowed`.
+   */
+  requestKeys?: RequestKeys;
   /** True while a gateway update is staged or running here. */
   updateOpen?: () => boolean;
   /** Called once an install or roll back is answered: the passes of task 4.6. */
@@ -130,6 +154,38 @@ export class RenewalRunner {
       if (this.#deps.updateOpen?.() === true) return 'update_running';
       return undefined;
     }
+    // M29 C4: the commands by hand. A person's only (no issuer mark), strict arguments,
+    // controls on. The install of a signed certificate writes the store, so it never runs
+    // beside other certificate work or a gateway update; a request and its cancelling write
+    // nothing on the engine.
+    if (isCertHandTool(tool)) {
+      const { installer, requestKeys } = this.#deps;
+      if (requestKeys === undefined || engine === undefined) return 'tool_not_allowed';
+      if (issuedBy !== undefined) return 'tool_not_allowed';
+      const schema =
+        tool === CERT_HAND_TOOLS.request
+          ? CertRequestArgsSchema
+          : tool === CERT_HAND_TOOLS.cancelRequest
+            ? CertCancelRequestArgsSchema
+            : tool === CERT_HAND_TOOLS.installSigned
+              ? CertInstallSignedArgsSchema
+              : tool === CERT_HAND_TOOLS.importKeyed
+                ? CertImportKeyedArgsSchema
+                : tool === CERT_HAND_TOOLS.importTrusted
+                  ? CertImportTrustedArgsSchema
+                  : tool === CERT_HAND_TOOLS.remove
+                    ? CertRemoveArgsSchema
+                    : CertUndoRemoveArgsSchema;
+      if (!schema.safeParse(args).success) return 'bad_args';
+      if (!engine.controls_enabled) return 'controls_disabled';
+      // Everything but a request and its cancelling writes the engine's store.
+      if (tool !== CERT_HAND_TOOLS.request && tool !== CERT_HAND_TOOLS.cancelRequest) {
+        if (installer === undefined) return 'tool_not_allowed';
+        if (installer.busy(engine.engine_id) !== undefined) return 'renewal_running';
+        if (this.#deps.updateOpen?.() === true) return 'update_running';
+      }
+      return undefined;
+    }
     if (tool === CERT_RENEWAL_TOOLS.install || tool === CERT_RENEWAL_TOOLS.rollback) {
       const { installer } = this.#deps;
       if (installer === undefined || engine === undefined) return 'tool_not_allowed';
@@ -163,6 +219,12 @@ export class RenewalRunner {
   sweep(): void {
     for (const renewalId of this.#deps.store.sweep()) {
       this.#deps.log.info('renewal.pending_deleted', { renewal_id: renewalId, code: 'keep_until' });
+    }
+    for (const requestId of this.#deps.requestKeys?.sweep() ?? []) {
+      this.#deps.log.info('certificate.request_key_deleted', {
+        request_id: requestId,
+        code: 'keep_until',
+      });
     }
   }
 
@@ -201,6 +263,49 @@ export class RenewalRunner {
         const parsed = CertAssignArgsSchema.safeParse(args);
         if (!parsed.success) return { status: 'refused', reason: 'bad_args' };
         return await installer.assign(engineId, command, parsed.data);
+      }
+      if (tool === CERT_HAND_TOOLS.request) return await this.#request(engineId, args);
+      if (tool === CERT_HAND_TOOLS.cancelRequest) return await this.#cancelRequest(engineId, args);
+      if (
+        tool === CERT_HAND_TOOLS.importTrusted ||
+        tool === CERT_HAND_TOOLS.remove ||
+        tool === CERT_HAND_TOOLS.undoRemove
+      ) {
+        const { installer } = this.#deps;
+        if (installer === undefined || command === undefined) {
+          return { status: 'refused', reason: 'tool_not_allowed' };
+        }
+        if (tool === CERT_HAND_TOOLS.importTrusted) {
+          const parsed = CertImportTrustedArgsSchema.safeParse(args);
+          if (!parsed.success) return { status: 'refused', reason: 'bad_args' };
+          return await installer.importTrusted(engineId, command, parsed.data);
+        }
+        if (tool === CERT_HAND_TOOLS.remove) {
+          const parsed = CertRemoveArgsSchema.safeParse(args);
+          if (!parsed.success) return { status: 'refused', reason: 'bad_args' };
+          return await installer.remove(engineId, command, parsed.data);
+        }
+        const parsed = CertUndoRemoveArgsSchema.safeParse(args);
+        if (!parsed.success) return { status: 'refused', reason: 'bad_args' };
+        return await installer.undoRemove(engineId, command, parsed.data);
+      }
+      if (tool === CERT_HAND_TOOLS.importKeyed) {
+        const { installer } = this.#deps;
+        if (installer === undefined || command === undefined) {
+          return { status: 'refused', reason: 'tool_not_allowed' };
+        }
+        const parsed = CertImportKeyedArgsSchema.safeParse(args);
+        if (!parsed.success) return { status: 'refused', reason: 'bad_args' };
+        return await installer.importKeyed(engineId, command, parsed.data);
+      }
+      if (tool === CERT_HAND_TOOLS.installSigned) {
+        const { installer } = this.#deps;
+        if (installer === undefined || command === undefined) {
+          return { status: 'refused', reason: 'tool_not_allowed' };
+        }
+        const parsed = CertInstallSignedArgsSchema.safeParse(args);
+        if (!parsed.success) return { status: 'refused', reason: 'bad_args' };
+        return await installer.installSigned(engineId, command, parsed.data);
       }
       if (tool === CERT_RENEWAL_TOOLS.install || tool === CERT_RENEWAL_TOOLS.rollback) {
         const { installer } = this.#deps;
@@ -326,6 +431,94 @@ export class RenewalRunner {
     return { status: 'ok', data: answerOf(pair) };
   }
 
+  /**
+   * M29 C4: makes the key pair and the signing request, keeps the key sealed, and answers
+   * the request's text and the SHA-256 of its public key: both public. Reads and writes
+   * nothing on the engine. The same request asked again (its first answer was lost) is
+   * answered again from what was kept: a second key is never made for one request.
+   */
+  async #request(engineId: string, raw: Record<string, unknown>): Promise<Outcome> {
+    const parsed = CertRequestArgsSchema.safeParse(raw);
+    const keys = this.#deps.requestKeys;
+    if (!parsed.success) return { status: 'refused', reason: 'bad_args' };
+    if (keys === undefined) return { status: 'refused', reason: 'tool_not_allowed' };
+    const args = parsed.data;
+    const now = this.#deps.now();
+    // Never longer than the gateway's own limit, whatever the command says.
+    const keepUntil = Math.min(
+      Date.parse(args.keep_until),
+      now + CERT_HAND_REQUEST_MAX_DAYS * 86_400_000,
+    );
+    if (keepUntil <= now) return handFailed('time_short');
+    const had = await keys.get(engineId, args.action_id);
+    if (had === 'unreadable') return handFailed('request_unreadable');
+    if (had !== 'missing') {
+      if (had.alias !== args.alias) return handFailed('request_exists');
+      this.#deps.log.info('certificate.request_repeated', {
+        engine_id: engineId,
+        request_id: args.action_id,
+      });
+      return { status: 'ok', data: handRequested(had) };
+    }
+    let made;
+    try {
+      made = await makeSigningRequest(args);
+    } catch {
+      return handFailed('generation_failed');
+    }
+    const kept: KeptRequestKey = {
+      request_id: args.action_id,
+      engine_id: engineId,
+      alias: args.alias,
+      key_pem: made.keyPem,
+      csr_pem: made.csrPem,
+      public_key_sha256: made.publicKeySha256,
+      key_algorithm: made.keyAlgorithm,
+      key_size: made.keySize,
+      keep_until: keepUntil,
+      made_at: now,
+    };
+    try {
+      await keys.put(kept);
+    } catch {
+      return handFailed('seal_failed');
+    }
+    this.#deps.log.info('certificate.request_made', {
+      engine_id: engineId,
+      request_id: args.action_id,
+      key_algorithm: made.keyAlgorithm,
+      key_size: made.keySize,
+    });
+    return { status: 'ok', data: handRequested(kept) };
+  }
+
+  /** M29 C4: deletes the kept key of a request. Done also when no key was there. */
+  async #cancelRequest(engineId: string, raw: Record<string, unknown>): Promise<Outcome> {
+    const parsed = CertCancelRequestArgsSchema.safeParse(raw);
+    const keys = this.#deps.requestKeys;
+    if (!parsed.success) return { status: 'refused', reason: 'bad_args' };
+    if (keys === undefined) return { status: 'refused', reason: 'tool_not_allowed' };
+    // Only a key of this engine: another engine's request is not this command's to delete.
+    const own = keys
+      .list()
+      .find((one) => one.requestId === parsed.data.request_id && one.engineId !== engineId);
+    if (own !== undefined && own.engineId !== null) return handFailed('request_missing');
+    const deleted = keys.delete(parsed.data.request_id);
+    this.#deps.log.info('certificate.request_key_deleted', {
+      engine_id: engineId,
+      request_id: parsed.data.request_id,
+      code: deleted ? 'cancelled' : 'not_there',
+    });
+    const data: CertHandAnswer = {
+      status: 'done',
+      reason_code: null,
+      steps: [],
+      request: null,
+      certificate: null,
+    };
+    return { status: 'ok', data };
+  }
+
   async #export(engineId: string, raw: Record<string, unknown>): Promise<Outcome> {
     const parsed = CertExportPublicArgsSchema.safeParse(raw);
     if (!parsed.success) return { status: 'refused', reason: 'bad_args' };
@@ -373,5 +566,33 @@ function answerOf(pair: PendingPair): Record<string, unknown> {
     not_after: new Date(pair.not_after).toISOString(),
     key_algorithm: pair.key_algorithm,
     key_size: pair.key_size,
+  };
+}
+
+/** A failed action by hand that wrote nothing: a fixed code. */
+function handFailed(code: CertHandAnswerCode): Outcome {
+  const data: CertHandAnswer = {
+    status: 'failed',
+    reason_code: code,
+    steps: [],
+    request: null,
+    certificate: null,
+  };
+  return { status: 'failed', reason: code, data };
+}
+
+/** What a request answers: its text and the SHA-256 of its public key. Never the key. */
+function handRequested(kept: KeptRequestKey): CertHandAnswer {
+  return {
+    status: 'done',
+    reason_code: null,
+    steps: [],
+    request: {
+      csr_pem: kept.csr_pem,
+      public_key_sha256: kept.public_key_sha256,
+      key_algorithm: kept.key_algorithm,
+      key_size: kept.key_size,
+    },
+    certificate: null,
   };
 }

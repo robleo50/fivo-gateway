@@ -93,13 +93,31 @@ const rows = (value: unknown): Row[] => (Array.isArray(value) ? (value as Row[])
 const texts = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
 
-function detail(row: Row): EngineFacts['details'][number] {
+/**
+ * M29 C3c: the alias of a listener's assigned certificate, only for an engine whose config
+ * has `certificate_alias_facts`. Left out otherwise, and when the read did not give one:
+ * the hub then stores "not reported".
+ */
+function aliasFact(
+  connector: Row,
+  aliasFacts: boolean,
+): { server_certificate_alias?: string | null } {
+  if (!aliasFacts || !Object.hasOwn(connector, 'server_certificate_alias')) return {};
+  const alias = connector.server_certificate_alias;
+  if (alias === null) return { server_certificate_alias: null };
+  return typeof alias === 'string' && alias !== '' && alias.length <= 255
+    ? { server_certificate_alias: alias }
+    : {};
+}
+
+function detail(row: Row, aliasFacts: boolean): EngineFacts['details'][number] {
   return {
     ...fit(CHANNEL_DETAIL_SPEC, row),
     channel_id: String(row.channel_id),
     connectors: rows(row.connectors).map((connector) => ({
       ...fit(CONNECTOR_SPEC, connector),
       meta_data_id: Number(connector.meta_data_id),
+      ...aliasFact(connector, aliasFacts),
       properties: rows(connector.properties).map((property) => ({
         name: String(property.name),
         value: typeof property.value === 'string' ? property.value : null,
@@ -136,6 +154,8 @@ interface Memory {
    * one was. Recorded only by a pass whose frames went out, like `sent`.
    */
   failing: Map<string, { key: string; count: number; at: number }>;
+  /** M29 C3c: the engine's config asks for the alias of each listener's certificate. */
+  aliasFacts: boolean;
   /** The pass `request` asked for that has not started yet, when there is one. */
   requested?: Promise<void> | undefined;
   pass: number;
@@ -185,16 +205,25 @@ export class InventorySync {
       clearInterval(memory.timer);
       if (!engines.some((engine) => engine.engine_id === id)) this.#engines.delete(id);
     }
-    for (const { engine_id: id } of engines) {
+    for (const engine of engines) {
+      const id = engine.engine_id;
+      const aliasFacts = engine.certificate_alias_facts === true;
       const memory: Memory = this.#engines.get(id) ?? {
         sent: new Map(),
         enabled: new Map(),
         failing: new Map(),
+        aliasFacts,
         pass: 0,
         fullAt: 0,
         timer: undefined,
         busy: Promise.resolve(),
       };
+      if (memory.aliasFacts !== aliasFacts) {
+        // The switch changed: every channel is read again, so each connector's answer
+        // reaches the hub (or stops being sent) without waiting for the daily full pass.
+        memory.aliasFacts = aliasFacts;
+        memory.sent.clear();
+      }
       memory.timer = setInterval(
         () => void this.run(id),
         this.#deps.intervalMs ?? FACTS_INTERVAL_MS,
@@ -318,7 +347,7 @@ export class InventorySync {
         if (facts === undefined) throw new ReadError('bad_answer');
         if (typeof facts.enabled === 'boolean') memory.enabled.set(channelId, facts.enabled);
         else memory.enabled.delete(channelId);
-        const row = detail(facts);
+        const row = detail(facts, memory.aliasFacts);
         details.push(row);
         probeChannels.push({
           channel_id: row.channel_id,

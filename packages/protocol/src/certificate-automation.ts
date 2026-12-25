@@ -5,6 +5,11 @@
  * Settings only: no schema here has a field for a PEM body, a private key or a password.
  */
 import { z } from 'zod';
+import {
+  CERT_PRESENTED_MAX_ROWS,
+  CertPresentedCountsSchema,
+  CertPresentedRowSchema,
+} from './certificate-presented';
 
 const Id = z.string().uuid();
 const DAY_MS = 86_400_000;
@@ -142,6 +147,14 @@ export const CertAutomationResponseSchema = z.strictObject({
   warningDays: CertWarningDaysSchema,
   /** True for an admin at organization or operator level: the only people who change any of it. */
   canManage: z.boolean(),
+  /**
+   * M29 C3c: each listener with an assigned certificate and what it presented at the last
+   * handshake, a mismatch first (Monitoring tab). The alert reads the same rows.
+   */
+  presented: z.strictObject({
+    counts: CertPresentedCountsSchema,
+    rows: z.array(CertPresentedRowSchema).max(CERT_PRESENTED_MAX_ROWS),
+  }),
 });
 export type CertAutomationResponse = z.infer<typeof CertAutomationResponseSchema>;
 

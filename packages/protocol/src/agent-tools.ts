@@ -9,6 +9,7 @@ import {
 } from './channel-context';
 import { ACCESS_ACTIONS } from './access';
 import { CertRenewalEngineSettingSchema } from './certificate-automation';
+import { CertPresentedCheckSchema, CertPresentedCountsSchema } from './certificate-presented';
 import { FindingRuleSchema } from './compliance-rules';
 import {
   ASSET_CLASSIFICATIONS,
@@ -408,6 +409,7 @@ const AlertKind = z.enum([
   'agent_breaker_open',
   'agent_engine_added',
   'cert_renewal_failed',
+  'cert_presented_mismatch',
 ]);
 const AlertSeverity = z.enum(['warning', 'critical']);
 const AlertStatus = z.enum(['pending', 'firing', 'acknowledged', 'resolved']);
@@ -1412,6 +1414,16 @@ export const AgentToolOutputSchemas = {
     truncated: z.boolean(),
     /** True: more stored certificates than one read takes; the counts cover the soonest. */
     certificatesTruncated: z.boolean(),
+    /**
+     * M29 C3c: the listeners with an assigned certificate, compared with what each presented
+     * at the last handshake. `counts` covers all of them; `entries` lists those that present
+     * another certificate first, then those not compared (with the reason), at most
+     * maxEntries. What the alert cert_presented_mismatch tells of.
+     */
+    presentedCertificates: z.strictObject({
+      counts: CertPresentedCountsSchema,
+      entries: z.array(CertPresentedCheckSchema).max(CERT_OVERVIEW_LIMIT_MAX),
+    }),
   }),
   /**
    * M17 F10: what each channel of one engine is for, by channel row id. `confirmed` is what

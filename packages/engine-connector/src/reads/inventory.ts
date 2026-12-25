@@ -33,6 +33,7 @@ import {
   unwrap,
 } from './mirth-json';
 import type { Obj } from './mirth-json';
+import { assignedServerCertificate } from '../tls-settings';
 
 /** The calls of the list read. */
 export const INVENTORY_LIST_CALLS = [
@@ -340,6 +341,7 @@ function connectorFacts(connector: Obj): Row & { properties: FilteredProperty[] 
   const source = obj(props.sourceConnectorProperties);
   const destination = obj(props.destinationConnectorProperties);
   const where = endpoint(props);
+  const serverAlias = assignedServerCertificate(connector);
   const transformer = obj(connector.transformer);
   const response = obj(connector.responseTransformer);
   const url =
@@ -387,6 +389,9 @@ function connectorFacts(connector: Obj): Row & { properties: FilteredProperty[] 
     // stays null until the certificate work reads them.
     tls_protocols: null,
     url,
+    // M29 C3c: the alias of a listener's assigned certificate; left out when not known.
+    // The gateway sends it only for an engine whose config asks for it.
+    ...(serverAlias === undefined ? {} : { server_certificate_alias: serverAlias }),
     properties: filterProperties(props).kept,
     filter_steps: steps(connector.filter, (rule) => ({ operator: text(rule.operator, 8) })),
     transformer_steps: [

@@ -338,6 +338,11 @@ function locate(stored: Obj, metaDataId: number): Located {
   const properties = connector.properties;
   const type = typeOf(connector, properties);
   const side = sideOf(type, properties);
+  return { channel, connector, properties, ...blockOf(properties), type, side };
+}
+
+/** The plugin entries of a connector's properties and the plugin's own block, checked. */
+function blockOf(properties: Obj): Pick<Located, 'plugins' | 'block'> {
   const raw = properties.pluginProperties;
   let plugins: Obj | null = null;
   if (raw !== undefined && raw !== null && raw !== '') {
@@ -351,7 +356,30 @@ function locate(stored: Obj, metaDataId: number): Located {
     checkBlock(found);
     block = found;
   }
-  return { channel, connector, properties, plugins, block, type, side };
+  return { plugins, block };
+}
+
+/**
+ * M29 C3c: the alias of the certificate assigned to a listener, from one connector of a
+ * channel that was read (the inventory sync). `null`: a listener of the plugin with no
+ * certificate assigned (no block, the plugin's TLS switched off, or no alias). `undefined`:
+ * not known, so nothing is reported: not one of the plugin's six connectors, not the server
+ * side, a block this version does not know, or an alias longer than 255 characters. The
+ * alias is all that is returned: no other field of the block is read out.
+ */
+export function assignedServerCertificate(connector: unknown): string | null | undefined {
+  try {
+    if (!isObj(connector) || !isObj(connector.properties)) return undefined;
+    const properties = connector.properties;
+    if (sideOf(typeOf(connector, properties), properties) !== 'server') return undefined;
+    const { block } = blockOf(properties);
+    if (block === null) return null;
+    const settings = settingsOf(block, true);
+    if (!settings.enabled || settings.serverCertificate === null) return null;
+    return settings.serverCertificate.length > 255 ? undefined : settings.serverCertificate;
+  } catch {
+    return undefined;
+  }
 }
 
 function readOf(found: Located, metaDataId: number): ConnectorTls {

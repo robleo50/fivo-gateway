@@ -115,6 +115,8 @@ export class FakePluginEngine {
   sec1Accepted = true;
   /** Runs before each answer (after the request is counted). */
   fault: ((method: string, path: string, n: number) => Fault) | undefined;
+  /** True: a store answer has no `channelsInUse` field at all (M29 C4: use not known). */
+  useHidden = false;
   /** How long after a `drop_late` the engine does what was asked. */
   lateMs = 20;
   /** The order a store is answered in by GET; what is kept is not changed. */
@@ -231,7 +233,7 @@ export class FakePluginEngine {
     const entries = (this.reorder?.([...kept], store) ?? kept).map((one) => ({
       alias: one.alias,
       certificate: `${one.certificate}\n\n`,
-      channelsInUse: this.#inUse(one.alias),
+      ...(this.useHidden ? {} : { channelsInUse: this.#inUse(one.alias) }),
       ...(one.key === undefined ? {} : { key: `${one.key}\n\n` }),
     }));
     if (entries.length === 0) return { list: null };

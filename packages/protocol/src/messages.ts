@@ -110,6 +110,13 @@ export const engineConfigSchema = z.strictObject({
    * knows it (`lifetime_counters` in gateway-labels.ts).
    */
   lifetime_counters: z.boolean().optional(),
+  /**
+   * M29 C3c (m29-presented-certificate): each listener connector of the inventory sync
+   * carries the alias of its assigned certificate (`server_certificate_alias` of the facts).
+   * Absent means off, as above: the hub sends it only to a gateway at the release that knows
+   * it (`cert_alias_facts` in gateway-labels.ts).
+   */
+  certificate_alias_facts: z.boolean().optional(),
   credentials: sealedSchema.nullable().default(null),
 });
 export type EngineConfig = z.infer<typeof engineConfigSchema>;

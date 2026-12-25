@@ -270,3 +270,66 @@ export async function openCredentials(
     ...(certSha256 === undefined ? {} : { certSha256 }),
   };
 }
+
+/**
+ * M29 C4: the key of a signing request, kept by the gateway until the signed certificate is
+ * installed, the request is cancelled or its time comes. A purpose string of its own: it
+ * opens as nothing else. `renewalId` of the binding is the request's id.
+ */
+export const CERT_REQUEST_KEY_SEAL_PURPOSE = 'fivo.certificate-request-key.v1';
+
+export function sealRequestKey(
+  recipientPublicKey: Uint8Array,
+  binding: RenewalSealBinding,
+  plaintext: Uint8Array,
+): Promise<Sealed> {
+  return sealBound(
+    recipientPublicKey,
+    renewalBindingBytes(binding, CERT_REQUEST_KEY_SEAL_PURPOSE),
+    plaintext,
+  );
+}
+
+export function openRequestKey(
+  recipientPrivateKey: Uint8Array,
+  binding: RenewalSealBinding,
+  sealed: Sealed,
+): Promise<Uint8Array> {
+  return openBound(
+    recipientPrivateKey,
+    renewalBindingBytes(binding, CERT_REQUEST_KEY_SEAL_PURPOSE),
+    sealed,
+  );
+}
+
+/**
+ * M29 C4: a certificate with its private key that a person imports. Sealed in the browser to
+ * the gateway's sealing key and opened by that gateway only. A purpose string of its own: it
+ * opens as nothing else. `renewalId` of the binding is the import's action id, so the text
+ * opens for that one import and for no other.
+ */
+export const CERT_IMPORT_KEY_SEAL_PURPOSE = 'fivo.certificate-import-key.v1';
+
+export function sealImportedKey(
+  recipientPublicKey: Uint8Array,
+  binding: RenewalSealBinding,
+  plaintext: Uint8Array,
+): Promise<Sealed> {
+  return sealBound(
+    recipientPublicKey,
+    renewalBindingBytes(binding, CERT_IMPORT_KEY_SEAL_PURPOSE),
+    plaintext,
+  );
+}
+
+export function openImportedKey(
+  recipientPrivateKey: Uint8Array,
+  binding: RenewalSealBinding,
+  sealed: Sealed,
+): Promise<Uint8Array> {
+  return openBound(
+    recipientPrivateKey,
+    renewalBindingBytes(binding, CERT_IMPORT_KEY_SEAL_PURPOSE),
+    sealed,
+  );
+}
