@@ -171,6 +171,37 @@ export const SetChannelAssignmentRequestSchema = z.strictObject({
 });
 export type SetChannelAssignmentRequest = z.infer<typeof SetChannelAssignmentRequestSchema>;
 
+/** M33 C3: the most channels, or proposals, one bulk request names. */
+export const BULK_ASSIGNMENT_MAX = 500;
+
+/**
+ * M33 C3. PUT .../inventory/channels: the fields in `set` on every named channel, in one
+ * transaction. A field left out stays as it is on each channel; null puts it back to "not
+ * set". The request names its rows (never a filter), each once. Setting `no_phi` needs the
+ * second yes: `confirmNoPhi` equal to the number of channels.
+ */
+export const SetChannelAssignmentsRequestSchema = z.strictObject({
+  channelRowIds: z.array(Uuid).min(1).max(BULK_ASSIGNMENT_MAX),
+  set: z.strictObject({
+    classification: z.enum(ASSET_CLASSIFICATIONS).nullable().optional(),
+    criticality: z.enum(ASSET_CRITICALITIES).nullable().optional(),
+    ownerId: Uuid.nullable().optional(),
+  }),
+  confirmNoPhi: z.number().int().nonnegative().optional(),
+});
+export type SetChannelAssignmentsRequest = z.infer<typeof SetChannelAssignmentsRequestSchema>;
+
+/**
+ * M33 C3. POST .../inventory/proposals/accept: accepts the named open proposals in one
+ * transaction. When any of them proposes `no_phi`, `confirmNoPhi` must be the number of
+ * them that do.
+ */
+export const AcceptProposalsRequestSchema = z.strictObject({
+  proposalIds: z.array(Uuid).min(1).max(BULK_ASSIGNMENT_MAX),
+  confirmNoPhi: z.number().int().nonnegative().optional(),
+});
+export type AcceptProposalsRequest = z.infer<typeof AcceptProposalsRequestSchema>;
+
 /** PUT .../inventory/engines/:engineId. */
 export const SetEngineAssignmentRequestSchema = z.strictObject({
   criticality: z.enum(ASSET_CRITICALITIES).nullable(),

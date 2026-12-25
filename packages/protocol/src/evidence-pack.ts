@@ -12,6 +12,7 @@
  * anything reads `not_collected`, not "nothing happened".
  */
 import { z } from 'zod';
+import { CHANNEL_CHANGE_WHO_KINDS, CHANNEL_CHANGE_WHO_TEXT_MAX } from './channel-changes';
 import { COMPLIANCE_RULE_STATUSES } from './compliance-rules';
 import {
   ASSET_CLASSIFICATIONS,
@@ -41,11 +42,13 @@ export const EVIDENCE_PACK_TYPE = 'fivo.evidence_pack.v1';
  * The version a pack built now has. 2 (M25 K2): the findings section holds `checkRules`,
  * the rules of each listed check as they stood when the pack was built. A stored pack of
  * version 1 has no such list and is read by its own version: nothing is added to it in
- * parsing, so its hash, its PDF and its CSV stay what they were.
+ * parsing, so its hash, its PDF and its CSV stay what they were. 3 (M33): one more section,
+ * `channelChanges`, the saves of channels in the pack's period. A stored pack of version 1
+ * or 2 has no such section and is read by its own version in the same way.
  */
-export const EVIDENCE_PACK_FORMAT_VERSION = 2;
+export const EVIDENCE_PACK_FORMAT_VERSION = 3;
 /** Every version this build reads. */
-export const EVIDENCE_PACK_FORMAT_VERSIONS = [1, 2] as const;
+export const EVIDENCE_PACK_FORMAT_VERSIONS = [1, 2, 3] as const;
 
 /** The statement every pack carries, inside the hashed document and in every export. */
 export const EVIDENCE_STATEMENT_VERSION = 1;
@@ -90,6 +93,8 @@ export const EVIDENCE_PACK_LIMITS = {
   exceptions: 1000,
   watchRuns: 1000,
   checkpoints: 500,
+  /** Saves a pack lists, newest first. Its counts are of every save of the period. */
+  channelChanges: 5000,
   /** UTF-8 bytes of the canonical text; a larger pack is refused (`pack_too_large`). */
   contentBytesMax: 16 * 1024 * 1024,
   /** Packs one list page holds. */
@@ -107,7 +112,14 @@ export const EVIDENCE_SECTIONS = {
   accessAudit: { title: 'Access audit', hipaa: ['164.312(b)'] },
   findings: { title: 'Findings and exceptions', hipaa: ['164.308(a)(1)(ii)(D)'] },
   retention: { title: 'Retention', hipaa: ['164.316(b)(2)'] },
+  /** M33: in a pack of format version 3 or later only. */
+  channelChanges: { title: 'Channel changes', hipaa: ['164.312(b)'] },
 } as const;
+/**
+ * Every section a pack can hold, in the order they are shown. `channelChanges` is in a pack
+ * of format version 3 or later only: read a document's own sections with
+ * `evidenceSectionNamesOf`, never with this list.
+ */
 export const EVIDENCE_SECTION_NAMES = [
   'inventory',
   'flowMap',
@@ -116,6 +128,7 @@ export const EVIDENCE_SECTION_NAMES = [
   'accessAudit',
   'findings',
   'retention',
+  'channelChanges',
 ] as const;
 export type EvidenceSectionName = (typeof EVIDENCE_SECTION_NAMES)[number];
 
@@ -163,7 +176,18 @@ export const EVIDENCE_AGENT_OMITTED = [
   'findings.exceptions[].acceptedBy.name',
   'findings.exceptions[].revokedBy.name',
   'findings.exceptions[].reason.text',
+  'channelChanges.changes[].who',
 ] as const;
+
+/**
+ * M33: the one fixed sentence of the section Channel changes. The pack lists that a channel
+ * was saved and who is recorded, never what the save changed: a definition can hold
+ * credentials and names.
+ */
+export const EVIDENCE_CHANNEL_CHANGES_NOTE =
+  'This section lists that a channel was saved, when, and who is recorded for the save. It ' +
+  'holds no channel definition, no setting value, no script and no comparison of versions: ' +
+  'what changed inside a channel is not in this pack.';
 
 // ---------------------------------------------------------------------------------------
 // Pieces
@@ -415,6 +439,48 @@ function shapes(agent: boolean) {
     publicKeySha256: Sha256,
   });
 
+  /**
+   * M33: one save of a channel. It says that a version was saved, when and who is recorded;
+   * nothing of the definition is here.
+   */
+  const ChannelChangeRow = z.strictObject({
+    /** The stored version row. */
+    id: Id,
+    engineId: Id,
+    channelRowId: Id,
+    channelName: Name,
+    /** The channel's id on its engine. */
+    mirthChannelId: Name,
+    at: Time,
+    /** `saved`: the engine's time of the save. `seen`: when Fivo first saw the version. */
+    atKind: z.enum(['saved', 'seen']),
+    fromVersion: Count,
+    toVersion: Count,
+    whoKind: z.enum(CHANNEL_CHANGE_WHO_KINDS),
+    /** The fixed words of the Changes page. A tool answer leaves it out: it can hold names. */
+    ...((agent ? {} : { who: z.string().max(CHANNEL_CHANGE_WHO_TEXT_MAX) }) as {
+      who: z.ZodString;
+    }),
+    /** The engine's own user number; null: the engine gave none. */
+    engineUserNumber: z.number().int().nullable(),
+    /** Null: no stored engine user has that number. */
+    username: Name.nullable(),
+    /** The Fivo command that wrote the version; null: none is known to have. */
+    commandId: Id.nullable(),
+  });
+  /**
+   * Null in every count: Fivo kept no version, so the number of saves is not known.
+   * `withoutRecordedPerson`: the engine recorded no user, or a user number its stored list
+   * does not hold. `onSharedOrGatewayAccount`: a shared account or Fivo's own. Together
+   * they are every save that names no person (CHANNEL_CHANGE_NO_PERSON_KINDS).
+   */
+  const changeCounts = {
+    saves: Count.nullable(),
+    withoutRecordedPerson: Count.nullable(),
+    onSharedOrGatewayAccount: Count.nullable(),
+    channelsChanged: Count.nullable(),
+  };
+
   const rows = {
     inventory_engines: EngineRow,
     inventory_channels: ChannelRow,
@@ -431,6 +497,7 @@ function shapes(agent: boolean) {
     exceptions: ExceptionRow,
     watch_runs: WatchRunRow,
     retention_checkpoints: CheckpointRow,
+    channel_changes: ChannelChangeRow,
   };
 
   /** A capped list: `total` is the count before the cap. The tool's summary has no rows. */
@@ -614,16 +681,52 @@ function shapes(agent: boolean) {
     findings: sections.shape.findings.extend({ checkRules: list(CheckRuleRow) }),
   });
 
+  /** M33, format version 3: the saves of channels in the pack's period. */
+  const channelChanges = z.strictObject({
+    ...head,
+    /** EVIDENCE_CHANNEL_CHANGES_NOTE: what the section does not hold. */
+    note: z.string().max(1024),
+    /** When Fivo first kept a version of a channel of a listed engine. `not_collected`: never. */
+    versionsKept: TimeFact,
+    totals: z.strictObject(changeCounts),
+    /** Every engine that is not retired, and every retired one with a save in the period. */
+    engines: z.array(
+      z.strictObject({
+        engineId: Id,
+        engineName: Name,
+        engineRetired: z.boolean(),
+        /** `not_collected`: Fivo kept no version of this engine's channels. */
+        code: FactCode,
+        firstKeptAt: Time.nullable(),
+        /** True: the period starts before Fivo kept a version for the engine. */
+        periodStartsBeforeCollection: z.boolean(),
+        ...changeCounts,
+      }),
+    ),
+    /** Newest first. */
+    changes: list(ChannelChangeRow),
+  });
+  const sectionsWithChanges = sectionsWithRules.extend({ channelChanges });
+
   /**
-   * What a tool answer carries for a pack of either version: `checkRules` is there for
-   * version 2 and absent for version 1. One object and no union, so a client reads one
+   * What a tool answer carries for a pack of any version: `checkRules` is there from version
+   * 2 and `channelChanges` from version 3. One object and no union, so a client reads one
    * published schema. Never used for the stored document.
    */
   const sectionsOfEitherVersion = sections.extend({
     findings: sections.shape.findings.extend({ checkRules: list(CheckRuleRow).optional() }),
+    channelChanges: channelChanges.optional(),
   });
 
-  return { Person, TextFact, rows, sections, sectionsWithRules, sectionsOfEitherVersion };
+  return {
+    Person,
+    TextFact,
+    rows,
+    sections,
+    sectionsWithRules,
+    sectionsWithChanges,
+    sectionsOfEitherVersion,
+  };
 }
 
 const full = shapes(false);
@@ -667,7 +770,7 @@ const ContentV1 = z.strictObject({
   builtBy,
   sections: full.sections,
 });
-/** A document built now. */
+/** A document stored before the channel changes (M33): it holds no such section. */
 const ContentV2 = z.strictObject({
   ...header,
   formatVersion: z.literal(2),
@@ -675,18 +778,35 @@ const ContentV2 = z.strictObject({
   sections: full.sectionsWithRules,
 });
 
+/** A document built now. */
+const ContentV3 = z.strictObject({
+  ...header,
+  formatVersion: z.literal(3),
+  builtBy,
+  sections: full.sectionsWithChanges,
+});
+
 /**
- * The stored document: version 1 without the rule mapping, version 2 with it, and nothing
- * else. Both are strict, so a version 1 document with `checkRules` and a version 2 document
- * without it fail. Parsing adds no key: a parsed document hashes as the stored one.
+ * The stored document: version 1 without the rule mapping, version 2 with it, version 3 with
+ * the channel changes too, and nothing else. All are strict, so a version 1 document with
+ * `checkRules`, a version 2 document with `channelChanges` and a version 3 document without
+ * it fail. Parsing adds no key: a parsed document hashes as the stored one.
  */
 export const EvidencePackContentSchema = z.discriminatedUnion('formatVersion', [
   ContentV1,
   ContentV2,
+  ContentV3,
 ]);
 export type EvidencePackContentV1 = z.infer<typeof ContentV1>;
 export type EvidencePackContentV2 = z.infer<typeof ContentV2>;
-export type EvidencePackContent = EvidencePackContentV1 | EvidencePackContentV2;
+export type EvidencePackContentV3 = z.infer<typeof ContentV3>;
+export type EvidencePackContent =
+  EvidencePackContentV1 | EvidencePackContentV2 | EvidencePackContentV3;
+
+/** The sections one document holds, in order: seven up to format version 2, eight from 3. */
+export const evidenceSectionNamesOf = (content: {
+  sections: Record<string, unknown>;
+}): EvidenceSectionName[] => EVIDENCE_SECTION_NAMES.filter((name) => name in content.sections);
 
 /** `none`: the pack was built before the rule mapping existed (format version 1). */
 export const EVIDENCE_RULE_MAPPING = ['in_pack', 'none'] as const;
@@ -712,13 +832,15 @@ export const EVIDENCE_LIST_NAMES = [
   'exceptions',
   'watch_runs',
   'retention_checkpoints',
+  'channel_changes',
 ] as const;
 export type EvidenceListName = (typeof EVIDENCE_LIST_NAMES)[number];
 export type EvidenceRows = { [K in EvidenceListName]: z.infer<(typeof full.rows)[K]> };
 
 /**
  * Which section a list belongs to, and where it is in the document. `check_rules` is in a
- * document of format version 2 only: a reader must not assume that the key is there.
+ * document from format version 2 and `channel_changes` from 3: a reader must not assume
+ * that the key, or the section, is there.
  */
 export const EVIDENCE_LISTS: Record<
   EvidenceListName,
@@ -755,6 +877,11 @@ export const EVIDENCE_LISTS: Record<
   exceptions: { section: 'findings', key: 'exceptions', title: 'Exceptions' },
   watch_runs: { section: 'findings', key: 'watchRuns', title: 'Watcher runs' },
   retention_checkpoints: { section: 'retention', key: 'checkpoints', title: 'Audit checkpoints' },
+  channel_changes: {
+    section: 'channelChanges',
+    key: 'changes',
+    title: 'Saves of channels in the period (newest first)',
+  },
 };
 
 // ---------------------------------------------------------------------------------------
@@ -967,6 +1094,24 @@ export const EvidencePackResponseSchema = z.strictObject({
    */
   ruleMapping: z.enum(EVIDENCE_RULE_MAPPING).nullable(),
   /**
+   * M33. The head of the section Channel changes as the pack holds it: its fixed sentence,
+   * since when Fivo kept versions, and its counts (null where no version was kept: never
+   * zero). Null: the pack holds no such section (format version 1 or 2), or `integrity` is
+   * not `ok`.
+   */
+  channelChanges: z
+    .strictObject({
+      note: z.string(),
+      versionsKept: TimeFact,
+      totals: z.strictObject({
+        saves: Count.nullable(),
+        withoutRecordedPerson: Count.nullable(),
+        onSharedOrGatewayAccount: Count.nullable(),
+        channelsChanged: Count.nullable(),
+      }),
+    })
+    .nullable(),
+  /**
    * The whole document, only when the read by id asks for it (`?content=1`) and `integrity`
    * is `ok`. The create and sign-off answers and a plain read leave it out (null): a screen
    * needs the summary, not megabytes of rows.
@@ -974,3 +1119,107 @@ export const EvidencePackResponseSchema = z.strictObject({
   content: EvidencePackContentSchema.nullable(),
 });
 export type EvidencePackResponse = z.infer<typeof EvidencePackResponseSchema>;
+
+// ---------------------------------------------------------------------------------------
+// M33 C6: readiness (GET /orgs/:orgId/compliance/evidence/readiness)
+// ---------------------------------------------------------------------------------------
+//
+// What a pack created now would show, per section, before anyone creates it: counts read
+// with the pack's own reads in one snapshot. Nothing of it is stored, it is no part of a
+// pack, it never blocks one, and no state says that anything meets a rule.
+
+/** `not_collected`: Fivo has stored nothing for the section yet. */
+export const EVIDENCE_READINESS_STATES = ['ready', 'gaps', 'not_collected'] as const;
+export type EvidenceReadinessState = (typeof EVIDENCE_READINESS_STATES)[number];
+
+/**
+ * The rows of the readiness list: the sections of a pack created now (format version 3, so
+ * the channel changes are one of them).
+ */
+export const EVIDENCE_READINESS_SECTIONS = EVIDENCE_SECTION_NAMES;
+export type EvidenceReadinessSection = (typeof EVIDENCE_READINESS_SECTIONS)[number];
+export const EVIDENCE_CHANNEL_CHANGES_SECTION = EVIDENCE_SECTIONS.channelChanges;
+
+/** Saves are counted over this many days back from now. */
+export const EVIDENCE_READINESS_CHANGE_DAYS = 90;
+
+/** Every fact a readiness row can carry. Fixed codes: the words are the web app's. */
+export const EVIDENCE_READINESS_CODES = [
+  'no_engines',
+  'channels_unclassified',
+  'engines_without_facts',
+  'inventory_not_stored',
+  'phi_connections_without_tls',
+  'connections_not_checked',
+  'engines_never_checked_for_tls',
+  'certificate_reads_missing',
+  'certificate_reads_incomplete',
+  'certificates_expired',
+  'certificates_expiring',
+  'access_never_read',
+  'gateway_shares_account',
+  'checks_never_ran',
+  'findings_open',
+  'findings_without_owner',
+  'versions_not_kept',
+  'saves_counted',
+  'saves_without_person',
+  'saves_shared_account',
+  'chain_check_ok',
+  'chain_check_missing',
+  'chain_check_failed',
+  'retention_run_ok',
+  'retention_run_missing',
+  'retention_run_not_readable',
+] as const;
+export type EvidenceReadinessCode = (typeof EVIDENCE_READINESS_CODES)[number];
+
+/** The page that fixes a gap. The web app links only to pages the person may open. */
+export const EVIDENCE_READINESS_PAGES = [
+  'inventory',
+  'data_flow',
+  'certificates',
+  'access',
+  'findings',
+  'changes',
+] as const;
+export type EvidenceReadinessPage = (typeof EVIDENCE_READINESS_PAGES)[number];
+
+const ReadinessFact = z.strictObject({
+  code: z.enum(EVIDENCE_READINESS_CODES),
+  /** `gap`: an auditor will see something missing. `info`: a fact beside the state. */
+  kind: z.enum(['gap', 'info']),
+  /** Null: the fact is no count. */
+  count: Count.nullable(),
+  /** What `count` is a part of ("23 of 140"); null: nothing. */
+  of: Count.nullable(),
+  /** True: a cap was reached while counting, so `count` is at least this. */
+  atLeast: z.boolean(),
+  at: Time.nullable(),
+  fix: z.enum(EVIDENCE_READINESS_PAGES).nullable(),
+});
+export type EvidenceReadinessFact = z.infer<typeof ReadinessFact>;
+
+const ReadinessRow = z.strictObject({
+  section: z.enum(EVIDENCE_READINESS_SECTIONS),
+  title: z.string(),
+  hipaa: z.array(z.string()),
+  /** True: a pack created now holds the section. Every row is, since format version 3. */
+  inPack: z.boolean(),
+  state: z.enum(EVIDENCE_READINESS_STATES),
+  facts: z.array(ReadinessFact),
+});
+export type EvidenceReadinessRow = z.infer<typeof ReadinessRow>;
+
+export const EvidenceReadinessResponseSchema = z.strictObject({
+  serverTime: Time,
+  /** The format version a pack created now has. */
+  formatVersion: z.number().int(),
+  /** Of the sections a pack holds (`inPack`): how many are `ready`. */
+  readyCount: Count,
+  sectionCount: Count,
+  changeDays: z.number().int(),
+  expiringDays: z.number().int(),
+  sections: z.array(ReadinessRow),
+});
+export type EvidenceReadinessResponse = z.infer<typeof EvidenceReadinessResponseSchema>;

@@ -215,3 +215,95 @@ export const ChannelVersionComparisonResponseSchema = z.strictObject({
 export type ChannelVersionComparisonResponse = z.infer<
   typeof ChannelVersionComparisonResponseSchema
 >;
+
+// ---------------------------------------------------------------------------------------
+// M33 C5: the saves of all engines the caller sees, paged (docs/design/m33-compliance-pages.md,
+// "Changes: explain"). The engine's route above stays as it is.
+// ---------------------------------------------------------------------------------------
+
+export const ORG_CHANNEL_CHANGE_LIMITS = {
+  /** Saves of one page when none is asked for, and the most one page holds. */
+  defaultPage: 50,
+  maxPage: 200,
+  /** The most choices of "changed by", of groups and of engines one answer lists. */
+  maxChoices: 200,
+  /** The longest channel name search. */
+  maxSearch: 100,
+} as const;
+
+/** The kinds of `who` that name no person: an account more than one may use, or nothing. */
+export const CHANNEL_CHANGE_NO_PERSON_KINDS = [
+  'shared_account',
+  'gateway_account',
+  'unlisted_user',
+  'not_recorded',
+] as const satisfies readonly ChannelChangeWhoKind[];
+
+/**
+ * A choice of "changed by": `user:<id of the engine's user row>`, `agent:<agent id>` or
+ * `person:<Fivo user id>`. Saves without a recorded person have no key: `noPerson` finds them.
+ */
+const WhoKey = z
+  .string()
+  .regex(
+    /^(user|agent|person):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    'must be a key of the answer’s people',
+  );
+
+/** GET /orgs/:orgId/compliance/changes. */
+export const OrgChannelChangesQuerySchema = z.strictObject({
+  from: IsoTime.optional(),
+  to: IsoTime.optional(),
+  /** One engine; all the caller sees when absent. */
+  engine: Id.optional(),
+  /** A channel group by its id on the engine, or `none` for channels in no group. */
+  group: z.string().min(1).max(255).optional(),
+  /** A key of `people`. */
+  who: WhoKey.optional(),
+  /** Part of a channel name or of its id on the engine. */
+  q: z.string().max(ORG_CHANNEL_CHANGE_LIMITS.maxSearch).optional(),
+  /** Only saves without a recorded person. */
+  noPerson: z.enum(['true']).optional(),
+  cursor: z.string().max(200).optional(),
+  limit: z.coerce.number().int().min(1).max(ORG_CHANNEL_CHANGE_LIMITS.maxPage).optional(),
+});
+export type OrgChannelChangesQuery = z.infer<typeof OrgChannelChangesQuerySchema>;
+
+export const OrgChannelSavedChangeSchema = ChannelSavedChangeSchema.extend({
+  engineId: Id,
+  engineName: Name,
+  /** True: the engine was retired. Its saves stay in the list. */
+  engineRetired: z.boolean(),
+  /** True: the engine no longer lists the channel. */
+  channelRemoved: z.boolean(),
+});
+export type OrgChannelSavedChange = z.infer<typeof OrgChannelSavedChangeSchema>;
+
+export const OrgChannelChangesResponseSchema = z.strictObject({
+  serverTime: IsoTime,
+  from: IsoTime,
+  to: IsoTime,
+  /** Newest first; one page. */
+  changes: z.array(OrgChannelSavedChangeSchema).max(ORG_CHANNEL_CHANGE_LIMITS.maxPage),
+  /** Null: this was the last page. */
+  nextCursor: z.string().nullable(),
+  /** Saves under all the filters of the call, whatever the page. */
+  total: Count,
+  /** Saves without a recorded person under the same filters, `noPerson` left aside. */
+  withoutPerson: Count,
+  /** Every engine the caller sees, retired ones too: the choices of the engine filter. */
+  engines: z
+    .array(z.strictObject({ id: Id, name: Name, retired: z.boolean() }))
+    .max(ORG_CHANNEL_CHANGE_LIMITS.maxChoices),
+  /** The groups of the channels saved in the period (and on the engine, when one is given). */
+  groups: z
+    .array(z.strictObject({ id: Name, name: Name.nullable() }).nullable())
+    .max(ORG_CHANNEL_CHANGE_LIMITS.maxChoices),
+  /** Who is named by the saves of the period (and of the engine): the choices of "changed by". */
+  people: z
+    .array(z.strictObject({ key: WhoKey, label: z.string().max(CHANNEL_CHANGE_WHO_TEXT_MAX) }))
+    .max(ORG_CHANNEL_CHANGE_LIMITS.maxChoices),
+  /** True: more engines, groups or people exist than one answer lists as choices. */
+  choicesTruncated: z.boolean(),
+});
+export type OrgChannelChangesResponse = z.infer<typeof OrgChannelChangesResponseSchema>;

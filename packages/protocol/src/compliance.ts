@@ -38,6 +38,8 @@ export const ComplianceFindingsQuerySchema = z.strictObject({
   severity: z.enum(COMPLIANCE_SEVERITIES).optional(),
   state: z.enum(COMPLIANCE_STATES).optional(),
   check: CheckId.optional(),
+  /** M33 C1: a member's id, or `none` for the findings nobody owns. */
+  owner: z.union([Uuid, z.literal('none')]).optional(),
   cursor: Uuid.optional(),
 });
 export type ComplianceFindingsQuery = z.infer<typeof ComplianceFindingsQuerySchema>;
@@ -107,7 +109,30 @@ export const ComplianceFindingSchema = z.strictObject({
   compensatingControl: z.string().nullable(),
   /** When the standing exception ends; null without one. */
   exceptionExpiresAt: IsoTime.nullable(),
+  /**
+   * M33 C1: what the finding is about, by name. Optional: an api built before it leaves it
+   * out, and the page then names the engine only.
+   */
+  place: z
+    .strictObject({
+      /** What `targetKind` means here; a kind this build does not know reads as `engine`. */
+      kind: z.enum(['connector', 'channel', 'certificate', 'engine_user', 'engine']),
+      /**
+       * The stored name: the connector's, the channel's, the certificate's alias or subject,
+       * the account's user name, the engine's. Null when the row is gone or has no name.
+       */
+      name: z.string().nullable(),
+      /** connector and channel: the channel's row and name; null otherwise or when gone. */
+      channelId: Uuid.nullable(),
+      channelName: z.string().nullable(),
+      /** connector: `host:port` from the finding's stored facts, else the last stored probe. */
+      address: z.string().nullable(),
+      /** The stored row is removed, or the caller reads none. */
+      gone: z.boolean(),
+    })
+    .optional(),
 });
+export type ComplianceFindingPlace = NonNullable<z.infer<typeof ComplianceFindingSchema>['place']>;
 export type ComplianceFinding = z.infer<typeof ComplianceFindingSchema>;
 
 export const ComplianceExceptionSchema = z.strictObject({
@@ -179,6 +204,21 @@ export type ComplianceFindingDetailResponse = z.infer<typeof ComplianceFindingDe
 
 export const ACCESS_FAILED_LOGIN_DAYS = 7;
 export const ACCESS_COUNT_DAYS = 30;
+/** M33 C4: the days of the rule access.dormant_account (DORMANT_DAYS in checks.ts), for the words. */
+export const ACCESS_DORMANT_DAYS = 90;
+/** M33 C4: the days of the gateway account's own counts the Access tab opens to. */
+export const ACCESS_OWN_DAYS = 14;
+
+/**
+ * M33 C4: what the Access tab warns about on one account, from stored rows.
+ *   - `shared_with_gateway`: the gateway's account is `admin`, or is the only account that
+ *     has signed in, and is not marked as a service account: people may use it too.
+ *   - `gateway_admin`: the gateway signs in with an administrator account (the rule of the
+ *     check engine.gateway_uses_admin).
+ *   - `dormant`: no login for 90 days (the rule of the check access.dormant_account).
+ */
+export const ACCESS_USER_WARNINGS = ['shared_with_gateway', 'gateway_admin', 'dormant'] as const;
+export type AccessUserWarning = (typeof ACCESS_USER_WARNINGS)[number];
 
 /** GET /orgs/:orgId/compliance/engines/:engineId/access. */
 export const EngineAccessParamsSchema = z.object({ orgId: Uuid, engineId: Uuid });
@@ -196,6 +236,18 @@ export const EngineAccessUserSchema = z.strictObject({
   serviceAccount: z.boolean(),
   /** Set when the engine's user list no longer holds the user. */
   removedAt: IsoTime.nullable(),
+  /** M33 C4: what the tab warns about on this account; empty when nothing. */
+  warnings: z.array(z.enum(ACCESS_USER_WARNINGS)),
+  /** With `dormant`: whole days without a login (since Fivo first saw it when it never had one). */
+  daysWithoutLogin: z.number().int().nonnegative().nullable(),
+  /** Failed logins of the last ACCESS_FAILED_LOGIN_DAYS days, all addresses together. */
+  failedLogins: z.number().int().nonnegative(),
+  /**
+   * Message events of the last ACCESS_COUNT_DAYS days by action code. Null for the gateway's
+   * account: its events are stored as the gateway's own day counts, so what people did on
+   * that account cannot be told. Null is never shown as 0.
+   */
+  messages: z.record(z.string(), z.number().int().nonnegative()).nullable(),
 });
 export type EngineAccessUser = z.infer<typeof EngineAccessUserSchema>;
 
@@ -210,6 +262,12 @@ export const EngineAccessResponseSchema = z.strictObject({
   serverTime: IsoTime,
   /** When the gateway's access pass last reached the hub; null before the first pass. */
   lastPassAt: IsoTime.nullable(),
+  /**
+   * M33 C4: the time of the oldest event Fivo holds of this engine (a listed event or a day
+   * of the gateway's own counts); null when it holds none. Later than the start of a window:
+   * the window is not whole, and the tab says since when.
+   */
+  eventsSince: IsoTime.nullable(),
   /** Whether the caller may set the service-account flag (an admin). */
   canManage: z.boolean(),
   users: z.array(EngineAccessUserSchema),
@@ -277,3 +335,92 @@ export const BusinessHoursResponseSchema = z.strictObject({
   canManage: z.boolean(),
 });
 export type BusinessHoursResponse = z.infer<typeof BusinessHoursResponseSchema>;
+
+// ---------------------------------------------------------------------------------------
+// M33 C1: Findings by check, and owner and target date for a group
+// (docs/design/m33-compliance-pages.md, "Findings: fix").
+// ---------------------------------------------------------------------------------------
+
+/** The most findings one group write names. */
+export const COMPLIANCE_GROUP_WRITE_MAX = 500;
+
+/** GET /orgs/:orgId/compliance/findings/groups: the filters of the list, without a cursor. */
+export const ComplianceFindingGroupsQuerySchema = ComplianceFindingsQuerySchema.omit({
+  cursor: true,
+});
+export type ComplianceFindingGroupsQuery = z.infer<typeof ComplianceFindingGroupsQuerySchema>;
+
+const GroupCount = z.number().int().nonnegative();
+
+export const ComplianceFindingGroupSchema = z.strictObject({
+  checkId: z.string(),
+  /** The highest severity among the group's findings. */
+  severity: z.enum(COMPLIANCE_SEVERITIES),
+  /** The findings of the check that match the filters. */
+  count: GroupCount,
+  /** Of them, open (neither excepted nor resolved): what "Assign all" would set. */
+  open: GroupCount,
+  /** Of them, not resolved and without an owner. */
+  withoutOwner: GroupCount,
+  /** Of them, not resolved and with a target date before today (UTC). */
+  pastTarget: GroupCount,
+  engineIds: z.array(Uuid),
+  /** True when the findings do not all share one owner (or all none). */
+  ownerSeveral: z.boolean(),
+  /** The owner all share; null when none has one, or when `ownerSeveral`. */
+  ownerId: Uuid.nullable(),
+  /** Null when the caller may not read the owner's name. */
+  ownerName: z.string().nullable(),
+  /** True when the findings do not all share one target date (or all none). */
+  targetDateSeveral: z.boolean(),
+  targetDate: Day.nullable(),
+  oldestFirstSeenAt: IsoTime,
+});
+export type ComplianceFindingGroup = z.infer<typeof ComplianceFindingGroupSchema>;
+
+/**
+ * GET /orgs/:orgId/compliance/findings/groups: one group per check, highest severity first,
+ * counted by the database under the caller's row-level security.
+ */
+export const ComplianceFindingGroupsResponseSchema = z.strictObject({
+  groups: z.array(ComplianceFindingGroupSchema),
+  /** The line on top: what the filters match, never what is loaded. */
+  totals: z.strictObject({
+    checks: GroupCount,
+    findings: GroupCount,
+    bySeverity: z.strictObject({
+      critical: GroupCount,
+      high: GroupCount,
+      medium: GroupCount,
+      low: GroupCount,
+      info: GroupCount,
+    }),
+    withoutOwner: GroupCount,
+    pastTarget: GroupCount,
+  }),
+  /** The owners the organization's findings name (the owner filter's choices). */
+  owners: z.array(z.strictObject({ id: Uuid, name: z.string().nullable() })),
+  /** The people the caller may name as owner; empty when the caller may not manage. */
+  ownerChoices: z.array(z.strictObject({ id: Uuid, name: z.string() })),
+  serverTime: IsoTime,
+  canManage: z.boolean(),
+});
+export type ComplianceFindingGroupsResponse = z.infer<typeof ComplianceFindingGroupsResponseSchema>;
+
+/**
+ * PUT /orgs/:orgId/compliance/findings/remediation: owner and target date as they should now
+ * stand on every named finding. Ids, never a filter; no repeats. The compensating control of
+ * each finding stays. All or nothing.
+ */
+export const SetGroupRemediationRequestSchema = z.strictObject({
+  findingIds: z.array(Uuid).min(1).max(COMPLIANCE_GROUP_WRITE_MAX),
+  ownerId: Uuid.nullable(),
+  targetDate: Day.nullable(),
+});
+export type SetGroupRemediationRequest = z.infer<typeof SetGroupRemediationRequestSchema>;
+
+export const SetGroupRemediationResponseSchema = z.strictObject({
+  /** How many findings were set: all that were named. */
+  updated: GroupCount,
+});
+export type SetGroupRemediationResponse = z.infer<typeof SetGroupRemediationResponseSchema>;
