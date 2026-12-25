@@ -340,6 +340,8 @@ export const READ_CATALOGUE = {
   'read.engine_alert': ['alertXml', 'alertsXml', 'serverVersion'],
   'read.extensions': ['plugins', 'connectors'],
   'read.pruner_status': ['prunerStatus'],
+  // M30 L3: reads the engine's own database, never its web service: no call at all.
+  'read.engine_database': [],
   'read.certificates': ['tlsLocal', 'tlsTrusted', 'idsAndNames'],
   'read.message_counts': ['messageCount'],
   'read.error_messages': ['errorMessages'],
@@ -352,6 +354,10 @@ export const READ_CATALOGUE = {
   // M20 U3a: the backup's own GET of the channel, and the engine version. No new path.
   'read.channel_definition': ['channel', 'serverVersion'],
   'read.message_list': ['messageList', 'messageSearch'],
+  // M30 L4a: the content of one message, read to build its Safe view on the gateway.
+  'read.message_view': ['messageContent'],
+  // M30 L4a: the search for the real value of a stand-in, resolved on the gateway.
+  'read.message_trace': ['messageList', 'messageSearch'],
 } as const satisfies Record<string, readonly ReadCallKey[]>;
 
 export type ReadName = keyof typeof READ_CATALOGUE;

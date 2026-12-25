@@ -11,20 +11,30 @@ import {
   makeEnvelope,
   SealError,
   openCredentials,
+  openDatabaseLogin,
   sameEngineAddress,
   openImportedKey,
 } from '@fivo/protocol';
-import type { AnyEnvelope, ConfigBody, EngineCredentials, Envelope } from '@fivo/protocol';
+import type {
+  AnyEnvelope,
+  ConfigBody,
+  DatabaseLogin,
+  EngineCredentials,
+  Envelope,
+} from '@fivo/protocol';
 import { importSigningPublicKey, openSigned } from '@fivo/protocol/signing';
 import { CommandRunner } from './commands';
 import { MessageWriteRunner } from './message-writes';
 import { ReadRunner } from './reads';
+import { ViewGrant } from './safe-view-reads';
+import { StandInTable } from './stand-in-table';
 import { BackupRunner, diskCopyOf } from './backups';
 import { collectHostFacts } from './host';
 import { CertificateSync } from './certificates';
 import type { HostScan } from './certificates';
 import { TlsProbeSync, engineEndpoint } from './tls-probe';
 import { AccessSync } from './access';
+import { EngineDatabaseSync } from './engine-database-pass';
 import {
   defaultMirthHomes,
   noPropertiesLog,
@@ -129,6 +139,8 @@ export class Gateway {
   readonly tlsProbe: TlsProbeSync;
   /** M13 CC4: the engine access pass (users, events from a cursor, pruner settings). */
   readonly access: AccessSync;
+  /** M30 L3: the pass over an engine's own database; only for an engine with a profile. */
+  readonly database: EngineDatabaseSync;
   /** M17 F1: deployments and noticed saves; off unless the signed config says so. */
   readonly deployments: DeploymentFacts;
   readonly queue: DiskQueue;
@@ -146,6 +158,9 @@ export class Gateway {
   readonly #loginWithheld = new Set<string>();
   /** `gateway.update`, held back while an install or roll back of a certificate is open. */
   readonly #update: GuardedUpdate;
+  /** M30 L4a: the stand-ins of the Safe view. On this host only, encrypted at rest. */
+  #standIns: StandInTable | undefined;
+  readonly #viewGrant = new ViewGrant();
   readonly #recoveries = new Set<string>();
   /** Journals of engines that are not in the config, each logged once. */
   readonly #orphanJournals = new Set<string>();
@@ -230,6 +245,12 @@ export class Gateway {
         read: () => state.readJson<Record<string, number>>(FILES.access) ?? {},
         write: (cursors) => state.write(FILES.access, JSON.stringify(cursors), 0o600),
       },
+    });
+    this.database = new EngineDatabaseSync({
+      login: (id) => this.#openDatabaseLogin(id),
+      send: (payload) => this.link.send('engine_database', payload),
+      now: () => this.link.hubNow(),
+      log,
     });
     this.certificates = new CertificateSync({
       send: (payload) => this.link.send('certificates', payload),
@@ -346,7 +367,27 @@ export class Gateway {
         log,
         ...options.discover,
       }),
-      reads: new ReadRunner({ session: (id) => this.pool.get(id), log }),
+      reads: new ReadRunner({
+        session: (id) => this.pool.get(id),
+        log,
+        // M30 L3: the live database read, on the engine's config as it stands now.
+        database: async (id, args, issuedBy) => {
+          const engine = this.#config?.engines.find((e) => e.engine_id === id);
+          if (engine === undefined) return { status: 'failed', reason: 'engine_not_ready' };
+          const outcome = await this.database.read(engine, args, issuedBy);
+          return outcome.status === 'ok'
+            ? { status: 'ok', data: outcome.data as Record<string, unknown> }
+            : outcome;
+        },
+        // Opened at the first Safe view read, not at the start: a gateway that never
+        // builds a view keeps no key and no table file.
+        standIns: {
+          standIn: (kind, real) => this.#table().standIn(kind, real),
+          resolve: (standIn) => this.#table().resolve(standIn),
+          saveSoon: () => this.#standIns?.saveSoon(),
+        },
+        viewGrant: this.#viewGrant,
+      }),
       messageWrites: new MessageWriteRunner({ session: (id) => this.pool.get(id), log }),
       backups: new BackupRunner({ session: (id) => this.pool.get(id), log }),
       renewals: this.#renewals,
@@ -379,6 +420,11 @@ export class Gateway {
     });
   }
 
+  #table(): StandInTable {
+    this.#standIns ??= new StandInTable(this.#options.state, this.#options.log);
+    return this.#standIns;
+  }
+
   /** Stops everything and logs out of every engine. */
   async stop(): Promise<void> {
     this.#stopped = true;
@@ -387,9 +433,12 @@ export class Gateway {
     this.poller.stop();
     this.inventory.stop();
     this.access.stop();
+    this.database.stop();
     await this.deployments.stop();
     await this.link.stop();
     await this.pool.close();
+    // M30 L4a: the stand-ins of the last minute, written before the process ends.
+    this.#standIns?.close();
     await new Promise<void>((resolve) =>
       this.#status ? this.#status.close(() => resolve()) : resolve(),
     );
@@ -637,9 +686,12 @@ export class Gateway {
         // M15 R3: the session's one store writer, kept for the install runner only.
         storeWriter: (writer) => void this.#storeWriters.set(engine.engine_id, writer),
         // M10 AC2a: the allow-list asks the current config at every call.
-        sensitiveReads: () =>
-          this.#config?.engines.find((e) => e.engine_id === engine.engine_id)?.sensitive_reads ??
-          [],
+        sensitiveReads: () => [
+          ...(this.#config?.engines.find((e) => e.engine_id === engine.engine_id)
+            ?.sensitive_reads ?? []),
+          // M30 L4a: the content calls, only while a Safe view read runs for this engine.
+          ...(this.#viewGrant.active(engine.engine_id) ? ['message_content' as const] : []),
+        ],
         // Opened in memory at each login, bound to this organization, gateway and engine.
         credentials: async () => {
           const login = await this.#openLogin(engine.engine_id);
@@ -657,9 +709,26 @@ export class Gateway {
     this.deployments.configure(config.engines);
     this.inventory.configure(config.engines);
     this.access.configure(config.engines);
+    this.database.configure(config.engines);
     log.info('config.applied', { seq: config.seq, engines: config.engines.length });
     if (fromHub) await this.poller.snapshotAll();
     else for (const engine of config.engines) void this.poller.poll(engine.engine_id);
+  }
+
+  /**
+   * M30 L3: opens an engine's sealed database login, in memory, bound to this organization,
+   * gateway and engine as the engine login is. Undefined when the engine has no profile. The
+   * login carries the address it was sealed for; the session refuses another one.
+   */
+  async #openDatabaseLogin(engineId: string): Promise<DatabaseLogin | undefined> {
+    const config = this.#config;
+    const profile = config?.engines.find((e) => e.engine_id === engineId)?.database;
+    if (config === undefined || profile === undefined) return undefined;
+    return openDatabaseLogin(
+      this.#options.state.sealingPrivateKey(),
+      { orgId: config.org_id, gatewayId: config.gateway_id, engineId },
+      profile.credentials,
+    );
   }
 
   /**

@@ -49,6 +49,10 @@ export * from './certificate-presented';
 export * from './tls-probes';
 // M13 CC4: the engine access audit and the `access` frame.
 export * from './access';
+export * from './engine-database';
+export * from './engine-database-setup';
+// M30 L3 part 2: what Fivo answers about an engine's own database.
+export * from './engine-database-api';
 // M17 F1: the `deployments` frame of the gateway.
 export * from './deployments';
 export * from './sealing';
@@ -93,10 +97,18 @@ export * from './engine-backups';
 export * from './agent-changes';
 export * from './agent-updates';
 export * from './safe-view';
+export * from './change-check';
 export * from './safe-view-answer';
 export * from './safe-view-inventory';
 export * from './safe-view-sentence';
 export * from './safe-view-sets';
+// M30 L4a: Safe view of one message (structure, made-up values, stand-ins, findings).
+export * from './stand-ins';
+export * from './message-view-lists';
+export * from './message-view-values';
+export * from './message-view-hl7';
+export * from './message-view-tree';
+export * from './message-view';
 export * from './channel-save';
 export * from './message-writes';
 export * from './engine-tab-save';
@@ -1160,6 +1172,14 @@ export const COMPLIANCE_CHECK_TITLES: Readonly<Record<string, string>> = {
   'tls.config_mismatch': 'A connector setting and its handshake disagree',
   'tls.chain_invalid': 'A certificate chain is not valid',
   'tls.admin_plain_http': 'The engine admin server answers without TLS',
+  // M30 L3: the engine's own database. Plain words; they name no table.
+  'database.login_too_wide': 'The database login can read more than the health facts',
+  'dbhealth.channels_not_granted': 'Channels the database login cannot read yet',
+  'dbhealth.queue_old': 'Messages have waited in a queue for over an hour',
+  'dbhealth.sessions_blocked': 'Database sessions are blocked by a lock',
+  'dbhealth.connections_near_limit': 'The database is close to its connection limit',
+  'dbhealth.database_up_engine_down': 'The database answers but the engine is down',
+  'dbhealth.pruning_behind': 'Stored messages grow and pruning does not keep up',
 };
 /** The title of a check, or fixed words for an id this build does not know. */
 export const complianceCheckTitle = (checkId: string | null): string =>

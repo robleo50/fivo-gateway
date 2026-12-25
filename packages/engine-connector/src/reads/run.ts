@@ -1291,6 +1291,9 @@ export async function runRead(
       return extensions(r);
     case 'read.pruner_status':
       return prunerStatus(r);
+    case 'read.engine_database':
+      // Never run here: the gateway answers it from the database (apps/gateway reads.ts).
+      throw new ReadError('bad_answer');
     case 'read.certificates':
       return certificates(r);
     case 'read.message_counts':
@@ -1311,5 +1314,10 @@ export async function runRead(
       return channelDefinitionRead(transport, r, args, limits);
     case 'read.message_list':
       return messageList(r, args);
+    // M30 L4a: built on the gateway from the content read and the list read
+    // (apps/gateway/src/safe-view-reads.ts). The connector itself has no answer for them.
+    case 'read.message_view':
+    case 'read.message_trace':
+      throw new ReadError('bad_answer');
   }
 }

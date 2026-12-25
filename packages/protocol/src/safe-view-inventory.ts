@@ -11,6 +11,7 @@
  * reads is in openspec/changes/m30-agent-data-filter/design.md.
  */
 import { z } from 'zod';
+import { ENGINE_DATABASE_READ_INVENTORY } from './engine-database';
 import type { ReadCommand } from './engine-reads';
 import { readResultSchemas } from './engine-reads';
 import type { SafeKind } from './safe-view';
@@ -240,6 +241,16 @@ const LISTED: Readonly<Record<string, Listed>> = {
     ],
     host: ['failedLoginRuns[].ipAddress'],
     text: ['findings[].evidence.{}', 'findings[].evidence.{}[]', 'users[].roleText'],
+  },
+  // M30 L3: ids, numbers, times and fixed words only; the next step is Fivo's own text.
+  fivo_engine_database: {
+    fixed: [
+      'channels[].contentBytesBeforeDay',
+      'connection.nextStep',
+      'pass.recipes.{}.data.{key}',
+      'pass.recipes.{}.sqlstate',
+      'pass.sqlstate',
+    ],
   },
   fivo_engine_history: {
     fixed: [
@@ -587,6 +598,31 @@ const LISTED: Readonly<Record<string, Listed>> = {
     ],
     data_type: ['result.connectors[].stages[].data_type'],
     name: ['result.connectors[].connector'],
+  },
+  // M30 L4a: every text of a Safe view is pinned by the view's own strict schema
+  // (message-view.ts: a made-up value from its list, a stand-in by its pattern, a value shown
+  // as it is by `asIsAllowed`, a name from a fixed list), which JSON Schema cannot say.
+  fivo_get_message_view: {
+    fixed: [
+      'result.connectors[].view.between[].from_place.segment',
+      'result.connectors[].view.between[].from_stage',
+      'result.connectors[].view.between[].place.segment',
+      'result.connectors[].view.between[].to_stage',
+      'result.connectors[].view.stages[].stage',
+      'result.connectors[].view.stages[].view.findings[].path[]',
+      'result.connectors[].view.stages[].view.findings[].place.segment',
+      'result.connectors[].view.stages[].view.leaves[].path[]',
+      'result.connectors[].view.stages[].view.leaves[].value.value',
+      'result.connectors[].view.stages[].view.message_type',
+      'result.connectors[].view.stages[].view.segments[].fields[].value.value',
+      'result.connectors[].view.stages[].view.segments[].name',
+      'result.connectors[].view.stages[].view.version',
+    ],
+    label: ['commandId', 'engineId', 'result.channel_id'],
+  },
+  fivo_read_engine_database: {
+    label: ['commandId', 'engineId'],
+    fixed: (ENGINE_DATABASE_READ_INVENTORY.fixed ?? []).map((path) => `result.${path}`),
   },
   fivo_get_pruner_status: {
     label: ['commandId', 'engineId'],
@@ -1016,6 +1052,9 @@ const LISTED: Readonly<Record<string, Listed>> = {
   fivo_stop_connector: {
     fixed: ['channelRowId', 'command', 'commandId', 'deadlineAt', 'engineId', 'summary'],
   },
+  fivo_trace_stand_in: {
+    label: ['commandId', 'engineId', 'result.channel_id'],
+  },
   fivo_undeploy_channel: {
     fixed: ['channelRowId', 'command', 'commandId', 'deadlineAt', 'engineId', 'summary'],
   },
@@ -1245,6 +1284,32 @@ const LISTED: Readonly<Record<string, Listed>> = {
     label: ['messages[].server_id'],
     name: ['messages[].connectors[].connector'],
   },
+  'read.message_trace': {
+    label: ['channel_id'],
+  },
+  // M30 L4a: every text of a Safe view is pinned by the view's own strict schema
+  // (message-view.ts: a made-up value from its list, a stand-in by its pattern, a value shown
+  // as it is by `asIsAllowed`, a name from a fixed list), which JSON Schema cannot say.
+  'read.message_view': {
+    fixed: [
+      'connectors[].view.between[].from_place.segment',
+      'connectors[].view.between[].from_stage',
+      'connectors[].view.between[].place.segment',
+      'connectors[].view.between[].to_stage',
+      'connectors[].view.stages[].stage',
+      'connectors[].view.stages[].view.findings[].path[]',
+      'connectors[].view.stages[].view.findings[].place.segment',
+      'connectors[].view.stages[].view.leaves[].path[]',
+      'connectors[].view.stages[].view.leaves[].value.value',
+      'connectors[].view.stages[].view.message_type',
+      'connectors[].view.stages[].view.segments[].fields[].value.value',
+      'connectors[].view.stages[].view.segments[].name',
+      'connectors[].view.stages[].view.version',
+    ],
+    label: ['channel_id'],
+  },
+  // M30 L3: every string is an enum, a channel id or a SQLSTATE (engine-database.ts).
+  'read.engine_database': ENGINE_DATABASE_READ_INVENTORY as Listed,
   'read.pruner_status': {
     state: ['current_state'],
     time: ['last_run', 'next_run'],

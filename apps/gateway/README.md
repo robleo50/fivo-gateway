@@ -107,6 +107,9 @@ fivo-gateway version
   most 90 days ago, and shows "Recovered after expiry" on the Gateways page for 7 days. When
   Fivo refuses, the log has one line, `certificate.recovery_refused`, that says to enroll the
   gateway again; the gateway asks again at most once an hour. Needs gateway 0.1.8 or newer.
+- `database-setup-script` prints the SQL script a database administrator runs on the engine's
+  own PostgreSQL database, so that Fivo can read its health with a login that cannot read
+  message content; see "Reading the engine's own database" below.
 - `seal-credentials` seals an engine login typed at a prompt, on the gateway host; see
   "Sealing engine credentials" below.
 - `goodbye` tells Fivo that this gateway is being uninstalled, so its row shows "Removed from
@@ -508,3 +511,33 @@ The installers have their own tests, which install nothing: `linux/test/install-
 (stand-ins on the `PATH`) and `windows/test/install-test.ps1` (a stand-in executable built
 in the test). Each proves that a wrong hash is refused before anything is installed, with
 the same run and the right hash as the positive control.
+
+## Reading the engine's own database
+
+The gateway can read health facts from the engine's own PostgreSQL database: storage per
+channel, the oldest message, queue age, blocked sessions, long queries and connections in
+use. It never reads message content, and it cannot: the login it uses has no right on the
+content tables.
+
+1. A database administrator runs the setup script on the engine's database, as a superuser:
+   `fivo-gateway database-setup-script > fivo-setup.sql`, then `psql -d <engine database> -f
+fivo-setup.sql`. The script makes the login (`fivo_reader` unless the name at its top is
+   changed), takes back every right the login holds and grants `SELECT` on named columns of
+   `d_channels` and of each channel's `d_m`, `d_mm` and `d_ms` tables. It holds no password.
+2. The administrator sets the login's password (`\password fivo_reader` in psql) and gives it
+   to Fivo's connection form, which seals it for this gateway.
+3. After new channels are made, run the script again: a new channel's tables are answered as
+   "not granted" until then.
+
+On every new connection the gateway first proves the login is that narrow. A login that can
+read a content table, the configuration, channel definitions, events or users, that is a
+member of a role or owns anything, is refused whole (`login_too_wide`): the connection is closed and no query runs. A right that every
+role of the server holds anyway is not held against it: creating in the engine's schema through
+`PUBLIC` (reported as a fact, up to PostgreSQL 14 the default) and reading an extension's views. Fivo
+never asks you to change the rights of `PUBLIC` or of the engine's own role. Derby, MySQL, Oracle and SQL Server are not supported yet.
+
+The connection is read-only, one at a time, with TLS and the server certificate checked or
+pinned (clear text only to the same machine), and with time limits. Every query is fixed text
+in the gateway; none comes from Fivo, an agent or a person. Only numbers, times, fixed codes,
+channel ids and connector numbers leave the gateway; a database error leaves as a fixed code
+and PostgreSQL's five-character SQLSTATE, never its message.

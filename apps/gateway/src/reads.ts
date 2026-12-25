@@ -22,6 +22,7 @@ import {
   CONTENT_READS,
   PERSON_VIEW_READS,
   DEFINITION_READ_LIMITS,
+  ENGINE_DATABASE_READ,
   hasContentSearch,
   READ_LIMITS,
   readArgsSchemas,
@@ -39,14 +40,40 @@ import type {
   RefusalReason,
 } from '@fivo/protocol';
 import type { Logger } from './log';
+import { messageTraceRead, messageViewRead } from './safe-view-reads';
+import type { SafeViewTable, ViewGrant } from './safe-view-reads';
 
 type Outcome = Omit<Payload<'result'>, 'command_id' | 'at'>;
 
+/** M30 L3: what the database read answers (EngineDatabaseSync.read, engine-database-pass.ts). */
+export type DatabaseRead = (
+  engineId: string,
+  args: Record<string, unknown>,
+  issuedBy?: string,
+) => Promise<Outcome>;
+
 export interface ReadRunnerDeps {
+  /**
+   * M30 L3: `read.engine_database`. It opens the engine's own database, never the engine's
+   * web service, so it needs no engine session. Absent: the read is refused.
+   */
+  database?: DatabaseRead;
   session: (engineId: string) => EngineSession | undefined;
   log: Logger;
   now?: () => number;
+  /**
+   * M30 L4a: the stand-in table of this gateway. Without one the two Safe view reads are
+   * refused: a view is never built with stand-ins that cannot be kept.
+   */
+  standIns?: SafeViewTable;
+  /** M30 L4a: opens the engine's content calls while a Safe view read runs, and only then. */
+  viewGrant?: ViewGrant;
+  /** Tests only (safe-view-reads.ts). */
+  contentSeen?: (content: object) => void;
 }
+
+/** M30 L4a: the reads this gateway builds itself from another read's answer. */
+const SAFE_VIEW_READS: readonly string[] = ['read.message_view', 'read.message_trace'];
 
 /** M20 U7a: a read whose answer is message content (relayed, never logged or kept on disk). */
 export const isContentRead = (command: string): boolean =>
@@ -98,6 +125,9 @@ export class ReadRunner {
     ) {
       return 'read_not_enabled';
     }
+    if (SAFE_VIEW_READS.includes(command) && this.#deps.standIns === undefined) {
+      return 'read_not_enabled';
+    }
     if (!readArgsSchemas[command].safeParse(args).success) return 'bad_args';
     return undefined;
   }
@@ -113,23 +143,47 @@ export class ReadRunner {
      */
     issuedBy?: string,
   ): Promise<Outcome> {
+    // M30 L3: the one read that does not go to the engine's web service. The agent control
+    // level, the strict arguments, the self-test, the strict answer and the agent data
+    // filter are in EngineDatabaseSync.read; no session of the engine is taken.
+    if (command === ENGINE_DATABASE_READ) {
+      if (this.#deps.database === undefined)
+        return { status: 'refused', reason: 'read_not_enabled' };
+      return this.#deps.database(engineId, args, issuedBy);
+    }
     const session = this.#deps.session(engineId);
     if (session === undefined) return this.#failed(command, 'engine_not_ready');
     const parsed = readArgsSchemas[command].safeParse(args);
     if (!parsed.success) return { status: 'refused', reason: 'bad_args' };
     let built: Record<string, unknown>;
     try {
-      built = await runRead(
-        session,
-        command,
-        parsed.data as Record<string, unknown>,
-        {
-          ...READ_LIMITS,
-          maxDefinitionReadBytes: DEFINITION_READ_LIMITS.maxDefinitionBytes,
-          maxContentAnswerBytes: CONTENT_LIMITS.maxAnswerBytes,
-        },
-        this.#deps.now ?? Date.now,
-      );
+      const limits = {
+        ...READ_LIMITS,
+        maxDefinitionReadBytes: DEFINITION_READ_LIMITS.maxDefinitionBytes,
+        maxContentAnswerBytes: CONTENT_LIMITS.maxAnswerBytes,
+      };
+      const now = this.#deps.now ?? Date.now;
+      const table = this.#deps.standIns;
+      if (SAFE_VIEW_READS.includes(command)) {
+        // M30 L4a: built here from the content, which never leaves that function.
+        if (table === undefined) return { status: 'refused', reason: 'read_not_enabled' };
+        const view = { session, table, limits, now, contentSeen: this.#deps.contentSeen };
+        const data = parsed.data as Record<string, unknown>;
+        const run = (): Promise<Record<string, unknown>> =>
+          command === 'read.message_view'
+            ? messageViewRead(view, data)
+            : messageTraceRead(view, data);
+        const grant = this.#deps.viewGrant;
+        built = grant === undefined ? await run() : await grant.during(engineId, run);
+      } else {
+        built = await runRead(
+          session,
+          command,
+          parsed.data as Record<string, unknown>,
+          limits,
+          now,
+        );
+      }
     } catch (error) {
       if (error instanceof ReadError) return this.#failed(command, error.code);
       if (error instanceof EngineCallError) {
@@ -161,6 +215,15 @@ export class ReadRunner {
     }
     if (Buffer.byteLength(JSON.stringify(data), 'utf8') > readResultLimit(command)) {
       return this.#failed(command, content ? 'content_too_large' : 'result_too_large');
+    }
+    if (command === 'read.message_view') {
+      // M30 L4a: the ids only. Never a value, a stand-in, a finding or a count of them.
+      const ids = parsed.data as { channel_id?: unknown; message_id?: unknown };
+      this.#deps.log.info(command, {
+        engine_id: engineId,
+        channel_id: String(ids.channel_id),
+        message_id: Number(ids.message_id),
+      });
     }
     if (content) {
       // M20 U7a: the read, the engine, the channel id and the message id only. Never the

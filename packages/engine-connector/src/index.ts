@@ -138,7 +138,7 @@ export type { DefinitionReadAnswer, MaskedDefinition } from './reads/definition'
 // M10 AC6a: a person's rollback from a stored backup (the one call that changes a definition).
 export { RollbackError, runChannelRollback, runDefinitionUpdate } from './rollback';
 export type { RollbackAnswer, RollbackErrorCode, UpdateTarget } from './rollback';
-export { EditError, applyChannelEdits, applyTemplateEdit } from './edits';
+export { EditError, applyChannelEdits, applyTemplateEdit, readTemplateCode } from './edits';
 // M20 U5a: a person's save of a channel, masks restored from the engine's own definition.
 export {
   ChannelSaveError,

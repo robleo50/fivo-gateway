@@ -97,6 +97,15 @@ export function applyChannelEdits(
   return JSON.stringify(stored);
 }
 
+/**
+ * M30 L2: the code of a code template's stored definition, for the change check at dispatch.
+ * Undefined when the definition holds no code. The caller must not store, log or return it.
+ */
+export function readTemplateCode(definition: string): string | undefined {
+  const code = templateCodeSlot(unwrap(parse(definition))).read();
+  return typeof code === 'string' ? code : undefined;
+}
+
 /** The code template definition with its code replaced. Throws EditError like the above. */
 export function applyTemplateEdit(definition: string, code: string, hidden?: HiddenText): string {
   const stored = parse(definition);

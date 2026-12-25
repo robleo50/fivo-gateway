@@ -191,7 +191,9 @@ describe('read allow-list, generated from the catalogue', () => {
   });
 
   it('has 26 read commands (M20 adds read.channel_definition, U3a, read.message_list, U6, read.message_attachment, U7a, and read.server_settings and read.engine_alert, U8c)', () => {
-    expect(Object.keys(READ_CATALOGUE)).toHaveLength(26);
+    // M30 L3 adds read.engine_database (no call to the engine's api); M30 L4a adds
+    // read.message_view and read.message_trace (the gateway builds them).
+    expect(Object.keys(READ_CATALOGUE)).toHaveLength(29);
   });
 
   it('M20 U6: the message list call takes system-field filters only, content always excluded', () => {

@@ -66,7 +66,7 @@ describe('gateway feature minimums', () => {
       version: '0.1.21',
     });
     expect(gatewayFeatureMinimum('channel_definition')).toBe('0.1.21');
-    expect(GATEWAY_FEATURE_MINIMUMS).toHaveLength(25);
+    expect(GATEWAY_FEATURE_MINIMUMS).toHaveLength(27);
     expect(GATEWAY_FEATURE_MINIMUMS[15]).toEqual({ feature: 'sealed_address', version: '0.1.28' });
     // Task 4.1 of m20-channel-definition-read: released, so both are in the label and a
     // linked gateway below 0.1.21 is labelled `below_minimum`. So is every feature since,
@@ -75,7 +75,9 @@ describe('gateway feature minimums', () => {
     // The M29 gate of C2 and C3a gave `cert_create` its number.
     // The M29 gate of C3c and C4 gave the last two placeholders, `cert_alias_facts` and
     // `cert_by_hand`, their number (gateway-v0.1.44; the M31 gate published 0.1.43 without
-    // them). No placeholder is left, so every feature is in the label.
+    // them). The M30 gate of L3, L4a and the change check gave `engine_database` and
+    // `safe_view` theirs (gateway-v0.1.45). No placeholder is left, so every feature is in
+    // the label.
     expect(GATEWAY_FEATURES_NOT_RELEASED).toEqual([]);
     expect(GATEWAY_FEATURE_MINIMUMS[23]).toEqual({
       feature: 'cert_alias_facts',
@@ -85,6 +87,15 @@ describe('gateway feature minimums', () => {
     for (const feature of ['cert_alias_facts', 'cert_by_hand'] as const) {
       expect(gatewayVersionAtLeast('0.1.43', gatewayFeatureMinimum(feature))).toBe(false);
       expect(gatewayVersionAtLeast('gateway-v0.1.44', gatewayFeatureMinimum(feature))).toBe(true);
+    }
+    expect(GATEWAY_FEATURE_MINIMUMS[25]).toEqual({
+      feature: 'engine_database',
+      version: '0.1.45',
+    });
+    expect(GATEWAY_FEATURE_MINIMUMS[26]).toEqual({ feature: 'safe_view', version: '0.1.45' });
+    for (const feature of ['engine_database', 'safe_view'] as const) {
+      expect(gatewayVersionAtLeast('0.1.44', gatewayFeatureMinimum(feature))).toBe(false);
+      expect(gatewayVersionAtLeast('gateway-v0.1.45', gatewayFeatureMinimum(feature))).toBe(true);
     }
     // The M30 gate of L1 gave `agent_data_filter` its number.
     expect(GATEWAY_LABEL_MINIMUMS).toEqual(GATEWAY_FEATURE_MINIMUMS);
@@ -144,8 +155,9 @@ describe('gateway feature minimums', () => {
       expect(gatewayVersionAtLeast(version, gatewayFeatureMinimum('lifetime_counters'))).toBe(true);
     }
     // The label's cut-off moves with it: since M30 L1 one below 0.1.41 is `below_minimum`, and
-    // since M29 C3b one below 0.1.42, since M29 C3c and C4 one below 0.1.44.
-    expect(highestGatewayMinimum()).toBe('0.1.44');
+    // since M29 C3b one below 0.1.42, since M29 C3c and C4 one below 0.1.44, since M30 L3 and
+    // L4a one below 0.1.45.
+    expect(highestGatewayMinimum()).toBe('0.1.45');
   });
 
   it('lifecycle_events (M20) is gateway-v0.1.23, released at M20 gate 2', () => {
@@ -222,7 +234,7 @@ describe('gateway feature minimums', () => {
   });
 
   it('the highest minimum is by version, not by position', () => {
-    expect(highestGatewayMinimum()).toBe('0.1.44');
+    expect(highestGatewayMinimum()).toBe('0.1.45');
     const of = (...versions: string[]) =>
       highestGatewayMinimum(versions.map((version, n) => ({ feature: `made_up_${n}`, version })));
     expect(of('0.1.6', '0.2.0', '0.1.10')).toBe('0.2.0');

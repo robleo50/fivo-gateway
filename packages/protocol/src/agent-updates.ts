@@ -338,5 +338,7 @@ export const UPDATE_FAILURE_CODES = [
   'placeholder_unknown',
   // M30 L1 (safe-view.ts HIDDEN_TEXT_CHANGED).
   'hidden_text_changed',
+  // M30 L2 (change-check.ts CHANGE_CHECK_DIFFERS).
+  'change_check_differs',
   UPDATE_CONFLICT,
 ] as const;

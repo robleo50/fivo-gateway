@@ -104,12 +104,21 @@ const samples = {
   tls_probes: { engine_id: 'eng-1', pass: 1, complete: true, part: 1, parts: 1, data: '{}' },
   access: { engine_id: 'eng-1', pass: 1, complete: true, part: 1, parts: 1, data: '{}' },
   deployments: { engine_id: 'eng-1', taken_at: 1, complete: true, items: [] },
+  engine_database: {
+    engine_id: 'eng-1',
+    pass: 1,
+    at: 1,
+    sets: ['fast'],
+    took_ms: 1,
+    outcome: 'failed',
+    code: 'connect_failed',
+  },
 } as const;
 
 describe('gateway link messages', () => {
-  it('has exactly the eleven message types of the design note the facts frame (M11), the certificates, tls_probes and access frames (M13) and the deployments frame (M17 F1)', () => {
+  it('has exactly the eleven message types of the design note the facts frame (M11), the certificates, tls_probes and access frames (M13) and the deployments frame (M17 F1) and the engine_database frame (M30 L3)', () => {
     expect([...MESSAGE_TYPES].sort()).toEqual(Object.keys(payloadSchemas).sort());
-    expect(MESSAGE_TYPES).toHaveLength(16);
+    expect(MESSAGE_TYPES).toHaveLength(17);
   });
 
   it.each(MESSAGE_TYPES)('round-trips a %s envelope', (type) => {

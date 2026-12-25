@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import {
+  EngineDatabaseToolInputShape,
+  EngineDatabaseToolOutputSchema,
+} from './engine-database-api';
 import { ChannelActivitySchema } from './channel-activity';
 import { ChannelSavedChangeSchema } from './channel-changes';
 import {
@@ -117,6 +121,8 @@ export const AGENT_TOOL_NAMES = [
   'fivo_alert_history',
   // M9 slice 9b: history.
   'fivo_channel_history',
+  // M30 L3: the stored facts of an engine's own database (0145).
+  'fivo_engine_database',
   'fivo_engine_history',
   // M12 A1: gateways and their labels (docs/design/m12-gateway-reconciliation.md, section A).
   'fivo_list_gateways',
@@ -590,6 +596,7 @@ export const AgentToolInputSchemas = {
     limit,
     cursor,
   }),
+  fivo_engine_database: z.strictObject(EngineDatabaseToolInputShape),
   fivo_engine_history: z.strictObject({
     organizationId,
     engineId: Id,
@@ -921,6 +928,7 @@ export const AgentToolOutputSchemas = {
     ),
     nextCursor: NextCursor,
   }),
+  fivo_engine_database: EngineDatabaseToolOutputSchema,
   fivo_engine_history: z.strictObject({
     engine: z.strictObject({ id: Id, name: Text, gatewayId: Id }),
     from: Time,

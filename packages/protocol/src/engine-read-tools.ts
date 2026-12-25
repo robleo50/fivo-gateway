@@ -13,16 +13,21 @@
  * the AC2a result schema of the read, so a field the gateway did not name cannot pass.
  */
 import { z } from 'zod';
+import { DATABASE_RECIPES } from './engine-database';
 import { AGENT_CEILINGS, AGENT_CONTROL_LEVELS, gatewayVersionAtLeast } from './agent-control';
 import {
   CHANNEL_SCRIPTS,
   ENGINE_READS,
+  MESSAGE_CONTENT_STAGES,
   MESSAGE_STATUSES,
+  MESSAGE_TRACE_LIMITS,
   READ_LIMITS,
+  SAFE_VIEW_RATE_LIMIT,
   readArgsGatewayFeature,
   readResultSchemas,
 } from './engine-reads';
 import { gatewayFeatureMinimum } from './gateway-labels';
+import { STAND_IN_PATTERN } from './stand-ins';
 import type { ReadCommand, SensitiveRead } from './engine-reads';
 
 /** The 21 tool names, in the order of the note's table. */
@@ -83,6 +88,11 @@ export const ENGINE_READ_ERRORS = {
   read_failed: 'The engine read failed.',
   bad_answer: 'The gateway’s answer did not match the read’s field list.',
   internal_error: 'Internal error.',
+  // M30 L4a. The sentence never repeats what was sent.
+  not_a_stand_in:
+    'That is not a stand-in. Give a stand-in from a Safe view answer (three letters, a dash and ' +
+    'eight characters), never a real number. Nothing of what you sent was kept.',
+  rate_limited: 'Too many Safe view reads in a short time. Wait a minute and call again.',
 } as const;
 export type EngineReadErrorCode = keyof typeof ENGINE_READ_ERRORS;
 
@@ -141,6 +151,8 @@ export const EngineReadToolInputSchemas: Record<string, z.ZodObject> = {
   fivo_list_engine_alerts: engineOnly,
   fivo_list_extensions: engineOnly,
   fivo_get_pruner_status: engineOnly,
+  // M30 L3: one recipe by name. No SQL, no table name, no other field.
+  fivo_read_engine_database: z.strictObject({ ...base, recipe: z.enum(DATABASE_RECIPES) }),
   fivo_list_certificates: engineOnly,
   fivo_count_messages: z.strictObject({
     ...base,
@@ -176,6 +188,28 @@ export const EngineReadToolInputSchemas: Record<string, z.ZodObject> = {
     maxMessageId: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
     limit: page,
     offset: z.number().int().min(0).max(READ_LIMITS.maxOffset).optional(),
+  }),
+  // M30 L4a: ids and stage names only.
+  fivo_get_message_view: z.strictObject({
+    ...base,
+    channelRowId,
+    messageId: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+    metaDataId: metaDataId.optional(),
+    stages: z
+      .array(z.enum(MESSAGE_CONTENT_STAGES))
+      .min(1)
+      .max(MESSAGE_CONTENT_STAGES.length)
+      .optional(),
+  }),
+  // M30 L4a: a stand-in only; a real number does not pass (and is refused before this schema
+  // with its own sentence, packages/domain/src/engine-reads.ts).
+  fivo_trace_stand_in: z.strictObject({
+    ...base,
+    channelRowId,
+    standIn: z.string().length(12).regex(STAND_IN_PATTERN),
+    receivedFrom: Time.optional(),
+    receivedTo: Time.optional(),
+    limit: z.number().int().min(1).max(MESSAGE_TRACE_LIMITS.maxHits).optional(),
   }),
 };
 
@@ -298,6 +332,18 @@ export const ENGINE_READ_TOOL_TEXT: Record<string, { title: string; description:
     title: 'Engine extensions',
     description: `Installed plugins and connectors with their versions and whether each is enabled. ${COMMON}`,
   },
+  fivo_read_engine_database: {
+    title: 'Engine database, live',
+    description:
+      'One fixed query (recipe) of the engine’s own database, run now by the gateway with a ' +
+      'login that cannot read message content: reachable, connections, locks, slow_queries, ' +
+      'queue_age, storage or pruning. No SQL can be sent. The answer holds numbers, times, ' +
+      'fixed codes, channel ids and connector numbers only; outcome login_too_wide means the ' +
+      'login was refused whole and too_wide names the kinds of rights it holds beyond the ' +
+      'list. Needs a database connection an admin set on the engine’s page; without one the ' +
+      'answer is failed with not_supported. For the stored facts with their age use ' +
+      `fivo_engine_database. ${COMMON}`,
+  },
   fivo_get_pruner_status: {
     title: 'Data pruner status',
     description: `Whether the data pruner is running, its state, last run and next run. ${COMMON}`,
@@ -370,6 +416,41 @@ export const ENGINE_READ_TOOL_TEXT: Record<string, { title: string; description:
       'and receivedTo (ISO 8601 UTC), minMessageId and maxMessageId. limit 1 to 100 (default ' +
       `50); page with offset; hasMore says whether another page follows. Needs gateway ` +
       `release ${gatewayFeatureMinimum('message_list')} or later. ${CHANNEL} ${COMMON}`,
+  },
+  fivo_get_message_view: {
+    title: 'Get the Safe view of a message',
+    description:
+      'The structure of one message, per connector and stage (raw, transformed, encoded, sent, ' +
+      'response and so on; give stages to get fewer), built on the gateway: no real value of ' +
+      'the message leaves the customer’s network. EVERY VALUE IS MADE UP OR REPLACED: a name, ' +
+      'address, phone or e-mail is a made-up sample (Sample-..., made-up.invalid, 555-01..) ' +
+      'that says nothing about the real one; a date or code is a statement such as "valid ' +
+      'date"; free text is hidden with a size range; a number that identifies something (a ' +
+      'patient, a visit, an order, an accession, an account, a code not on a public list) is a ' +
+      'STAND-IN such as ACC-9F4M2K7Q: random, not made from the real number, and the same ' +
+      'stand-in for the same real number on every channel of this gateway, so two fields with ' +
+      'the same stand-in hold the same value. Only segment and field positions, message ' +
+      'types, public test codes and units are real. findings name faults by a fixed code and ' +
+      'place (segment, field, repetition, component); between names values that were lost, ' +
+      'cut off, moved or changed from one stage to the next. A message that cannot be read is ' +
+      'hidden whole with the reason. messageId from fivo_list_messages; metaDataId 0 is the ' +
+      `source. Limited to ${SAFE_VIEW_RATE_LIMIT.max} Safe view calls a minute per agent. ` +
+      `Needs a gateway with the Safe view. ${CHANNEL} ${COMMON}`,
+  },
+  fivo_trace_stand_in: {
+    title: 'Find messages by a stand-in',
+    description:
+      'The ids of the messages of one channel that hold the real value a stand-in stands for ' +
+      '(standIn, exactly as fivo_get_message_view showed it, for example ORD-7K2M9QXA). The ' +
+      'gateway alone knows the real value and searches the engine with it; the answer holds ' +
+      'message ids only. A stand-in nobody was given and one without a hit give the same ' +
+      'empty answer. Never send a real number: it is refused and not kept. One channel per ' +
+      'call; receivedFrom and receivedTo (ISO 8601 UTC) span at most ' +
+      `${MESSAGE_TRACE_LIMITS.maxDays} days (default: the last ${MESSAGE_TRACE_LIMITS.defaultDays}); ` +
+      `limit 1 to ${MESSAGE_TRACE_LIMITS.maxHits} (default 20). The engine’s search matches ` +
+      'text, so a longer number that contains the value can be among the hits. Counts ' +
+      `against the same limit of ${SAFE_VIEW_RATE_LIMIT.max} calls a minute. Needs a gateway ` +
+      `with the Safe view. ${CHANNEL} ${COMMON}`,
   },
 };
 

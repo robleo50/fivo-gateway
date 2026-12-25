@@ -172,6 +172,11 @@ export const CHECK_RULE_SECTIONS: Readonly<Record<string, readonly CheckRuleSect
   'tls.admin_plain_http': [hipaa('164.312(e)(1)'), ...PROPOSED_ENCRYPTION],
   'engine.unsupported_version': [hipaa('164.308(a)(1)(ii)(B)'), ...PROPOSED_PATCHING],
   'engine.known_flaw': [hipaa('164.308(a)(1)(ii)(B)'), ...PROPOSED_PATCHING],
+  // M30 L3: the login Fivo's gateway reads the engine's database with holds rights beyond
+  // the list (access control, 164.312(a)(1)). No proposed section is mapped.
+  'database.login_too_wide': [hipaa('164.312(a)(1)')],
+  // The operational checks of M30 L3 (`dbhealth.*`) are not here on purpose: they give
+  // evidence for no rule.
 };
 
 const Day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);

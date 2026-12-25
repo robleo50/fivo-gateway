@@ -155,14 +155,30 @@ export const GATEWAY_FEATURE_MINIMUMS = [
    * before it is gateway-v0.1.43). Below it the hub never sends them (`gateway_too_old`).
    */
   { feature: 'cert_by_hand', version: '0.1.44' },
+  /**
+   * M30 L3 (openspec/changes/m30-engine-database): reads the engine's own PostgreSQL database
+   * with a login that cannot read message content (the `database` profile of an engine's
+   * config, the `engine_database` frame): gateway-v0.1.45, the release the M30 gate of L3, L4a
+   * and the change check publishes (the newest public tag before it is gateway-v0.1.44, the
+   * release of the M29 gate). Below it the hub sends no profile, whose key the strict config
+   * schema of an older gateway would refuse.
+   */
+  { feature: 'engine_database', version: '0.1.45' },
+  /**
+   * M30 L4a (openspec/changes/m30-safe-view): knows `read.message_view` and
+   * `read.message_trace` and keeps the stand-in table: gateway-v0.1.45, the release the M30
+   * gate of L3, L4a and the change check publishes (the newest public tag before it is
+   * gateway-v0.1.44). Below it the hub sends neither read (`gateway_too_old`).
+   */
+  { feature: 'safe_view', version: '0.1.45' },
 ] as const satisfies readonly { feature: string; version: string }[];
 
 /**
  * Features whose minimum is a placeholder until their release is published. They are in
  * the list above, so the hub can ask for them by name, but they are kept out of the
  * `below_minimum` label: a version no gateway has would label every linked gateway.
- * None today: the M29 gate of C3c and C4 gave the last two, `cert_alias_facts` and
- * `cert_by_hand`, their number.
+ * None today: the M29 gate of C3c and C4 gave `cert_alias_facts` and `cert_by_hand` their
+ * number, and the M30 gate of L3 and L4a gave `engine_database` and `safe_view` theirs.
  */
 export const GATEWAY_FEATURES_NOT_RELEASED: readonly string[] = [];
 

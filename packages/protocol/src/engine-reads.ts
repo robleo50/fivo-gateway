@@ -14,10 +14,13 @@
  * D-51; D-11: content is never stored).
  */
 import { z } from 'zod';
+import { engineDatabaseReadArgsSchema, engineDatabaseReadResultSchema } from './engine-database';
 import { serverSettingsReadSchema } from './server-settings';
 import { engineAlertReadSchema } from './engine-alerts';
 import { BACKUP_LIMITS } from './engine-backups';
 import type { GatewayFeature } from './gateway-labels';
+import { StagesViewSchema } from './message-view';
+import { STAND_IN_PATTERN } from './stand-ins';
 
 /** Limits the gateway enforces on every read. */
 export const READ_LIMITS = {
@@ -193,6 +196,15 @@ export const MESSAGE_LIST_CONTENT_SEARCH_FIELDS = [
   'metadata_search',
 ] as const;
 
+/** M30 L4a: the bounds of `read.message_view` and `read.message_trace`. */
+export const MESSAGE_VIEW_LIMITS = { maxConnectors: 20 } as const;
+export const MESSAGE_TRACE_LIMITS = { maxHits: 50, maxDays: 31, defaultDays: 7 } as const;
+/** Both tools together, per agent, in a rolling window (kept by the api). */
+export const SAFE_VIEW_RATE_LIMIT = { max: 30, windowMs: 60_000 } as const;
+export const SAFE_VIEW_TOOLS: readonly string[] = ['fivo_get_message_view', 'fivo_trace_stand_in'];
+/** The gateway feature of both reads. Not released until a gate sets its version. */
+export const SAFE_VIEW_FEATURE = 'safe_view' as const;
+
 /** The scripts of a channel that `read.channel_code` can return. */
 export const CHANNEL_SCRIPTS = [
   'deploy',
@@ -256,6 +268,8 @@ export const readArgsSchemas = {
   'read.engine_alerts': z.strictObject({}),
   'read.extensions': z.strictObject({}),
   'read.pruner_status': z.strictObject({}),
+  // M30 L3: one recipe of the engine's own database, by name, and nothing else.
+  'read.engine_database': engineDatabaseReadArgsSchema,
   'read.certificates': z.strictObject({}),
   'read.message_counts': z
     .strictObject({
@@ -291,6 +305,32 @@ export const readArgsSchemas = {
     attachment_id: attachmentId,
   }),
   'read.channel_definition': z.strictObject({ channel_id: uuid }),
+  /**
+   * M30 L4a: the Safe view of one message: the structure of its stages with made-up values
+   * and stand-ins, built on the gateway. `stages` names the stages wanted; all when absent.
+   */
+  'read.message_view': z.strictObject({
+    channel_id: uuid,
+    message_id: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+    meta_data_id: metaDataId.optional(),
+    stages: z
+      .array(z.enum(MESSAGE_CONTENT_STAGES))
+      .min(1)
+      .max(MESSAGE_CONTENT_STAGES.length)
+      .optional(),
+  }),
+  /**
+   * M30 L4a: the ids of the messages of one channel that hold the real value a stand-in
+   * stands for. Only a stand-in passes this schema: a real number never does. The gateway
+   * alone resolves it.
+   */
+  'read.message_trace': z.strictObject({
+    channel_id: uuid,
+    stand_in: z.string().length(12).regex(STAND_IN_PATTERN),
+    received_from: isoTime.optional(),
+    received_to: isoTime.optional(),
+    limit: z.number().int().min(1).max(MESSAGE_TRACE_LIMITS.maxHits).default(20),
+  }),
   /**
    * M20 U6: one page of a channel's messages, metadata only. M20 U7a adds OIE's content search
    * (MESSAGE_LIST_CONTENT_SEARCH_FIELDS): a text over all content (optionally a regular
@@ -422,6 +462,28 @@ export const ENGINE_READS: readonly EngineReadEntry[] = [
     command: 'read.message_list',
     tier: 0,
     minGatewayFeature: 'message_list',
+  },
+  // M30 L4a: Safe view. Structure, made-up values and stand-ins only; it needs no content
+  // switch (Rob, 2026-12-24). Tier 2 like channel code.
+  {
+    tool: 'fivo_get_message_view',
+    command: 'read.message_view',
+    tier: 2,
+    minGatewayFeature: SAFE_VIEW_FEATURE,
+  },
+  {
+    tool: 'fivo_trace_stand_in',
+    command: 'read.message_trace',
+    tier: 2,
+    minGatewayFeature: SAFE_VIEW_FEATURE,
+  },
+  // M30 L3: one fixed query of the engine's own database: numbers, times and fixed codes
+  // only, so tier 0. The live sibling of fivo_engine_database (the stored facts).
+  {
+    tool: 'fivo_read_engine_database',
+    command: 'read.engine_database',
+    tier: 0,
+    minGatewayFeature: 'engine_database',
   },
 ];
 
@@ -979,6 +1041,27 @@ const messageContent = z.strictObject({
   ),
 });
 
+/**
+ * M30 L4a: the Safe view of one message, per connector message. Strict down to each value:
+ * `StagesViewSchema` checks a value that is shown as it is by the test the view itself uses.
+ */
+const messageView = z.strictObject({
+  channel_id: channelId,
+  message_id: count,
+  connectors: list(
+    z.strictObject({ meta_data_id: count, view: StagesViewSchema }),
+    MESSAGE_VIEW_LIMITS.maxConnectors,
+  ),
+  more_connectors: z.boolean(),
+});
+
+/** M30 L4a: message ids only. Unknown stand-in and no hit are the same answer. */
+const messageTrace = z.strictObject({
+  channel_id: channelId,
+  message_ids: list(count, MESSAGE_TRACE_LIMITS.maxHits),
+  more: z.boolean(),
+});
+
 /** M20 U7a: one attachment's bytes, base64, for a named content viewer's screen only. */
 const messageAttachment = z.strictObject({
   channel_id: channelId,
@@ -1105,6 +1188,7 @@ export const readResultSchemas = {
   'read.engine_alerts': engineAlerts,
   'read.extensions': extensions,
   'read.pruner_status': prunerStatus,
+  'read.engine_database': engineDatabaseReadResultSchema,
   'read.certificates': certificates,
   'read.message_counts': messageCounts,
   'read.error_messages': errorMessages,
@@ -1115,6 +1199,8 @@ export const readResultSchemas = {
   'read.message_attachment': messageAttachment,
   'read.channel_definition': channelDefinition,
   'read.message_list': messageList,
+  'read.message_view': messageView,
+  'read.message_trace': messageTrace,
 } as const satisfies Record<ReadCommand, z.ZodType>;
 
 export type ReadResult<T extends ReadCommand> = z.infer<(typeof readResultSchemas)[T]>;

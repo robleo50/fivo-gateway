@@ -8,6 +8,7 @@ import { certificatesPayloadSchema } from './certificates';
 import { factsPayloadSchema } from './inventory';
 import { tlsProbesPayloadSchema } from './tls-probes';
 import { accessPayloadSchema } from './access';
+import { databaseProfileSchema, engineDatabasePayloadSchema } from './engine-database';
 import { deploymentsPayloadSchema } from './deployments';
 import { ENGINE_FAMILY_EVIDENCE } from './supported-engine-versions';
 
@@ -40,6 +41,9 @@ export const MESSAGE_TYPES = [
   // M17 F1: what a gateway saw of one engine's deployments, gateway to hub. Sent only for an
   // engine whose signed config says `deployment_facts`.
   'deployments',
+  // M30 L3: one pass over one engine's own database, gateway to hub. Sent only for an engine
+  // whose signed config carries a `database` profile.
+  'engine_database',
 ] as const;
 export type MessageType = (typeof MESSAGE_TYPES)[number];
 
@@ -117,6 +121,12 @@ export const engineConfigSchema = z.strictObject({
    * it (`cert_alias_facts` in gateway-labels.ts).
    */
   certificate_alias_facts: z.boolean().optional(),
+  /**
+   * M30 L3: the connection profile of the engine's own database (engine-database.ts). Absent
+   * means none, as above: the hub sends it only to a gateway at the release that knows it
+   * (`engine_database` in gateway-labels.ts).
+   */
+  database: databaseProfileSchema.optional(),
   credentials: sealedSchema.nullable().default(null),
 });
 export type EngineConfig = z.infer<typeof engineConfigSchema>;
@@ -501,6 +511,8 @@ export const payloadSchemas = {
   access: accessPayloadSchema,
   /** Gateway -> hub: deployments of one engine, a list or a change (deployments.ts). */
   deployments: deploymentsPayloadSchema,
+  /** Gateway -> hub: one pass over one engine's own database (engine-database.ts). */
+  engine_database: engineDatabasePayloadSchema,
 } as const satisfies Record<MessageType, z.ZodType>;
 
 export type Payload<T extends MessageType> = z.infer<(typeof payloadSchemas)[T]>;

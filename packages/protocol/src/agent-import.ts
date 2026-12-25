@@ -48,6 +48,8 @@ export const IMPORT_FAILURE_CODES = [
   'engine_error',
   'bad_answer',
   'bad_definition',
+  // M30 L2 (change-check.ts CHANGE_CHECK_DIFFERS).
+  'change_check_differs',
 ] as const;
 
 /**

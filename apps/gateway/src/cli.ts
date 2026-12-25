@@ -8,7 +8,7 @@ import http from 'node:http';
 import net from 'node:net';
 import tls from 'node:tls';
 import { PinMismatchError, connectPinned, parseTarget } from '@fivo/engine-connector';
-import { buildSha, configBodySchema } from '@fivo/protocol';
+import { ENGINE_DATABASE_SETUP_SQL, buildSha, configBodySchema } from '@fivo/protocol';
 import type { ConfigBody } from '@fivo/protocol';
 import {
   RECOVERY_REFUSED_LINE,
@@ -382,6 +382,11 @@ export async function runCli(args: string[], io: CliIo): Promise<number> {
       );
       return 0;
     }
+    // M30 L3: the script a database administrator runs on the engine's own PostgreSQL
+    // database. Text only: it needs no state folder, no link and no login.
+    case 'database-setup-script':
+      io.out(ENGINE_DATABASE_SETUP_SQL);
+      return 0;
     case 'seal-credentials':
       return runSealPrompt(args.slice(1), state, {
         out: io.out,
