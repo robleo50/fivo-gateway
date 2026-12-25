@@ -1,6 +1,7 @@
 import type { AllowedCall, RequestSpec } from './allowlist';
 import { matchMessageWriteCall } from './message-write-calls';
 import { matchReadCall } from './read-calls';
+import { PLUGIN_RULES_BODY_KIND, PLUGIN_RULES_ENTRY, pluginRulesBodyFits } from './plugin-calls';
 import {
   ALERTS_PATH,
   CREATE_ENGINE_ALERT_CALL,
@@ -218,6 +219,9 @@ const RUNTIME: readonly AllowedCall[] = [
     json,
     'connector-map-xml',
   ),
+  // M32 R1: one signed rule set to the engine's Fivo plugin. No query; the body is exactly
+  // `text` and `sig`, checked at the gate. Watch only: nothing in a rule set refuses a save.
+  PLUGIN_RULES_ENTRY,
 ];
 
 /**
@@ -415,6 +419,7 @@ export class RuntimeAllowList {
         // M20 U8c: the six named fields and no other element: checked at the gate.
         (body !== SERVER_SETTINGS_BODY_KIND || serverSettingsBodyFits(request.body?.text ?? '')) &&
         // M20 U8c: one alert, the id of the path in the body, no DOCTYPE: checked at the gate.
+        (body !== PLUGIN_RULES_BODY_KIND || pluginRulesBodyFits(request.body?.text ?? '')) &&
         (body !== ENGINE_ALERT_BODY_KIND ||
           engineAlertBodyFits(request.body?.text ?? '', request.path))
       );

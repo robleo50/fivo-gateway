@@ -74,6 +74,25 @@ export type {
   PrunerSettingsRead,
 } from './reads/access';
 export { ACCESS_CATALOGUE } from './read-calls';
+// M32 R1: the calls to an engine's Fivo plugin (engine-plugin-watch).
+export { PLUGIN_CATALOGUE } from './read-calls';
+export { pluginReader } from './reads/run';
+export {
+  PLUGIN_PASS_CALLS,
+  findEnginePlugin,
+  readPluginRecords,
+  readPluginStatus,
+} from './reads/plugin';
+export type { PluginReader } from './reads/plugin';
+export {
+  PLUGIN_RULES_BODY_KIND,
+  PLUGIN_RULES_CALL,
+  PLUGIN_RULES_ENTRY,
+  PLUGIN_RULES_MAX_BYTES,
+  PLUGIN_RULES_PATH,
+  pluginRulesBodyFits,
+  pluginRulesRequest,
+} from './plugin-calls';
 // M17 F1: the saved revision of a channel and the channels' last-modified times.
 export { channelModifiedTimesOf, channelRevisionOf } from './reads/deployment';
 export {

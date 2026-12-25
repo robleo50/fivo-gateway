@@ -10,6 +10,12 @@ import { tlsProbesPayloadSchema } from './tls-probes';
 import { accessPayloadSchema } from './access';
 import { databaseProfileSchema, engineDatabasePayloadSchema } from './engine-database';
 import { deploymentsPayloadSchema } from './deployments';
+import {
+  pluginAckPayloadSchema,
+  pluginPayloadSchema,
+  pluginRulesPayloadSchema,
+  pluginTurnIdSchema,
+} from './engine-plugin';
 import { ENGINE_FAMILY_EVIDENCE } from './supported-engine-versions';
 
 export const PROTOCOL_VERSION = 1;
@@ -41,6 +47,14 @@ export const MESSAGE_TYPES = [
   // M17 F1: what a gateway saw of one engine's deployments, gateway to hub. Sent only for an
   // engine whose signed config says `deployment_facts`.
   'deployments',
+  // M32 R1: what a gateway read of an engine's Fivo plugin (state, chained records, a chain
+  // fault, a rules answer), gateway to hub; and one signed rule set for one engine, hub to
+  // gateway. Only for an engine whose signed config says `engine_plugin`, and only to a
+  // gateway at the `engine_plugin` feature minimum (an older one refuses an unknown type).
+  'plugin',
+  'plugin_rules',
+  // M32 R1: the hub stored a whole turn of `plugin` frames, hub to gateway.
+  'plugin_ack',
   // M30 L3: one pass over one engine's own database, gateway to hub. Sent only for an engine
   // whose signed config carries a `database` profile.
   'engine_database',
@@ -114,6 +128,13 @@ export const engineConfigSchema = z.strictObject({
    * knows it (`lifetime_counters` in gateway-labels.ts).
    */
   lifetime_counters: z.boolean().optional(),
+  /**
+   * M32 R1 (engine-plugin-watch): the gateway looks for the Fivo plugin in this engine's
+   * plugin list and, when it is there, collects its record and delivers rule sets
+   * (plugin.ts). Absent means off: no call is added. The hub sends it only to a gateway at
+   * the release that knows it (`engine_plugin` in gateway-labels.ts).
+   */
+  engine_plugin: z.boolean().optional(),
   /**
    * M29 C3c (m29-presented-certificate): each listener connector of the inventory sync
    * carries the alias of its assigned certificate (`server_certificate_alias` of the facts).
@@ -500,6 +521,8 @@ export const payloadSchemas = {
     code: z.string().max(64),
     message: z.string().max(500),
     engine_id: id.optional(),
+    /** M32 R1: the plugin turn a `plugin_rejected` is about. Absent on every other error. */
+    turn: pluginTurnIdSchema.optional(),
   }),
   /** Gateway -> hub: one part of the inventory facts of one engine (inventory.ts). */
   facts: factsPayloadSchema,
@@ -511,6 +534,12 @@ export const payloadSchemas = {
   access: accessPayloadSchema,
   /** Gateway -> hub: deployments of one engine, a list or a change (deployments.ts). */
   deployments: deploymentsPayloadSchema,
+  /** Gateway -> hub: one part of what the gateway read of an engine's plugin (engine-plugin.ts). */
+  plugin: pluginPayloadSchema,
+  /** Hub -> gateway: one signed rule set for one engine's plugin, passed on unread. */
+  plugin_rules: pluginRulesPayloadSchema,
+  /** Hub -> gateway: every part of one turn of `plugin` frames is stored. */
+  plugin_ack: pluginAckPayloadSchema,
   /** Gateway -> hub: one pass over one engine's own database (engine-database.ts). */
   engine_database: engineDatabasePayloadSchema,
 } as const satisfies Record<MessageType, z.ZodType>;

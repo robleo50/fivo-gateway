@@ -23,7 +23,9 @@ export type BodyKind =
   | 'connector-map-xml'
   // M15: a whole certificate store of the plugin, for the install and rollback runner only
   // (runtime-allowlist.ts, STORE_WRITE_CALLS).
-  | 'tls-store-json';
+  | 'tls-store-json'
+  // M32 R1: one signed rule set for the engine's Fivo plugin (plugin-calls.ts).
+  | 'plugin-rules-json';
 
 /** One permitted call. `path` may hold the placeholder `{channelId}` (phase B only). */
 export interface AllowedCall {

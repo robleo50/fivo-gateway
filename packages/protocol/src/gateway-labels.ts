@@ -171,6 +171,13 @@ export const GATEWAY_FEATURE_MINIMUMS = [
    * gateway-v0.1.44). Below it the hub sends neither read (`gateway_too_old`).
    */
   { feature: 'safe_view', version: '0.1.45' },
+  /**
+   * M32 R1 (engine-plugin-watch): knows the config switch `engine_plugin`, the frames `plugin`,
+   * `plugin_rules` and `plugin_ack` and the read `read.message_lineage`: gateway-v0.1.47, the
+   * release the M32 gate publishes (gateway-v0.1.46, published by the M33 gate, does not know it). Below
+   * it the hub leaves the switch out of the config, sends no rule set and no lineage read.
+   */
+  { feature: 'engine_plugin', version: '0.1.47' },
 ] as const satisfies readonly { feature: string; version: string }[];
 
 /**
@@ -178,7 +185,8 @@ export const GATEWAY_FEATURE_MINIMUMS = [
  * the list above, so the hub can ask for them by name, but they are kept out of the
  * `below_minimum` label: a version no gateway has would label every linked gateway.
  * None today: the M29 gate of C3c and C4 gave `cert_alias_facts` and `cert_by_hand` their
- * number, and the M30 gate of L3 and L4a gave `engine_database` and `safe_view` theirs.
+ * number, and the M30 gate of L3 and L4a gave `engine_database` and `safe_view` theirs, and the M32
+ * gate gave `engine_plugin` its number.
  */
 export const GATEWAY_FEATURES_NOT_RELEASED: readonly string[] = [];
 

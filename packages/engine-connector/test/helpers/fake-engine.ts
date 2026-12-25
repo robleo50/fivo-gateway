@@ -1,5 +1,5 @@
 import https from 'node:https';
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { makeSelfSignedCertificate } from './self-signed';
 import { definitionXmlToJson } from '../../src/reads/definition-xml';
@@ -48,6 +48,15 @@ export class FakeEngine {
   readonly channels = new Map<string, FakeChannel>();
   readonly certificate = makeSelfSignedCertificate('fake-engine');
   readonly requests: { method: string; path: string }[] = [];
+  /** Answers a path this fake does not know; undefined leaves the request to the fake. */
+  extra:
+    | ((
+        method: string,
+        url: URL,
+        body: string,
+        headers: IncomingHttpHeaders,
+      ) => { status: number; body: string } | Promise<{ status: number; body: string }> | undefined)
+    | undefined;
   /** M20: the Accept header of every `GET /api/channels/{id}`. */
   readonly definitionAccepts: string[] = [];
   /** M20: bytes to send for `GET /api/channels/{id}` as they are, whatever they hold. */
@@ -260,6 +269,15 @@ export class FakeEngine {
       return;
     }
     if (!(request.headers.cookie ?? '').includes(cookie)) return json(401, { status: '401' });
+    // M32 R1: paths a test adds (an engine plugin's own API), behind the same session.
+    const added = this.extra?.(method, url, body, request.headers);
+    if (added !== undefined) {
+      void Promise.resolve(added).then((answer) => {
+        response.writeHead(answer.status, { 'Content-Type': 'application/json' });
+        response.end(answer.body);
+      });
+      return;
+    }
     if (method === 'POST' && path === '/api/users/_logout') {
       this.#session++;
       response.writeHead(204).end();

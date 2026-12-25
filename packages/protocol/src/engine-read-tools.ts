@@ -88,6 +88,13 @@ export const ENGINE_READ_ERRORS = {
   read_failed: 'The engine read failed.',
   bad_answer: 'The gateway’s answer did not match the read’s field list.',
   internal_error: 'Internal error.',
+  // M32 R1c: fivo_message_lineage.
+  plugin_switch_off:
+    'The engine plugin is switched off for this engine in Fivo. An admin turns it on on the engine’s page.',
+  plugin_absent: 'The Fivo plugin is not installed on this engine, so no lineage is recorded.',
+  lineage_off: 'The plugin’s lineage is switched off on this engine.',
+  lineage_taken:
+    'Another plugin holds the engine’s hook for handoffs, so the Fivo plugin records no lineage on this engine.',
   // M30 L4a. The sentence never repeats what was sent.
   not_a_stand_in:
     'That is not a stand-in. Give a stand-in from a Safe view answer (three letters, a dash and ' +
@@ -151,6 +158,15 @@ export const EngineReadToolInputSchemas: Record<string, z.ZodObject> = {
   fivo_list_engine_alerts: engineOnly,
   fivo_list_extensions: engineOnly,
   fivo_get_pruner_status: engineOnly,
+  fivo_message_lineage: z.strictObject({
+    ...base,
+    channelRowId,
+    /** The message's number in that channel. */
+    messageId: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+    /** next: what the message became. previous: where it came from. */
+    direction: z.enum(['next', 'previous']),
+    limit: z.number().int().min(1).max(200).optional(),
+  }),
   // M30 L3: one recipe by name. No SQL, no table name, no other field.
   fivo_read_engine_database: z.strictObject({ ...base, recipe: z.enum(DATABASE_RECIPES) }),
   fivo_list_certificates: engineOnly,
@@ -223,6 +239,16 @@ export const EngineReadToolInputSchemas: Record<string, z.ZodObject> = {
  */
 export const ENGINE_READ_STATUSES = ['done', 'pending'] as const;
 
+/** fivo_message_lineage: the channels of the hops as Fivo knows them, added on the hub. */
+export const LineageChannelSchema = z.strictObject({
+  /** The engine's own channel id, as in a hop. */
+  channelId: z.string().max(64),
+  /** Fivo's channel id; null for a channel Fivo does not know (removed, or not synced yet). */
+  channelRowId: z.string().max(64).nullable(),
+  name: z.string().max(255).nullable(),
+});
+export type LineageChannel = z.infer<typeof LineageChannelSchema>;
+
 export const EngineReadToolOutputSchemas: Record<string, z.ZodObject> = Object.fromEntries(
   ENGINE_READS.map((entry) => [
     entry.tool,
@@ -232,6 +258,9 @@ export const EngineReadToolOutputSchemas: Record<string, z.ZodObject> = Object.f
       commandId: z.string().max(64),
       status: z.enum(ENGINE_READ_STATUSES),
       result: readResultSchemas[entry.command].optional(),
+      ...(entry.command === 'read.message_lineage'
+        ? { channels: z.array(LineageChannelSchema).max(400).optional() }
+        : {}),
     }),
   ]),
 );
@@ -331,6 +360,23 @@ export const ENGINE_READ_TOOL_TEXT: Record<string, { title: string; description:
   fivo_list_extensions: {
     title: 'Engine extensions',
     description: `Installed plugins and connectors with their versions and whether each is enabled. ${COMMON}`,
+  },
+  fivo_message_lineage: {
+    title: 'Message lineage',
+    description:
+      'Which message became which when one channel hands a message to another, from the Fivo ' +
+      'plugin on the engine. Give channelRowId, messageId (the message’s number in that ' +
+      'channel) and direction: next (what it became) or previous (where it came from); limit ' +
+      'up to 200 hops (50 unless given). Each hop names the source and target channel (the ' +
+      'engine’s own channel ids) and message numbers, the time, and kind: writer (a channel ' +
+      'writer), script (a script routed it) or other. channels gives each channel id’s name ' +
+      'and Fivo id. result.complete false means the answer is not complete: there are more ' +
+      'hops than the limit, or older ones are no longer kept (the plugin keeps 30 days). ' +
+      'Refused with a sentence when the plugin is switched off in Fivo, is not installed, its ' +
+      'lineage is off or taken by another plugin, or the gateway is too old. Use this first ' +
+      'to follow a message across channels; where it is refused, fall back to ' +
+      'fivo_list_messages and the message ids there. No message content is read. ' +
+      `${CHANNEL} ${COMMON}`,
   },
   fivo_read_engine_database: {
     title: 'Engine database, live',

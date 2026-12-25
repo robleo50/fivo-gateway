@@ -93,6 +93,8 @@ function get(
 }
 
 const CH = '/channels/{channelId}';
+/** M32 R1: a channel id as a query value of the plugin's lineage calls. */
+const PLUGIN_CHANNEL = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** Every read call, by id. */
 const CALLS = {
@@ -290,6 +292,39 @@ const CALLS = {
     }),
     sensitive: 'message_content',
   },
+  // M32 R1 (engine-plugin-watch, design.md "The contract"): the four GETs of the engine's
+  // Fivo plugin offer `text/plain` only (JSON sent as text); an engine answers 406 to any other.
+  // Fivo plugin, exact. The fifth call, POST /rules, is in plugin-calls.ts.
+  pluginStatus: get('plugin-status', '/extensions/fivo/status', {}, 'text/plain'),
+  pluginRecords: get(
+    'plugin-records',
+    '/extensions/fivo/records',
+    {
+      after: req(/^(?:0|[1-9][0-9]{0,15})$/),
+      limit: req(EVENT_PAGE),
+    },
+    'text/plain',
+  ),
+  pluginLineageNext: get(
+    'plugin-lineage-next',
+    '/extensions/fivo/lineage/next',
+    {
+      channel_id: req(PLUGIN_CHANNEL),
+      message_id: req(/^[1-9][0-9]{0,15}$/),
+      limit: req(/^(?:[1-9][0-9]?|1[0-9]{2}|200)$/),
+    },
+    'text/plain',
+  ),
+  pluginLineagePrevious: get(
+    'plugin-lineage-previous',
+    '/extensions/fivo/lineage/previous',
+    {
+      channel_id: req(PLUGIN_CHANNEL),
+      message_id: req(/^[1-9][0-9]{0,15}$/),
+      limit: req(/^(?:[1-9][0-9]?|1[0-9]{2}|200)$/),
+    },
+    'text/plain',
+  ),
 } as const satisfies Record<string, ReadCall>;
 
 export type ReadCallKey = keyof typeof CALLS;
@@ -354,6 +389,8 @@ export const READ_CATALOGUE = {
   // M20 U3a: the backup's own GET of the channel, and the engine version. No new path.
   'read.channel_definition': ['channel', 'serverVersion'],
   'read.message_list': ['messageList', 'messageSearch'],
+  // M32 R1: what a message became, or where it came from; ids and numbers only.
+  'read.message_lineage': ['pluginLineageNext', 'pluginLineagePrevious'],
   // M30 L4a: the content of one message, read to build its Safe view on the gateway.
   'read.message_view': ['messageContent'],
   // M30 L4a: the search for the real value of a stand-in, resolved on the gateway.
@@ -390,12 +427,21 @@ export const ACCESS_CATALOGUE = {
   'access.pass': ['users', 'events', 'prunerSettings', 'lifecycleEvents'],
 } as const satisfies Record<string, readonly ReadCallKey[]>;
 
+/**
+ * M32 R1: the calls of the gateway's plugin pass. Not a read command: the gateway's own pass
+ * makes them, the plugin list once an hour and the other two only when the plugin is there.
+ */
+export const PLUGIN_CATALOGUE = {
+  'plugin.pass': ['plugins', 'pluginStatus', 'pluginRecords'],
+} as const satisfies Record<string, readonly ReadCallKey[]>;
+
 /** The calls named by the catalogues, each once. This is what the allow-list adds. */
 export function readCalls(): readonly ReadCall[] {
   const keys = new Set<ReadCallKey>([
     ...Object.values(READ_CATALOGUE).flat(),
     ...Object.values(BACKUP_CATALOGUE).flat(),
     ...Object.values(ACCESS_CATALOGUE).flat(),
+    ...Object.values(PLUGIN_CATALOGUE).flat(),
   ]);
   return [...keys].map((key) => CALLS[key]);
 }

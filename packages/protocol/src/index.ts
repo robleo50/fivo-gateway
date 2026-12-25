@@ -49,6 +49,9 @@ export * from './certificate-presented';
 export * from './tls-probes';
 // M13 CC4: the engine access audit and the `access` frame.
 export * from './access';
+// M32 R1: the engine plugin's contract, chain check and frames.
+export * from './engine-plugin';
+export * from './engine-plugin-card';
 export * from './engine-database';
 export * from './engine-database-setup';
 // M30 L3 part 2: what Fivo answers about an engine's own database.
@@ -1143,6 +1146,19 @@ export type SetComplianceWatchRequest = z.infer<typeof SetComplianceWatchRequest
  * finding and its notification. Never evidence.
  */
 export const COMPLIANCE_CHECK_TITLES: Readonly<Record<string, string>> = {
+  // M32 R1c: what Fivo makes of the engine plugin's record.
+  'plugin.chain_broken': 'The plugin’s record of changes has a break',
+  'plugin.gone': 'The Fivo plugin is no longer on the engine',
+  'plugin.records_lost': 'The plugin lost entries of its record',
+  'plugin.guard_off': 'The plugin’s guard or its rules are not working',
+  'plugin.changed_outside': 'Channels were saved or deployed outside Fivo',
+  'plugin.event_flood': 'An engine wrote more events in a day than Fivo keeps one by one',
+  'plugin.rule_hit.outside_no_tls': 'A saved channel sends outside the network without encryption',
+  'plugin.rule_hit.new_outside_address': 'A saved channel uses an outside address nobody approved',
+  'plugin.rule_hit.tls_checks_off': 'A saved channel has its certificate checks switched off',
+  'plugin.rule_hit.retention_short': 'A saved channel keeps its messages for too short a time',
+  'plugin.rule_hit.broken_route': 'A saved channel routes to a channel that does not exist',
+  'plugin.rule_hit.address_at_run_time': 'A saved channel builds an address when a message runs',
   'access.failed_login_burst': 'Many failed logins within an hour',
   'access.default_admin': 'The default admin account is in use',
   'access.shared_account': 'An account is used from several addresses',

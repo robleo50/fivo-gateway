@@ -8,6 +8,7 @@ import {
   MASK,
   READ_CALLS,
   ACCESS_CATALOGUE,
+  PLUGIN_CATALOGUE,
   READ_CATALOGUE,
   RuntimeAllowList,
   RuntimeAllowListError,
@@ -48,7 +49,10 @@ function sample(call: (typeof READ_CALLS)[keyof typeof READ_CALLS]): RequestSpec
               ? 'Server startup'
               : key === 'startDate'
                 ? '2026-11-21T00:00:00.000+0000'
-                : '20';
+                : // M32 R1: the plugin's lineage calls name a channel in the query.
+                  key === 'channel_id'
+                  ? CH
+                  : '20';
   }
   return { method: 'GET', path, ...(Object.keys(query).length > 0 ? { query } : {}) };
 }
@@ -60,7 +64,12 @@ describe('read allow-list, generated from the catalogue', () => {
   it('adds GETs only, with no body, each named by a read command', () => {
     const named = new Set(
       // M13 CC4: the access pass names its calls in its own catalogue.
-      [...Object.values(READ_CATALOGUE), ...Object.values(ACCESS_CATALOGUE)]
+      // M32 R1: and so does the plugin pass.
+      [
+        ...Object.values(READ_CATALOGUE),
+        ...Object.values(ACCESS_CATALOGUE),
+        ...Object.values(PLUGIN_CATALOGUE),
+      ]
         .flat()
         .map((key) => READ_CALLS[key].id),
     );
@@ -109,6 +118,8 @@ describe('read allow-list, generated from the catalogue', () => {
       'set-channel-initial-state',
       'reprocess-message',
       'clear-channel-statistics',
+      // M32 R1: one signed rule set to the engine's Fivo plugin.
+      'plugin-rules',
       // M15: the two certificate store PUTs, for the session's store writer only.
       'write-tls-local-certificates',
       'write-tls-trusted-certificates',
@@ -190,10 +201,10 @@ describe('read allow-list, generated from the catalogue', () => {
     }
   });
 
-  it('has 26 read commands (M20 adds read.channel_definition, U3a, read.message_list, U6, read.message_attachment, U7a, and read.server_settings and read.engine_alert, U8c)', () => {
+  it('has 30 read commands (M20 adds read.channel_definition, U3a, read.message_list, U6, read.message_attachment, U7a, and read.server_settings and read.engine_alert, U8c; M32 R1 adds read.message_lineage)', () => {
     // M30 L3 adds read.engine_database (no call to the engine's api); M30 L4a adds
     // read.message_view and read.message_trace (the gateway builds them).
-    expect(Object.keys(READ_CATALOGUE)).toHaveLength(29);
+    expect(Object.keys(READ_CATALOGUE)).toHaveLength(30);
   });
 
   it('M20 U6: the message list call takes system-field filters only, content always excluded', () => {
@@ -609,6 +620,8 @@ describe('read allow-list, generated from the catalogue', () => {
       'POST /api/channels/{channelId}/initialState/{initialState} {}',
       'POST /api/channels/{channelId}/messages/{messageId}/_reprocess {}',
       'POST /api/channels/_clearStatistics {"received":"true","filtered":"true","sent":"true","error":"true"}',
+      // M32 R1: one signed rule set to the engine's Fivo plugin (plugin-allowlist.test.ts).
+      'POST /api/extensions/fivo/rules {}',
       // M15: refused for every caller but the session's store writer (store-writer.test.ts).
       'PUT /api/tlsmanager/localCertificates {}',
       'PUT /api/tlsmanager/trustedCertificates {}',

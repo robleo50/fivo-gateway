@@ -44,6 +44,7 @@ describe('agent tools', () => {
       'fivo_evidence_pack',
       'fivo_list_channel_links',
       'fivo_list_channel_changes',
+      'fivo_engine_changes',
       'fivo_get_cert_renewal',
       'fivo_certificate_overview',
       'fivo_list_channel_contexts',
@@ -208,6 +209,7 @@ describe('agent tools', () => {
       fivo_engine_access_audit: { engineId: ID },
       fivo_list_channel_links: { engineId: ID },
       fivo_list_channel_changes: { engineId: ID },
+      fivo_engine_changes: { engineId: ID },
       fivo_list_channel_contexts: { engineId: ID },
     };
     for (const name of AGENT_TOOL_NAMES) {
@@ -240,6 +242,7 @@ describe('agent tools', () => {
           'fivo_asset_inventory',
           'fivo_list_channel_links',
           'fivo_list_channel_changes',
+          'fivo_engine_changes',
           'fivo_get_cert_renewal',
           'fivo_list_channel_contexts',
         ].includes(name),

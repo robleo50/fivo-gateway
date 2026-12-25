@@ -33,6 +33,7 @@ import {
 } from '@fivo/protocol';
 import type {
   EngineConfig,
+  LineageRefusalReason,
   Payload,
   ReadCommand,
   ReadFailureCode,
@@ -61,6 +62,11 @@ export interface ReadRunnerDeps {
   session: (engineId: string) => EngineSession | undefined;
   log: Logger;
   now?: () => number;
+  /**
+   * M32 R1: what the plugin pass knows of the engine's Fivo plugin: `on`, or the fixed reason
+   * `read.message_lineage` is refused with. Asked before any call; absent means no plugin.
+   */
+  lineage?: (engineId: string) => 'on' | LineageRefusalReason;
   /**
    * M30 L4a: the stand-in table of this gateway. Without one the two Safe view reads are
    * refused: a view is never built with stand-ins that cannot be kept.
@@ -129,6 +135,12 @@ export class ReadRunner {
       return 'read_not_enabled';
     }
     if (!readArgsSchemas[command].safeParse(args).success) return 'bad_args';
+    // M32 R1: lineage comes from the engine's Fivo plugin. An engine without it, or whose
+    // lineage is off or held by another plugin, is refused here: no call reaches the engine.
+    if (command === 'read.message_lineage') {
+      const lineage = this.#deps.lineage?.(engine.engine_id) ?? 'plugin_absent';
+      if (lineage !== 'on') return lineage;
+    }
     return undefined;
   }
 

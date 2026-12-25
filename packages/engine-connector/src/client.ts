@@ -232,4 +232,5 @@ const CONTENT_TYPES = {
   'message-xml': 'application/xml',
   'connector-map-xml': 'application/xml',
   'tls-store-json': 'application/json',
+  'plugin-rules-json': 'text/plain',
 } as const;

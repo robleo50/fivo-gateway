@@ -794,6 +794,24 @@ describe('a channel whose definition read fails', () => {
     inventory.stop();
   });
 
+  it('reread() reads the named channels again at the next pass though nothing about them changed, and no other', async () => {
+    const engine = new FakeInventoryEngine(3);
+    const inventory = inventoryOf(engine, ENGINE);
+    await inventory.pass();
+    let from = engine.detailIds.length;
+    await inventory.pass();
+    expect(readSince(engine, from)).toEqual([]);
+    inventory.sync.reread(ENGINE, [b.toUpperCase()]);
+    inventory.sync.reread('another-engine', [a]);
+    from = engine.detailIds.length;
+    await inventory.pass();
+    expect(readSince(engine, from)).toEqual([b]);
+    from = engine.detailIds.length;
+    await inventory.pass();
+    expect(readSince(engine, from)).toEqual([]);
+    inventory.stop();
+  });
+
   it('g: forget() reads a waiting channel at once', async () => {
     const engine = new FakeInventoryEngine(3);
     engine.failingChannels.add(b);

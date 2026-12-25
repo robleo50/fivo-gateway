@@ -77,6 +77,8 @@ describe('runtime allow-list', () => {
       'set-channel-initial-state',
       'reprocess-message',
       'clear-channel-statistics',
+      // M32 R1: one signed rule set to the engine's Fivo plugin.
+      'plugin-rules',
       // M15: the two certificate store PUTs, for the session's store writer only.
       'write-tls-local-certificates',
       'write-tls-trusted-certificates',

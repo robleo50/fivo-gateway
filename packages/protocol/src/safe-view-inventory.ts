@@ -718,6 +718,26 @@ const LISTED: Readonly<Record<string, Listed>> = {
       'result.certificates[].subject',
     ],
   },
+  // M32 R1c: ids, the engine's own channel ids and fixed codes; a channel's name is a name.
+  fivo_engine_changes: {
+    // `action` and `rulesReason` are fixed codes of the plugin, of lower-case letters, digits,
+    // `_` and `.` only (the hub stores a line only when it fits that shape).
+    fixed: [
+      'changes[].action',
+      'changes[].channelId',
+      'changes[].channelRowId',
+      'changes[].commandId',
+      'changes[].id',
+      'changes[].rulesReason',
+      // R1e: a counted run's action codes are the same fixed codes; its day is a date.
+      'changes[].run.byAction[].action',
+      'changes[].run.day',
+      'engineId',
+      'nextCursor',
+    ],
+    name: ['changes[].channelName'],
+    version: ['plugin.pluginVersion'],
+  },
   fivo_list_channel_changes: {
     fixed: [
       'changes[].backupId',
@@ -917,6 +937,17 @@ const LISTED: Readonly<Record<string, Listed>> = {
   fivo_list_messages: {
     label: ['commandId', 'engineId', 'result.messages[].server_id'],
     name: ['result.messages[].connectors[].connector'],
+  },
+  // M32 R1c: channel ids made by the engine and Fivo's own ids; a channel's name is a name.
+  fivo_message_lineage: {
+    fixed: [
+      'channels[].channelId',
+      'channels[].channelRowId',
+      'result.hops[].source_channel_id',
+      'result.hops[].target_channel_id',
+    ],
+    label: ['commandId', 'engineId'],
+    name: ['channels[].name'],
   },
   fivo_list_organizations: {
     fixed: ['organizations[].facilities[].id', 'organizations[].id'],
@@ -1287,6 +1318,10 @@ const LISTED: Readonly<Record<string, Listed>> = {
   },
   'read.message_counts': {
     label: ['channel_id'],
+  },
+  // M32 R1: channel ids made by the engine; every other field is a number or a fixed code.
+  'read.message_lineage': {
+    fixed: ['hops[].source_channel_id', 'hops[].target_channel_id'],
   },
   'read.message_list': {
     label: ['messages[].server_id'],

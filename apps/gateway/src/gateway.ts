@@ -5,6 +5,7 @@ import { SessionPool } from '@fivo/engine-connector';
 import type { CertificateStoreWriter, EngineSessionOptions } from '@fivo/engine-connector';
 import {
   ACCESS_REJECTED,
+  PLUGIN_REJECTED,
   CERTIFICATES_REJECTED,
   FACTS_REJECTED,
   configBodySchema,
@@ -34,6 +35,8 @@ import { CertificateSync } from './certificates';
 import type { HostScan } from './certificates';
 import { TlsProbeSync, engineEndpoint } from './tls-probe';
 import { AccessSync } from './access';
+import { PluginSync } from './plugin';
+import type { StoredRules } from './plugin';
 import { EngineDatabaseSync } from './engine-database-pass';
 import {
   defaultMirthHomes,
@@ -139,6 +142,8 @@ export class Gateway {
   readonly tlsProbe: TlsProbeSync;
   /** M13 CC4: the engine access pass (users, events from a cursor, pruner settings). */
   readonly access: AccessSync;
+  /** M32 R1: the plugin pass; only for an engine whose signed config says `engine_plugin`. */
+  readonly plugin: PluginSync;
   /** M30 L3: the pass over an engine's own database; only for an engine with a profile. */
   readonly database: EngineDatabaseSync;
   /** M17 F1: deployments and noticed saves; off unless the signed config says so. */
@@ -220,7 +225,11 @@ export class Gateway {
       afterPoll: (id, statuses, tookMs, snapshot) =>
         this.deployments.observe(id, statuses, tookMs, snapshot),
       // The engine came back or runs another version: one facts pass now, not at the timer.
-      requestFacts: (id) => this.inventory.request(id),
+      requestFacts: (id) => {
+        // M32 R1: and the plugin list is read again (nothing without the switch).
+        void this.plugin.restarted(id);
+        return this.inventory.request(id);
+      },
       // M20: and one access pass, for an engine with the lifecycle switch.
       requestAccess: (id, since) => this.access.request(id, since),
     });
@@ -244,6 +253,25 @@ export class Gateway {
       cursors: {
         read: () => state.readJson<Record<string, number>>(FILES.access) ?? {},
         write: (cursors) => state.write(FILES.access, JSON.stringify(cursors), 0o600),
+      },
+    });
+    this.plugin = new PluginSync({
+      session: (id) => this.pool.get(id),
+      send: (payload) => this.link.send('plugin', payload),
+      refuse: (code, id) =>
+        void this.link.send('error', { code, message: 'the rule set was refused', engine_id: id }),
+      // A save the plugin recorded: the next inventory pass reads that channel again.
+      saved: (id, channels) => this.inventory.reread(id, channels),
+      now: () => this.link.hubNow(),
+      log,
+      commandKey: importSigningPublicKey(identity.command_public_key),
+      cursors: {
+        read: () => state.readJson<Record<string, unknown>>(FILES.plugin) ?? {},
+        write: (cursors) => state.write(FILES.plugin, JSON.stringify(cursors), 0o600),
+      },
+      rules: {
+        read: () => state.readJson<Record<string, StoredRules>>(FILES.pluginRules) ?? {},
+        write: (sets) => state.write(FILES.pluginRules, JSON.stringify(sets), 0o600),
       },
     });
     this.database = new EngineDatabaseSync({
@@ -370,6 +398,7 @@ export class Gateway {
       reads: new ReadRunner({
         session: (id) => this.pool.get(id),
         log,
+        lineage: (id) => this.plugin.lineage(id),
         // M30 L3: the live database read, on the engine's config as it stands now.
         database: async (id, args, issuedBy) => {
           const engine = this.#config?.engines.find((e) => e.engine_id === id);
@@ -433,6 +462,7 @@ export class Gateway {
     this.poller.stop();
     this.inventory.stop();
     this.access.stop();
+    this.plugin.stop();
     this.database.stop();
     await this.deployments.stop();
     await this.link.stop();
@@ -616,6 +646,7 @@ export class Gateway {
     this.inventory.forget();
     void this.inventory.runAll();
     void this.access.runAll();
+    void this.plugin.runAll();
   }
 
   async #onMessage(envelope: AnyEnvelope): Promise<void> {
@@ -627,6 +658,12 @@ export class Gateway {
         return this.#runner.handle(envelope.payload);
       case 'cancel':
         return this.#runner.cancel(envelope.payload.command_id);
+      case 'plugin_rules':
+        // M32 R1: a signed rule set for one engine's plugin; checked, kept, passed on unread.
+        return this.plugin.rules(envelope.payload);
+      case 'plugin_ack':
+        // M32 R1: the hub stored a turn: only now does that engine's cursor move.
+        return this.plugin.acked(envelope.payload.engine_id, envelope.payload.turn);
       case 'error':
         log.warn('hub.error', { code: envelope.payload.code });
         if (envelope.payload.code === CERTIFICATES_REJECTED) {
@@ -636,6 +673,10 @@ export class Gateway {
         if (envelope.payload.code === ACCESS_REJECTED) {
           // The hub did not store an access pass: its events are read again.
           return this.access.rejected(envelope.payload.engine_id);
+        }
+        if (envelope.payload.code === PLUGIN_REJECTED) {
+          // M32 R1: the hub did not store a plugin turn: that turn is read again.
+          return this.plugin.rejected(envelope.payload.engine_id, envelope.payload.turn);
         }
         if (envelope.payload.code === FACTS_REJECTED) {
           // The hub did not store a pass: the next one sends every channel again.
@@ -709,6 +750,9 @@ export class Gateway {
     this.deployments.configure(config.engines);
     this.inventory.configure(config.engines);
     this.access.configure(config.engines);
+    this.plugin.configure(config.engines);
+    // A first turn now, not at the timer: an engine that just got the switch is looked at.
+    for (const engine of config.engines) void this.plugin.tick(engine.engine_id);
     this.database.configure(config.engines);
     log.info('config.applied', { seq: config.seq, engines: config.engines.length });
     if (fromHub) await this.poller.snapshotAll();

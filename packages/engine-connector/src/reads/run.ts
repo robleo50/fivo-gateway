@@ -45,6 +45,8 @@ import type { ReadErrorCode } from './errors';
 import { INVENTORY_DETAIL_CALLS, INVENTORY_LIST_CALLS } from './inventory';
 import type { FactsReader } from './inventory';
 import { ACCESS_CALLS } from './access';
+import { PLUGIN_PASS_CALLS, messageLineage } from './plugin';
+import type { PluginReader } from './plugin';
 import { parseXStreamMap } from './xstream-map';
 import type { AccessReader } from './access';
 
@@ -1226,6 +1228,11 @@ export function accessReader(transport: ReadTransport, limits: ReadLimits): Acce
   return new Reader(transport, limits, ACCESS_CALLS);
 }
 
+/** M32 R1: the reader of the plugin pass: the plugin list, the plugin's status and records. */
+export function pluginReader(transport: ReadTransport, limits: ReadLimits): PluginReader {
+  return new Reader(transport, limits, PLUGIN_PASS_CALLS);
+}
+
 /**
  * M20 U3a: the whole definition, masked (definition.ts), with the engine's version. The
  * definition limit is the backup's (`limits.maxDefinitionReadBytes`).
@@ -1314,6 +1321,8 @@ export async function runRead(
       return channelDefinitionRead(transport, r, args, limits);
     case 'read.message_list':
       return messageList(r, args);
+    case 'read.message_lineage':
+      return messageLineage(r, args, 200);
     // M30 L4a: built on the gateway from the content read and the list read
     // (apps/gateway/src/safe-view-reads.ts). The connector itself has no answer for them.
     case 'read.message_view':

@@ -24,6 +24,10 @@ export const FILES = {
   log: 'gateway.log',
   /** M13 CC4: the event cursor of the access pass, per engine. Ids only. */
   access: 'access.json',
+  /** M32 R1: the record cursor of the plugin pass, per engine: chain, number and hash. */
+  plugin: 'plugin.json',
+  /** M32 R1: the newest signed rule set per engine, as it arrived. Never parsed here. */
+  pluginRules: 'plugin-rules.json',
 } as const;
 
 export interface Identity {

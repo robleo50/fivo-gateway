@@ -172,6 +172,21 @@ export const CHECK_RULE_SECTIONS: Readonly<Record<string, readonly CheckRuleSect
   'tls.admin_plain_http': [hipaa('164.312(e)(1)'), ...PROPOSED_ENCRYPTION],
   'engine.unsupported_version': [hipaa('164.308(a)(1)(ii)(B)'), ...PROPOSED_PATCHING],
   'engine.known_flaw': [hipaa('164.308(a)(1)(ii)(B)'), ...PROPOSED_PATCHING],
+  // M32 R1c: the engine plugin's record. Audit controls for the record itself; the review of
+  // system activity for what the record shows; transmission security for the two rules about
+  // encryption on the way. Only sections of the rule in force: no proposed rule is claimed.
+  'plugin.chain_broken': [hipaa('164.312(b)')],
+  'plugin.gone': [hipaa('164.312(b)')],
+  'plugin.records_lost': [hipaa('164.312(b)')],
+  'plugin.guard_off': [hipaa('164.312(b)')],
+  'plugin.changed_outside': [hipaa('164.308(a)(1)(ii)(D)')],
+  'plugin.event_flood': [hipaa('164.308(a)(1)(ii)(D)')],
+  'plugin.rule_hit.outside_no_tls': [hipaa('164.312(e)(1)')],
+  'plugin.rule_hit.new_outside_address': [hipaa('164.308(a)(1)(ii)(D)')],
+  'plugin.rule_hit.tls_checks_off': [hipaa('164.312(e)(1)')],
+  'plugin.rule_hit.retention_short': [hipaa('164.308(a)(1)(ii)(D)')],
+  'plugin.rule_hit.broken_route': [hipaa('164.308(a)(1)(ii)(D)')],
+  'plugin.rule_hit.address_at_run_time': [hipaa('164.308(a)(1)(ii)(D)')],
   // M30 L3: the login Fivo's gateway reads the engine's database with holds rights beyond
   // the list (access control, 164.312(a)(1)). No proposed section is mapped.
   'database.login_too_wide': [hipaa('164.312(a)(1)')],

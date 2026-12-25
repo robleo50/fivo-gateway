@@ -175,13 +175,13 @@ async function read(
 }
 
 describe('the read catalogue', () => {
-  it('names the same 26 reads in the protocol and in the connector (23 MCP tools; M20 U7a adds read.message_attachment and M20 U8c read.server_settings and read.engine_alert, which have none)', () => {
+  it('names the same 30 reads in the protocol and in the connector (27 MCP tools, fivo_message_lineage of M32 R1c among them; M20 U7a adds read.message_attachment and M20 U8c read.server_settings and read.engine_alert, which have none)', () => {
     // M30 L3 adds read.engine_database (the engine's own database, no engine session); M30 L4a
     // adds read.message_view and read.message_trace. Each has an MCP tool.
-    expect(READ_COMMANDS).toHaveLength(29);
+    expect(READ_COMMANDS).toHaveLength(30);
     expect([...READ_COMMANDS].sort()).toEqual([...READ_NAMES].sort());
-    expect(ENGINE_READS.map((entry) => entry.tool)).toHaveLength(26);
-    expect(new Set(ENGINE_READS.map((entry) => entry.tool)).size).toBe(26);
+    expect(ENGINE_READS.map((entry) => entry.tool)).toHaveLength(27);
+    expect(new Set(ENGINE_READS.map((entry) => entry.tool)).size).toBe(27);
     // M20 U3a: read.channel_definition has its own tests (channel-definition.test.ts); M20 U7a:
     // read.message_attachment has its own (message-content.test.ts).
     expect(
@@ -193,6 +193,8 @@ describe('the read catalogue', () => {
         'read.server_settings',
         // M20 U8c: its own tests (engine-alerts.test.ts).
         'read.engine_alert',
+        // M32 R1: its own tests (plugin.test.ts).
+        'read.message_lineage',
         // M30 L4a: their own tests (safe-view-reads.test.ts).
         'read.message_view',
         'read.message_trace',

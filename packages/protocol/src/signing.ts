@@ -110,3 +110,6 @@ export function recoverCanonical(input: { nonce: string; gatewayId: string; csr:
 export function recoverBytes(input: { nonce: string; gatewayId: string; csr: string }): Buffer {
   return Buffer.from(recoverCanonical(input), 'utf8');
 }
+
+// M32 R1: the engine plugin's record chain and rule set signature (node:crypto, as above).
+export * from './engine-plugin-chain';

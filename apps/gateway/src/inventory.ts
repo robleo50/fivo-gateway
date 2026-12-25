@@ -248,6 +248,22 @@ export class InventorySync {
   }
 
   /**
+   * Forgets what was sent of some channels of one engine: the next pass reads them again,
+   * whatever their change key says (M32: the plugin recorded a save of them).
+   */
+  reread(engineId: string, channelIds: readonly string[]): void {
+    const memory = this.#engines.get(engineId);
+    if (memory === undefined) return;
+    const wanted = new Set(channelIds.map((id) => id.toLowerCase()));
+    for (const id of [...memory.sent.keys()]) {
+      if (wanted.has(id.toLowerCase())) memory.sent.delete(id);
+    }
+    for (const id of [...memory.failing.keys()]) {
+      if (wanted.has(id.toLowerCase())) memory.failing.delete(id);
+    }
+  }
+
+  /**
    * M17 F1: channel id -> last-modified time, as the last pass of the engine read them from
    * the list, sent or not. Undefined until a pass has read the list.
    */

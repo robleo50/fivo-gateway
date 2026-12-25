@@ -667,10 +667,13 @@ describe('no source file sends a definition as JSON', () => {
     // to `/server/settings` and nowhere else: not a definition, and never as JSON.
     // M20 U8c: engine-alerts.ts sends one alert as XML (`engine-alert-xml`) to `/alerts` and
     // `/alerts/{id}` and nowhere else: not a definition, and never as JSON.
+    // M32 R1: plugin-calls.ts sends one signed rule set (`plugin-rules-json`) to the Fivo
+    // plugin's `/rules` and nowhere else: not a definition.
     expect(senders).toEqual([
       'client.ts',
       'engine-alerts.ts',
       'message-writes.ts',
+      'plugin-calls.ts',
       'probe.ts',
       'server-settings.ts',
       'session.ts',

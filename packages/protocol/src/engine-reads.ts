@@ -19,6 +19,11 @@ import { serverSettingsReadSchema } from './server-settings';
 import { engineAlertReadSchema } from './engine-alerts';
 import { BACKUP_LIMITS } from './engine-backups';
 import type { GatewayFeature } from './gateway-labels';
+import {
+  LINEAGE_REFUSAL_REASONS,
+  messageLineageArgsSchema,
+  messageLineageResultSchema,
+} from './engine-plugin';
 import { StagesViewSchema } from './message-view';
 import { STAND_IN_PATTERN } from './stand-ins';
 
@@ -50,7 +55,12 @@ export const SENSITIVE_READS = ['server_log', 'message_content'] as const;
 export type SensitiveRead = (typeof SENSITIVE_READS)[number];
 
 /** Why the gateway refused a read before calling the engine. Fixed codes. */
-export const READ_REFUSAL_REASONS = ['agent_control_off', 'read_not_enabled'] as const;
+export const READ_REFUSAL_REASONS = [
+  'agent_control_off',
+  'read_not_enabled',
+  // M32 R1: `read.message_lineage` on an engine without the plugin, or without its lineage.
+  ...LINEAGE_REFUSAL_REASONS,
+] as const;
 export type ReadRefusalReason = (typeof READ_REFUSAL_REASONS)[number];
 
 /** Why a read failed after it was accepted. Fixed codes, never engine text. */
@@ -202,7 +212,7 @@ export const MESSAGE_TRACE_LIMITS = { maxHits: 50, maxDays: 31, defaultDays: 7 }
 /** Both tools together, per agent, in a rolling window (kept by the api). */
 export const SAFE_VIEW_RATE_LIMIT = { max: 30, windowMs: 60_000 } as const;
 export const SAFE_VIEW_TOOLS: readonly string[] = ['fivo_get_message_view', 'fivo_trace_stand_in'];
-/** The gateway feature of both reads. Not released until a gate sets its version. */
+/** The gateway feature of both reads: gateway-v0.1.45 (gateway-labels.ts). */
 export const SAFE_VIEW_FEATURE = 'safe_view' as const;
 
 /** The scripts of a channel that `read.channel_code` can return. */
@@ -389,6 +399,8 @@ export const readArgsSchemas = {
         args.min_message_id <= args.max_message_id,
       { message: 'min_message_id must not be above max_message_id', path: ['min_message_id'] },
     ),
+  /** M32 R1: what a message became, or where it came from, from the engine's Fivo plugin. */
+  'read.message_lineage': messageLineageArgsSchema,
 } as const;
 
 export type ReadCommand = keyof typeof readArgsSchemas;
@@ -463,6 +475,14 @@ export const ENGINE_READS: readonly EngineReadEntry[] = [
     tier: 0,
     minGatewayFeature: 'message_list',
   },
+  // M32 R1c: which message became which, from the engine plugin's lineage. Ids and numbers
+  // only, so tier 0. Like every read here, the people's reads route offers it too.
+  {
+    tool: 'fivo_message_lineage',
+    command: 'read.message_lineage',
+    tier: 0,
+    minGatewayFeature: 'engine_plugin',
+  },
   // M30 L4a: Safe view. Structure, made-up values and stand-ins only; it needs no content
   // switch (Rob, 2026-12-24). Tier 2 like channel code.
   {
@@ -528,12 +548,26 @@ export const CONTENT_READS: readonly ReadCommand[] = [
   'read.message_attachment',
 ];
 
-export const READ_COMMANDS = [...ENGINE_READS, ...PERSON_ONLY_READS].map((entry) => entry.command);
+/**
+ * M32 R1: the reads of the engine plugin. Since R1c part 2a the tool fivo_message_lineage
+ * (ENGINE_READS) sends `read.message_lineage`. Ids and numbers only, so tier 0; an agent's
+ * answer goes through the agent data filter like every other read.
+ */
+export const PLUGIN_READS: readonly ReadEntry[] = [
+  { command: 'read.message_lineage', tier: 0, minGatewayFeature: 'engine_plugin' },
+];
+
+export const READ_COMMANDS = [
+  ...new Set(
+    [...ENGINE_READS, ...PERSON_ONLY_READS, ...PLUGIN_READS].map((entry) => entry.command),
+  ),
+];
 export const isReadCommand = (tool: string): tool is ReadCommand =>
   Object.prototype.hasOwnProperty.call(readArgsSchemas, tool);
 export const readEntry = (command: ReadCommand): ReadEntry =>
   (ENGINE_READS.find((entry) => entry.command === command) ??
-    PERSON_ONLY_READS.find((entry) => entry.command === command)) as ReadEntry;
+    PERSON_ONLY_READS.find((entry) => entry.command === command) ??
+    PLUGIN_READS.find((entry) => entry.command === command)) as ReadEntry;
 
 /** True when `args` of `read.message_list` carry a content search field (M20 U7a). */
 export function hasContentSearch(args: Record<string, unknown>): boolean {
@@ -1199,6 +1233,7 @@ export const readResultSchemas = {
   'read.message_attachment': messageAttachment,
   'read.channel_definition': channelDefinition,
   'read.message_list': messageList,
+  'read.message_lineage': messageLineageResultSchema,
   'read.message_view': messageView,
   'read.message_trace': messageTrace,
 } as const satisfies Record<ReadCommand, z.ZodType>;

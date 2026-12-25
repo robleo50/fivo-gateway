@@ -142,6 +142,8 @@ export const AGENT_TOOL_NAMES = [
   'fivo_list_channel_links',
   // M17 F9: the saved changes of one engine's channels (openspec change m17-change-history).
   'fivo_list_channel_changes',
+  // M32 R1c: what the engine plugin recorded (openspec change engine-plugin-watch).
+  'fivo_engine_changes',
   // M15 R4: certificate renewals (openspec change m15-self-signed-cert-renewal).
   'fivo_get_cert_renewal',
   // M29 C1: what needs attention among the certificates (openspec change m29-certificates-page).
@@ -281,6 +283,50 @@ const limit = z
   .default(AGENT_READ_LIMITS.defaultPageSize);
 const cursor = z.string().min(1).max(AGENT_READ_LIMITS.maxCursorLength).optional();
 const NextCursor = z.string().min(1).max(AGENT_READ_LIMITS.maxCursorLength).nullable();
+
+/** The kinds of record the engine plugin writes (M32). */
+export const ENGINE_CHANGE_KINDS = [
+  'save',
+  'deploy',
+  'event',
+  'rules',
+  'start',
+  'lost',
+  'guard_error',
+  'switch',
+  'pruned',
+] as const;
+/**
+ * What fivo_engine_changes lists: the plugin's kinds, and `event_run` for events Fivo counted
+ * and did not keep one by one (R1e). Asking for `event` brings the runs too.
+ */
+export const ENGINE_CHANGE_ENTRY_KINDS = [...ENGINE_CHANGE_KINDS, 'event_run'] as const;
+/** Who made a save or a deploy, as far as stored facts say. */
+export const ENGINE_CHANGE_MAKERS = [
+  'fivo',
+  'other',
+  'restore',
+  'engine_start',
+  'script',
+  'not_known',
+] as const;
+export const ENGINE_RULE_CODES = [
+  'outside_no_tls',
+  'new_outside_address',
+  'tls_checks_off',
+  'retention_short',
+  'broken_route',
+  'address_at_run_time',
+] as const;
+/** A rule's plain name. */
+export const ENGINE_RULE_NAMES: Record<(typeof ENGINE_RULE_CODES)[number], string> = {
+  outside_no_tls: 'Sends outside the network without encryption',
+  new_outside_address: 'Uses an outside address nobody approved',
+  tls_checks_off: 'Certificate checks are switched off',
+  retention_short: 'Keeps its messages for too short a time',
+  broken_route: 'Routes to a channel that does not exist',
+  address_at_run_time: 'Builds an address when a message runs',
+};
 
 export const AGENT_COUNTERS = ['received', 'filtered', 'sent', 'errored', 'queued'] as const;
 export type AgentCounter = (typeof AGENT_COUNTERS)[number];
@@ -698,6 +744,25 @@ export const AgentToolInputSchemas = {
     to: Time.optional(),
     /** Only the changes of this channel. */
     channelRowId: Id.optional(),
+    limit,
+    cursor,
+  }),
+  /**
+   * The engine plugin's records of one engine, newest stored first. `from` and `to` are about
+   * when Fivo stored a record. outsideFivo: only saves and deploys Fivo did not make.
+   */
+  fivo_engine_changes: z.strictObject({
+    organizationId,
+    engineId: Id,
+    kinds: z
+      .array(z.enum(ENGINE_CHANGE_ENTRY_KINDS))
+      .min(1)
+      .max(ENGINE_CHANGE_ENTRY_KINDS.length)
+      .optional(),
+    channelRowId: Id.optional(),
+    from: Time.optional(),
+    to: Time.optional(),
+    outsideFivo: z.boolean().optional(),
     limit,
     cursor,
   }),
@@ -1286,6 +1351,149 @@ export const AgentToolOutputSchemas = {
     from: Time,
     to: Time,
     changes: z.array(ChannelSavedChangeSchema).max(AGENT_READ_LIMITS.maxPageSize),
+    nextCursor: NextCursor,
+  }),
+  /**
+   * What the engine plugin recorded on one engine (M32 R1c). Ids, numbers, fixed codes and
+   * times: never a raw line of the record, a host or a hash. A person is the engine's own
+   * user id. madeBy is worked out from stored facts and says not_known where they do not
+   * decide.
+   */
+  fivo_engine_changes: z.strictObject({
+    asOf: Time,
+    engineId: Id,
+    plugin: z.strictObject({
+      switchOn: z.boolean(),
+      state: z.enum(['present', 'absent', 'unreadable', 'not_reported']),
+      pluginVersion: z.string().max(64).nullable(),
+      guard: z.enum(['watch', 'taken', 'off']).nullable(),
+      lineage: z.enum(['on', 'taken', 'off']).nullable(),
+      rulesVersion: z.number().int().nonnegative().nullable(),
+      /** Why Fivo makes no rule set for the engine right now; null when it does. */
+      rulesHold: z
+        .enum([
+          'no_server_id',
+          'inventory_incomplete',
+          'too_large',
+          'too_many_addresses',
+          'version_behind',
+        ])
+        .nullable(),
+      reportedAt: Time.nullable(),
+      /** Lost entries no admin confirmed yet. */
+      lostEntries: z.number().int().nonnegative(),
+      /**
+       * Entries the plugin pruned on the engine's server before Fivo collected them, not
+       * confirmed yet: a loss the plugin's own `pruned` record explains, never a break.
+       */
+      prunedBeforeCollection: z.number().int().nonnegative(),
+      /** Hops of the message path the plugin could not write; null when it does not say. */
+      lineageLost: z.number().int().nonnegative().nullable(),
+    }),
+    /** Chain faults no admin confirmed yet, newest first (at most 20 listed). */
+    openBreakCount: z.number().int().nonnegative(),
+    openBreaks: z
+      .array(
+        z.strictObject({
+          code: z.enum(['wrong_hash', 'gap', 'repeat', 'rewritten', 'new_chain', 'other_hash']),
+          reportedBy: z.enum(['gateway', 'hub']),
+          recordNumber: z.number().int().nonnegative().nullable(),
+          at: Time,
+        }),
+      )
+      .max(20),
+    changes: z
+      .array(
+        z.strictObject({
+          id: Id,
+          kind: z.enum([...ENGINE_CHANGE_ENTRY_KINDS, 'unknown']),
+          /** For an event_run: the number of its last event. */
+          recordNumber: z.number().int().positive(),
+          /** The engine's own time of the record; null for a kind Fivo does not know. */
+          at: Time.nullable(),
+          storedAt: Time,
+          /** False when Fivo could not check the record against the one before it. */
+          verified: z.boolean(),
+          channelRowId: Id.nullable(),
+          /** The engine's own channel id. */
+          channelId: Id.nullable(),
+          channelName: z.string().max(AGENT_READ_LIMITS.maxNameLength).nullable(),
+          engineUserId: z.number().int().nonnegative().nullable(),
+          /**
+           * For a save and a deploy only. `restore`: a configuration restore saved the channel
+           * again, as it does every channel; whether this one changed is not known.
+           */
+          madeBy: z.enum(ENGINE_CHANGE_MAKERS).nullable(),
+          commandId: Id.nullable(),
+          revision: z.number().int().nonnegative().nullable(),
+          newChannel: z.boolean().nullable(),
+          ruleHits: z
+            .array(
+              z.strictObject({
+                code: z.enum(ENGINE_RULE_CODES),
+                name: z.enum(Object.values(ENGINE_RULE_NAMES) as [string, ...string[]]),
+                /** The connector's number in the channel; null for a rule about the channel. */
+                connector: z.number().int().nonnegative().nullable(),
+              }),
+            )
+            .max(64),
+          /** For an event: a fixed code of the engine's action, and whether it succeeded. */
+          action: z.string().max(64).nullable(),
+          ok: z.boolean().nullable(),
+          /** For a rule set's record. */
+          rulesVersion: z.number().int().nonnegative().nullable(),
+          rulesAccepted: z.boolean().nullable(),
+          rulesReason: z.string().max(64).nullable(),
+          /** For a `lost` record: how many entries the plugin lost. */
+          lostCount: z.number().int().nonnegative().nullable(),
+          /** For a `pruned` record: the last record number that went, and why (days or cap). */
+          prunedLast: z.number().int().nonnegative().nullable(),
+          prunedReason: z.enum(['days', 'cap']).nullable(),
+          /**
+           * For an event_run only: events Fivo counted and did not keep one by one, because
+           * the engine was above its daily budget of stored events. This is all Fivo holds of
+           * them (linesKept is always false); the engine's own record holds each one for as
+           * long as the engine keeps it. `at` is the time of the last event.
+           */
+          run: z
+            .strictObject({
+              firstRecordNumber: z.number().int().positive(),
+              lastRecordNumber: z.number().int().positive(),
+              events: z.number().int().positive(),
+              failed: z.number().int().nonnegative(),
+              firstAt: Time,
+              lastAt: Time,
+              /** The UTC day Fivo received them on. */
+              day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+              byAction: z
+                .array(
+                  z.strictObject({
+                    /** A fixed code of the plugin, as `action` of an event. */
+                    action: z.string().regex(/^[a-z0-9_.]{1,64}$/),
+                    events: z.number().int().positive(),
+                  }),
+                )
+                .max(40),
+              /** Events of action codes the run could not name. */
+              otherActions: z.number().int().nonnegative(),
+              /** By the engine's own user id; null: events without a user. */
+              byEngineUser: z
+                .array(
+                  z.strictObject({
+                    engineUserId: z.number().int().nonnegative().nullable(),
+                    events: z.number().int().positive(),
+                  }),
+                )
+                .max(20),
+              /** Events of engine users the run could not name (it names 20). */
+              otherEngineUsers: z.number().int().nonnegative(),
+              /** By channel is not kept: the run may hold events of any channel. */
+              linesKept: z.literal(false),
+            })
+            .nullable(),
+        }),
+      )
+      .max(AGENT_READ_LIMITS.maxPageSize),
     nextCursor: NextCursor,
   }),
   /**
