@@ -144,6 +144,11 @@ export type ComplianceHistoryItem = z.infer<typeof ComplianceHistoryItemSchema>;
 export const ComplianceFindingsResponseSchema = z.strictObject({
   findings: z.array(ComplianceFindingSchema),
   nextCursor: Uuid.nullable(),
+  /**
+   * M31 U0: how many findings match the same filters in all, whatever the cursor. Optional:
+   * an api built before it leaves it out, and the page then counts what it has loaded.
+   */
+  total: z.number().int().nonnegative().optional(),
   /** The check ids the organization has findings for (the filter's choices). */
   checkIds: z.array(z.string()),
   serverTime: IsoTime,
