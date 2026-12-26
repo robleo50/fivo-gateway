@@ -182,6 +182,7 @@ export const CHECK_RULE_SECTIONS: Readonly<Record<string, readonly CheckRuleSect
   'plugin.changed_outside': [hipaa('164.308(a)(1)(ii)(D)')],
   'plugin.event_flood': [hipaa('164.308(a)(1)(ii)(D)')],
   'plugin.rule_hit.outside_no_tls': [hipaa('164.312(e)(1)')],
+  // Ended (D-266); kept for the findings and the evidence packs of before.
   'plugin.rule_hit.new_outside_address': [hipaa('164.308(a)(1)(ii)(D)')],
   'plugin.rule_hit.tls_checks_off': [hipaa('164.312(e)(1)')],
   'plugin.rule_hit.retention_short': [hipaa('164.308(a)(1)(ii)(D)')],

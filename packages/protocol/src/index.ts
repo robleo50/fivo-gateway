@@ -79,6 +79,7 @@ export * from './asset-inventory';
 // M17 F2: the links between the channels of one engine, derived when read.
 export * from './channel-links';
 export * from './channel-changes';
+export * from './address-changes';
 // M17 F10: partners, channel contexts, suggestions and proposals.
 export * from './channel-context';
 // M14 CC8: the evidence pack (the document, its statement, caps and route shapes).
@@ -1154,7 +1155,9 @@ export const COMPLIANCE_CHECK_TITLES: Readonly<Record<string, string>> = {
   'plugin.changed_outside': 'Channels were saved or deployed outside Fivo',
   'plugin.event_flood': 'An engine wrote more events in a day than Fivo keeps one by one',
   'plugin.rule_hit.outside_no_tls': 'A saved channel sends outside the network without encryption',
-  'plugin.rule_hit.new_outside_address': 'A saved channel uses an outside address nobody approved',
+  // Ended (D-266): no pass opens it. The words are for a finding or an evidence pack of before.
+  'plugin.rule_hit.new_outside_address':
+    'A saved channel used a new outside address (Fivo no longer checks this)',
   'plugin.rule_hit.tls_checks_off': 'A saved channel has its certificate checks switched off',
   'plugin.rule_hit.retention_short': 'A saved channel keeps its messages for too short a time',
   'plugin.rule_hit.broken_route': 'A saved channel routes to a channel that does not exist',

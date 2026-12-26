@@ -1,14 +1,13 @@
 /**
  * M32 R1c part 2b (openspec change engine-plugin-watch, task 3.6): what the engine page's
- * plugin card reads and the one thing it writes beside the switch.
+ * plugin card reads. It writes nothing beside the switch: the approved addresses, their
+ * list and their two writes ended with D-266 (2026-12-26), and so did their contracts here.
  *
  *   GET  /orgs/:orgId/engines/:engineId/plugin             the state the card draws
  *   GET  /orgs/:orgId/engines/:engineId/plugin/records     the record, a page at a time
  *   GET  /orgs/:orgId/engines/:engineId/plugin/faults      the breaks in the record
- *   GET  /orgs/:orgId/engines/:engineId/plugin/addresses   the approved addresses
- *   POST /orgs/:orgId/engines/:engineId/plugin/addresses   approve one more
  *
- * Ids, codes, numbers and addresses only. No answer holds a record's raw line, a hash, a
+ * Ids, codes and numbers only. No answer holds a record's raw line, a hash, a
  * rule set's text or a signature, and none holds a record file's id.
  */
 import { z } from 'zod';
@@ -47,7 +46,6 @@ export const PLUGIN_CARD_RULES_HOLDS = [
   'no_server_id',
   'inventory_incomplete',
   'too_large',
-  'too_many_addresses',
   'version_behind',
 ] as const;
 export type PluginCardRulesHold = (typeof PLUGIN_CARD_RULES_HOLDS)[number];
@@ -123,14 +121,6 @@ export const PluginCardRecordsQuerySchema = z.strictObject({
     .optional(),
 });
 
-/** POST .../plugin/addresses: `channel_id` null is every channel, `port` null every port. */
-export const ApprovePluginAddressRequestSchema = z.strictObject({
-  channel_id: uuid.nullable(),
-  host: z.string().min(1).max(255),
-  port: z.number().int().min(1).max(65535).nullable(),
-});
-export type ApprovePluginAddressRequest = z.infer<typeof ApprovePluginAddressRequestSchema>;
-
 export interface PluginCardPerson {
   id: string;
   /** Null where the reader may not see the name, or the person is gone. */
@@ -143,12 +133,12 @@ export interface PluginCardResponse {
     enabled: boolean;
     set_at: string | null;
     set_by: PluginCardPerson | null;
-    /** The caller may switch, approve an address and confirm a break. */
+    /** The caller may switch and confirm a break. */
     can_edit: boolean;
   };
   /**
-   * The caller may see what the channel page shows them: a connector's address and the
-   * engine's user names. False for an auditor.
+   * The caller may see the engine's user names, as the channel page shows them. False for
+   * an auditor.
    */
   details: boolean;
   /** Null until the engine's gateway reported for the first time. */
@@ -278,76 +268,6 @@ export interface PluginCardFault {
 
 export interface PluginCardFaultsResponse {
   faults: PluginCardFault[];
-}
-
-export interface PluginCardAddress {
-  id: string;
-  /** Null: every channel of the engine. */
-  channel: { id: string; name: string | null } | null;
-  /** Null when the reader may not see a connector's address. */
-  host: string | null;
-  /** Null: every port. */
-  port: number | null;
-  source: 'first_rule_set' | 'admin';
-  approved_by: PluginCardPerson | null;
-  approved_at: string;
-  /**
-   * What a withdrawal's confirmation needs (D-265): the channels with a stored connector
-   * that connects to an address this approval covers now. `total` channels, of which
-   * `reported` are covered by no other live approval (a withdrawal gets each a finding at the
-   * next check), and at most PLUGIN_CARD_SENDING_NAMES_MAX of them by name, those first.
-   * Null when the reader may not see a connector's address.
-   */
-  sending: {
-    total: number;
-    reported: number;
-    channels: { id: string; name: string | null }[];
-  } | null;
-  /**
-   * True when another live approval covers the same host for an overlapping scope (every
-   * channel or the same one, every port or the same one). Null with `sending`.
-   */
-  other_approval: boolean | null;
-}
-
-/** An approval that was withdrawn: kept as history, never live again. */
-export interface PluginCardWithdrawnAddress {
-  id: string;
-  channel: { id: string; name: string | null } | null;
-  host: string | null;
-  port: number | null;
-  source: 'first_rule_set' | 'admin';
-  approved_by: PluginCardPerson | null;
-  approved_at: string;
-  withdrawn_by: PluginCardPerson | null;
-  withdrawn_at: string;
-}
-
-/** The most channel names one approval's `sending` carries. */
-export const PLUGIN_CARD_SENDING_NAMES_MAX = 10;
-/** The most withdrawn approvals one answer carries, newest first. */
-export const PLUGIN_CARD_WITHDRAWN_MAX = 200;
-
-export interface PluginCardAddressesResponse {
-  /** The live approvals: what the engine's rule sets approve. */
-  addresses: PluginCardAddress[];
-  /** Withdrawn approvals, newest withdrawal first, at most PLUGIN_CARD_WITHDRAWN_MAX. */
-  withdrawn: PluginCardWithdrawnAddress[];
-  withdrawn_total: number;
-  /** False: `host` is null on every row. */
-  hosts_shown: boolean;
-}
-
-/** POST .../plugin/addresses/:addressId/withdraw. */
-export const WithdrawPluginAddressParamsSchema = z.object({
-  orgId: uuid,
-  engineId: uuid,
-  addressId: uuid,
-});
-
-export interface WithdrawPluginAddressResponse {
-  /** False: it was withdrawn already. */
-  withdrawn: boolean;
 }
 
 /** One row of GET .../plugin-confirmations, as the route answers it. */

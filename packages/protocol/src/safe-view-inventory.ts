@@ -326,6 +326,10 @@ const LISTED: Readonly<Record<string, Listed>> = {
       'sections.accessAudit.engines[].engineId',
       'sections.accessAudit.engines[].lastPassErrorCode',
       'sections.accessAudit.hipaa[]',
+      'sections.addressChanges.basisNote',
+      'sections.addressChanges.engines[].engineId',
+      'sections.addressChanges.hipaa[]',
+      'sections.addressChanges.note',
       'sections.certificates.basisNote',
       'sections.certificates.hipaa[]',
       'sections.certificates.passes[].engineId',
@@ -363,10 +367,12 @@ const LISTED: Readonly<Record<string, Listed>> = {
       'document.organization.name',
       'list.rows[].alias',
       'list.rows[].channelName',
+      'list.rows[].connectorName',
       'list.rows[].engineName',
       'list.rows[].groupName',
       'list.rows[].name',
       'sections.accessAudit.engines[].engineName',
+      'sections.addressChanges.engines[].engineName',
       'sections.channelChanges.engines[].engineName',
     ],
     label: [
@@ -383,7 +389,14 @@ const LISTED: Readonly<Record<string, Listed>> = {
       'sections.certificates.passes[].plugin',
       'signOff.signedBy',
     ],
-    host: ['list.rows[].host', 'list.rows[].issuer', 'list.rows[].subject'],
+    // M32 R1g: a side of an address change holds a bare host name or IP address.
+    host: [
+      'list.rows[].after.host',
+      'list.rows[].before.host',
+      'list.rows[].host',
+      'list.rows[].issuer',
+      'list.rows[].subject',
+    ],
     text: [
       'list.rows[].evidence.{}',
       'list.rows[].evidence.{}[]',
@@ -737,6 +750,34 @@ const LISTED: Readonly<Record<string, Listed>> = {
     ],
     name: ['changes[].channelName'],
     version: ['plugin.pluginVersion'],
+  },
+  fivo_list_address_changes: {
+    // M32 R1g: a host is a bare host name or IP address (0161 holds nothing else); the
+    // answer already gives null for one this filter would not show whole.
+    fixed: [
+      'changes[].channelRowId',
+      'changes[].engineId',
+      'changes[].id',
+      'changes[].who.command.agentId',
+      'changes[].who.command.approverUserId',
+      'changes[].who.command.commandId',
+      'changes[].who.command.userId',
+      'nextCursor',
+    ],
+    name: [
+      'changes[].channelName',
+      'changes[].connectorName',
+      'changes[].engineName',
+      'changes[].who.command.agentName',
+    ],
+    label: [
+      'changes[].who.command.approverName',
+      'changes[].who.command.userName',
+      'changes[].who.engineUser.name',
+      'changes[].who.engineUser.username',
+    ],
+    host: ['changes[].after.host', 'changes[].before.host'],
+    text: ['changes[].who.text'],
   },
   fivo_list_channel_changes: {
     fixed: [

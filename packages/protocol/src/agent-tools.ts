@@ -4,6 +4,7 @@ import {
   EngineDatabaseToolOutputSchema,
 } from './engine-database-api';
 import { ChannelActivitySchema } from './channel-activity';
+import { ADDRESS_CHANGE_LIMITS, AddressChangeSchema } from './address-changes';
 import { ChannelSavedChangeSchema } from './channel-changes';
 import {
   AgentChannelContextSchema,
@@ -142,6 +143,8 @@ export const AGENT_TOOL_NAMES = [
   'fivo_list_channel_links',
   // M17 F9: the saved changes of one engine's channels (openspec change m17-change-history).
   'fivo_list_channel_changes',
+  // M32 R1g: the address history (openspec change passive-address-history, D-266).
+  'fivo_list_address_changes',
   // M32 R1c: what the engine plugin recorded (openspec change engine-plugin-watch).
   'fivo_engine_changes',
   // M15 R4: certificate renewals (openspec change m15-self-signed-cert-renewal).
@@ -310,9 +313,9 @@ export const ENGINE_CHANGE_MAKERS = [
   'script',
   'not_known',
 ] as const;
+/** Without `new_outside_address`: that rule ended (D-266) and a stored hit of it is not listed. */
 export const ENGINE_RULE_CODES = [
   'outside_no_tls',
-  'new_outside_address',
   'tls_checks_off',
   'retention_short',
   'broken_route',
@@ -321,7 +324,6 @@ export const ENGINE_RULE_CODES = [
 /** A rule's plain name. */
 export const ENGINE_RULE_NAMES: Record<(typeof ENGINE_RULE_CODES)[number], string> = {
   outside_no_tls: 'Sends outside the network without encryption',
-  new_outside_address: 'Uses an outside address nobody approved',
   tls_checks_off: 'Certificate checks are switched off',
   retention_short: 'Keeps its messages for too short a time',
   broken_route: 'Routes to a channel that does not exist',
@@ -744,6 +746,23 @@ export const AgentToolInputSchemas = {
     to: Time.optional(),
     /** Only the changes of this channel. */
     channelRowId: Id.optional(),
+    limit,
+    cursor,
+  }),
+  /**
+   * The address changes of the engines the agent sees, or of one (engineId), newest first.
+   * `q` is part of a channel name or a connection name: never of a host.
+   */
+  fivo_list_address_changes: z.strictObject({
+    organizationId,
+    engineId: Id.optional(),
+    /** The period: `to` is now unless given, `from` 30 days before `to`; at most 400 days. */
+    from: Time.optional(),
+    to: Time.optional(),
+    channelRowId: Id.optional(),
+    q: z.string().max(ADDRESS_CHANGE_LIMITS.maxSearch).optional(),
+    /** Only addresses that were new. */
+    newOnly: z.boolean().optional(),
     limit,
     cursor,
   }),
@@ -1354,6 +1373,24 @@ export const AgentToolOutputSchemas = {
     nextCursor: NextCursor,
   }),
   /**
+   * The recorded changes of the outgoing addresses of channels (M32 R1g, D-266,
+   * address-changes.ts), newest first. A host and a port only: never a path, a query, a user
+   * name or a password. A host the agent is not shown is null. Nothing here is a finding.
+   */
+  fivo_list_address_changes: z.strictObject({
+    asOf: Time,
+    from: Time,
+    to: Time,
+    /** When Fivo began to record addresses for the engines asked about; null: not yet. */
+    recordedSince: Time.nullable(),
+    changes: z.array(AddressChangeSchema).max(AGENT_READ_LIMITS.maxPageSize),
+    nextCursor: NextCursor,
+    /** Under all the filters of the call, whatever the page. */
+    total: z.number().int().min(0),
+    /** New addresses under the same filters, `newOnly` left aside. */
+    newTotal: z.number().int().min(0),
+  }),
+  /**
    * What the engine plugin recorded on one engine (M32 R1c). Ids, numbers, fixed codes and
    * times: never a raw line of the record, a host or a hash. A person is the engine's own
    * user id. madeBy is worked out from stored facts and says not_known where they do not
@@ -1371,13 +1408,7 @@ export const AgentToolOutputSchemas = {
       rulesVersion: z.number().int().nonnegative().nullable(),
       /** Why Fivo makes no rule set for the engine right now; null when it does. */
       rulesHold: z
-        .enum([
-          'no_server_id',
-          'inventory_incomplete',
-          'too_large',
-          'too_many_addresses',
-          'version_behind',
-        ])
+        .enum(['no_server_id', 'inventory_incomplete', 'too_large', 'version_behind'])
         .nullable(),
       reportedAt: Time.nullable(),
       /** Lost entries no admin confirmed yet. */

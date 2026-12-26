@@ -12,6 +12,7 @@
  * anything reads `not_collected`, not "nothing happened".
  */
 import { z } from 'zod';
+import { ADDRESS_CHANGE_KINDS } from './address-changes';
 import { CHANNEL_CHANGE_WHO_KINDS, CHANNEL_CHANGE_WHO_TEXT_MAX } from './channel-changes';
 import { COMPLIANCE_RULE_STATUSES } from './compliance-rules';
 import {
@@ -44,11 +45,14 @@ export const EVIDENCE_PACK_TYPE = 'fivo.evidence_pack.v1';
  * version 1 has no such list and is read by its own version: nothing is added to it in
  * parsing, so its hash, its PDF and its CSV stay what they were. 3 (M33): one more section,
  * `channelChanges`, the saves of channels in the pack's period. A stored pack of version 1
- * or 2 has no such section and is read by its own version in the same way.
+ * or 2 has no such section and is read by its own version in the same way. 4 (M32 R1g, D-266):
+ * one more section, `addressChanges`, the recorded changes of the addresses channels send to
+ * in the pack's period. A stored pack of version 1, 2 or 3 has no such section and is read by
+ * its own version in the same way.
  */
-export const EVIDENCE_PACK_FORMAT_VERSION = 3;
+export const EVIDENCE_PACK_FORMAT_VERSION = 4;
 /** Every version this build reads. */
-export const EVIDENCE_PACK_FORMAT_VERSIONS = [1, 2, 3] as const;
+export const EVIDENCE_PACK_FORMAT_VERSIONS = [1, 2, 3, 4] as const;
 
 /** The statement every pack carries, inside the hashed document and in every export. */
 export const EVIDENCE_STATEMENT_VERSION = 1;
@@ -95,6 +99,8 @@ export const EVIDENCE_PACK_LIMITS = {
   checkpoints: 500,
   /** Saves a pack lists, newest first. Its counts are of every save of the period. */
   channelChanges: 5000,
+  /** Address changes a pack lists, newest first. Its counts are of every change of the period. */
+  addressChanges: 5000,
   /** UTF-8 bytes of the canonical text; a larger pack is refused (`pack_too_large`). */
   contentBytesMax: 16 * 1024 * 1024,
   /** Packs one list page holds. */
@@ -114,10 +120,16 @@ export const EVIDENCE_SECTIONS = {
   retention: { title: 'Retention', hipaa: ['164.316(b)(2)'] },
   /** M33: in a pack of format version 3 or later only. */
   channelChanges: { title: 'Channel changes', hipaa: ['164.312(b)'] },
+  /**
+   * M32 R1g: in a pack of format version 4 or later only. The record of a change of a
+   * channel's configuration, as `channelChanges` is: 164.312(b) and nothing more.
+   */
+  addressChanges: { title: 'Address changes', hipaa: ['164.312(b)'] },
 } as const;
 /**
  * Every section a pack can hold, in the order they are shown. `channelChanges` is in a pack
- * of format version 3 or later only: read a document's own sections with
+ * of format version 3 or later only and `addressChanges` of 4 or later: read a document's own
+ * sections with
  * `evidenceSectionNamesOf`, never with this list.
  */
 export const EVIDENCE_SECTION_NAMES = [
@@ -129,6 +141,7 @@ export const EVIDENCE_SECTION_NAMES = [
   'findings',
   'retention',
   'channelChanges',
+  'addressChanges',
 ] as const;
 export type EvidenceSectionName = (typeof EVIDENCE_SECTION_NAMES)[number];
 
@@ -177,7 +190,25 @@ export const EVIDENCE_AGENT_OMITTED = [
   'findings.exceptions[].revokedBy.name',
   'findings.exceptions[].reason.text',
   'channelChanges.changes[].who',
+  'addressChanges.changes[].who',
 ] as const;
+
+/**
+ * M32 R1g: the one fixed sentence of the section Address changes. It says what the record
+ * cannot show, so nobody reads more into it than Fivo knows.
+ */
+export const EVIDENCE_ADDRESS_CHANGES_NOTE =
+  'This section lists the recorded changes of the addresses channels send to: a host and a ' +
+  'port, never a path, a query, a user name or a password. Fivo reads the settings of ' +
+  'channels and not network traffic. What an engine had when recording began is not a ' +
+  'change. An address changed and changed back between two readings is not seen.';
+
+/**
+ * What stands for the host of one side of an address change. `ok`: the host is given.
+ * `none`: that side holds no fixed host. `omitted_for_agent`: there is one, and the draft
+ * built for an agent leaves it out because the agent is not shown it.
+ */
+export const EVIDENCE_ADDRESS_HOST_CODES = ['ok', 'none', 'omitted_for_agent'] as const;
 
 /**
  * M33: the one fixed sentence of the section Channel changes. The pack lists that a channel
@@ -481,6 +512,62 @@ function shapes(agent: boolean) {
     channelsChanged: Count.nullable(),
   };
 
+  /** M32 R1g: the address at one side of a change: a host and a port, and nothing else. */
+  const AddressSide = z.strictObject({
+    /** `at_run_time`: built when a message runs, so no host. `none`: no connection, or no address. */
+    state: z.enum(['address', 'at_run_time', 'none']),
+    host: Name.nullable(),
+    hostCode: z.enum(EVIDENCE_ADDRESS_HOST_CODES),
+    port: z.number().int().min(0).max(65535).nullable(),
+    /** Null: not known. */
+    encrypted: z.boolean().nullable(),
+  });
+  /**
+   * M32 R1g: one recorded change of the address a channel's connection sends to. The row
+   * names its channel and its connection, so nobody has to look an address up.
+   */
+  const AddressChangeRow = z.strictObject({
+    /** The stored change row. */
+    id: Id,
+    engineId: Id,
+    channelRowId: Id,
+    channelName: Name,
+    /** The connection's number in the channel (0 is the source) and its name on the engine. */
+    connector: Count,
+    connectorName: Name.nullable(),
+    connectorEnabled: z.boolean().nullable(),
+    kind: z.enum(ADDRESS_CHANGE_KINDS),
+    before: AddressSide,
+    after: AddressSide,
+    /** True: outside the network and not used by this engine in the 90 days before. */
+    isNew: z.boolean(),
+    /** The channel version that holds the change; null: not known. */
+    version: z.number().int().nullable(),
+    at: Time,
+    /** `saved`: the engine's time of the save. `seen`: when Fivo saw the change. */
+    atKind: z.enum(['saved', 'seen']),
+    whoKind: z.enum(CHANNEL_CHANGE_WHO_KINDS),
+    /** The fixed words of the Changes page. A tool answer leaves it out: it can hold names. */
+    ...((agent ? {} : { who: z.string().max(CHANNEL_CHANGE_WHO_TEXT_MAX) }) as {
+      who: z.ZodString;
+    }),
+    /** Null: no stored engine user is recorded for the save. */
+    username: Name.nullable(),
+    /** The Fivo command that wrote the version; null: none is known to have. */
+    commandId: Id.nullable(),
+  });
+  /**
+   * Null in every count: Fivo does not record the addresses yet, so the number of changes is
+   * not known. `newOutsideAddresses`: changes Fivo marked as new. `outsideNotEncrypted`:
+   * changes whose after side is a fixed address outside the network and is not encrypted.
+   */
+  const addressCounts = {
+    changes: Count.nullable(),
+    newOutsideAddresses: Count.nullable(),
+    outsideNotEncrypted: Count.nullable(),
+    channels: Count.nullable(),
+  };
+
   const rows = {
     inventory_engines: EngineRow,
     inventory_channels: ChannelRow,
@@ -498,6 +585,7 @@ function shapes(agent: boolean) {
     watch_runs: WatchRunRow,
     retention_checkpoints: CheckpointRow,
     channel_changes: ChannelChangeRow,
+    address_changes: AddressChangeRow,
   };
 
   /** A capped list: `total` is the count before the cap. The tool's summary has no rows. */
@@ -708,14 +796,42 @@ function shapes(agent: boolean) {
   });
   const sectionsWithChanges = sectionsWithRules.extend({ channelChanges });
 
+  /** M32 R1g, format version 4: the recorded address changes of the pack's period. */
+  const addressChanges = z.strictObject({
+    ...head,
+    /** EVIDENCE_ADDRESS_CHANGES_NOTE: what the record cannot show. */
+    note: z.string().max(1024),
+    /** Since when Fivo records the addresses of a listed engine. `not_collected`: not yet. */
+    recordedSince: TimeFact,
+    totals: z.strictObject(addressCounts),
+    /** Every engine that is not retired, and every retired one with a change in the period. */
+    engines: z.array(
+      z.strictObject({
+        engineId: Id,
+        engineName: Name,
+        engineRetired: z.boolean(),
+        /** `not_collected`: Fivo does not record this engine's addresses yet. */
+        code: FactCode,
+        recordedSince: Time.nullable(),
+        /** True: the period starts before Fivo recorded the engine's addresses. */
+        periodStartsBeforeCollection: z.boolean(),
+        ...addressCounts,
+      }),
+    ),
+    /** Newest first. */
+    changes: list(AddressChangeRow),
+  });
+  const sectionsWithAddresses = sectionsWithChanges.extend({ addressChanges });
+
   /**
    * What a tool answer carries for a pack of any version: `checkRules` is there from version
-   * 2 and `channelChanges` from version 3. One object and no union, so a client reads one
+   * 2, `channelChanges` from version 3 and `addressChanges` from version 4. One object and no union, so a client reads one
    * published schema. Never used for the stored document.
    */
   const sectionsOfEitherVersion = sections.extend({
     findings: sections.shape.findings.extend({ checkRules: list(CheckRuleRow).optional() }),
     channelChanges: channelChanges.optional(),
+    addressChanges: addressChanges.optional(),
   });
 
   return {
@@ -725,6 +841,7 @@ function shapes(agent: boolean) {
     sections,
     sectionsWithRules,
     sectionsWithChanges,
+    sectionsWithAddresses,
     sectionsOfEitherVersion,
   };
 }
@@ -778,7 +895,7 @@ const ContentV2 = z.strictObject({
   sections: full.sectionsWithRules,
 });
 
-/** A document built now. */
+/** A document stored before the address changes (M32 R1g): it holds no such section. */
 const ContentV3 = z.strictObject({
   ...header,
   formatVersion: z.literal(3),
@@ -786,24 +903,35 @@ const ContentV3 = z.strictObject({
   sections: full.sectionsWithChanges,
 });
 
+/** A document built now. */
+const ContentV4 = z.strictObject({
+  ...header,
+  formatVersion: z.literal(4),
+  builtBy,
+  sections: full.sectionsWithAddresses,
+});
+
 /**
  * The stored document: version 1 without the rule mapping, version 2 with it, version 3 with
- * the channel changes too, and nothing else. All are strict, so a version 1 document with
- * `checkRules`, a version 2 document with `channelChanges` and a version 3 document without
- * it fail. Parsing adds no key: a parsed document hashes as the stored one.
+ * the channel changes too, version 4 with the address changes too, and nothing else. All are
+ * strict, so a version 1 document with `checkRules`, a version 2 document with
+ * `channelChanges`, a version 3 document with `addressChanges` and a version 4 document
+ * without it fail. Parsing adds no key: a parsed document hashes as the stored one.
  */
 export const EvidencePackContentSchema = z.discriminatedUnion('formatVersion', [
   ContentV1,
   ContentV2,
   ContentV3,
+  ContentV4,
 ]);
 export type EvidencePackContentV1 = z.infer<typeof ContentV1>;
 export type EvidencePackContentV2 = z.infer<typeof ContentV2>;
 export type EvidencePackContentV3 = z.infer<typeof ContentV3>;
+export type EvidencePackContentV4 = z.infer<typeof ContentV4>;
 export type EvidencePackContent =
-  EvidencePackContentV1 | EvidencePackContentV2 | EvidencePackContentV3;
+  EvidencePackContentV1 | EvidencePackContentV2 | EvidencePackContentV3 | EvidencePackContentV4;
 
-/** The sections one document holds, in order: seven up to format version 2, eight from 3. */
+/** The sections one document holds, in order: seven up to format version 2, eight in 3, nine from 4. */
 export const evidenceSectionNamesOf = (content: {
   sections: Record<string, unknown>;
 }): EvidenceSectionName[] => EVIDENCE_SECTION_NAMES.filter((name) => name in content.sections);
@@ -833,13 +961,14 @@ export const EVIDENCE_LIST_NAMES = [
   'watch_runs',
   'retention_checkpoints',
   'channel_changes',
+  'address_changes',
 ] as const;
 export type EvidenceListName = (typeof EVIDENCE_LIST_NAMES)[number];
 export type EvidenceRows = { [K in EvidenceListName]: z.infer<(typeof full.rows)[K]> };
 
 /**
  * Which section a list belongs to, and where it is in the document. `check_rules` is in a
- * document from format version 2 and `channel_changes` from 3: a reader must not assume
+ * document from format version 2, `channel_changes` from 3 and `address_changes` from 4: a reader must not assume
  * that the key, or the section, is there.
  */
 export const EVIDENCE_LISTS: Record<
@@ -881,6 +1010,11 @@ export const EVIDENCE_LISTS: Record<
     section: 'channelChanges',
     key: 'changes',
     title: 'Saves of channels in the period (newest first)',
+  },
+  address_changes: {
+    section: 'addressChanges',
+    key: 'changes',
+    title: 'Address changes in the period (newest first)',
   },
 };
 
@@ -1112,6 +1246,24 @@ export const EvidencePackResponseSchema = z.strictObject({
     })
     .nullable(),
   /**
+   * M32 R1g. The head of the section Address changes as the pack holds it: its fixed
+   * sentence, since when Fivo records addresses, and its counts (null where nothing is
+   * recorded yet: never zero). Null: the pack holds no such section (format version 1 to 3),
+   * or `integrity` is not `ok`.
+   */
+  addressChanges: z
+    .strictObject({
+      note: z.string(),
+      recordedSince: TimeFact,
+      totals: z.strictObject({
+        changes: Count.nullable(),
+        newOutsideAddresses: Count.nullable(),
+        outsideNotEncrypted: Count.nullable(),
+        channels: Count.nullable(),
+      }),
+    })
+    .nullable(),
+  /**
    * The whole document, only when the read by id asks for it (`?content=1`) and `integrity`
    * is `ok`. The create and sign-off answers and a plain read leave it out (null): a screen
    * needs the summary, not megabytes of rows.
@@ -1133,8 +1285,8 @@ export const EVIDENCE_READINESS_STATES = ['ready', 'gaps', 'not_collected'] as c
 export type EvidenceReadinessState = (typeof EVIDENCE_READINESS_STATES)[number];
 
 /**
- * The rows of the readiness list: the sections of a pack created now (format version 3, so
- * the channel changes are one of them).
+ * The rows of the readiness list: the sections of a pack created now (format version 4, so
+ * the channel changes and the address changes are among them).
  */
 export const EVIDENCE_READINESS_SECTIONS = EVIDENCE_SECTION_NAMES;
 export type EvidenceReadinessSection = (typeof EVIDENCE_READINESS_SECTIONS)[number];
@@ -1168,6 +1320,11 @@ export const EVIDENCE_READINESS_CODES = [
   'saves_counted',
   'saves_without_person',
   'saves_shared_account',
+  // M32 R1g: the address changes. Information only: a new address is no gap and has no fix.
+  'addresses_not_recorded',
+  'address_changes_counted',
+  'address_changes_new',
+  'address_changes_outside_unencrypted',
   'chain_check_ok',
   'chain_check_missing',
   'chain_check_failed',
