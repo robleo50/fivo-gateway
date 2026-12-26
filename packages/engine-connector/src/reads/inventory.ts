@@ -33,7 +33,7 @@ import {
   unwrap,
 } from './mirth-json';
 import type { Obj } from './mirth-json';
-import { assignedServerCertificate } from '../tls-settings';
+import { assignedServerCertificate, connectorSecurity } from '../tls-settings';
 
 /** The calls of the list read. */
 export const INVENTORY_LIST_CALLS = [
@@ -342,6 +342,7 @@ function connectorFacts(connector: Obj): Row & { properties: FilteredProperty[] 
   const destination = obj(props.destinationConnectorProperties);
   const where = endpoint(props);
   const serverAlias = assignedServerCertificate(connector);
+  const security = connectorSecurity(connector);
   const transformer = obj(connector.transformer);
   const response = obj(connector.responseTransformer);
   const url =
@@ -392,6 +393,17 @@ function connectorFacts(connector: Obj): Row & { properties: FilteredProperty[] 
     // M29 C3c: the alias of a listener's assigned certificate; left out when not known.
     // The gateway sends it only for an engine whose config asks for it.
     ...(serverAlias === undefined ? {} : { server_certificate_alias: serverAlias }),
+    // M34 T2: what the settings say about encryption, the certificate presented, the ones
+    // trusted and whether a listener asks for one. Aliases, modes and switches only. The
+    // gateway sends it only for an engine whose config asks for it.
+    security: {
+      encryption: security.encryption,
+      own_certificate_alias: security.ownCertificate,
+      trusted_aliases: security.trustedCertificates,
+      trusted_cut: security.trustedCut,
+      trust_system: security.trustSystemCertificates,
+      client_certificate: security.clientCertificate,
+    },
     properties: filterProperties(props).kept,
     filter_steps: steps(connector.filter, (rule) => ({ operator: text(rule.operator, 8) })),
     transformer_steps: [

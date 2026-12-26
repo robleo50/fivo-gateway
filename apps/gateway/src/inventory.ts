@@ -40,9 +40,17 @@ import {
   READ_LIMITS,
   TAG_SPEC,
   TRANSFORMER_STEP_SPEC,
+  connectorSecuritySchema,
   splitFacts,
 } from '@fivo/protocol';
-import type { EngineConfig, EngineFacts, FactSpec, FactValue, Payload } from '@fivo/protocol';
+import type {
+  ConnectorSecurityFacts,
+  EngineConfig,
+  EngineFacts,
+  FactSpec,
+  FactValue,
+  Payload,
+} from '@fivo/protocol';
 import type { Logger } from './log';
 import { failureCode } from './poller';
 import type { ProbeChannel } from './tls-probe';
@@ -110,7 +118,39 @@ function aliasFact(
     : {};
 }
 
-function detail(row: Row, aliasFacts: boolean): EngineFacts['details'][number] {
+/**
+ * M34 T2: the security settings of a connector, only for an engine whose config has
+ * `connection_security_facts`. Left out otherwise: the hub then stores nothing. What the read
+ * gave is checked against the strict schema here, so a shape it refuses is sent as not known
+ * and nothing else: one odd connector never costs the pass.
+ */
+function securityFact(
+  connector: Row,
+  securityFacts: boolean,
+): { security?: ConnectorSecurityFacts } {
+  if (!securityFacts) return {};
+  const parsed = connectorSecuritySchema.safeParse(connector.security);
+  return {
+    security: parsed.success
+      ? parsed.data
+      : {
+          encryption: 'not_known',
+          own_certificate_alias: null,
+          trusted_aliases: [],
+          trusted_cut: false,
+          trust_system: null,
+          client_certificate: null,
+        },
+  };
+}
+
+/** Which optional connector facts the engine's config asks for. */
+interface Switches {
+  aliasFacts: boolean;
+  securityFacts: boolean;
+}
+
+function detail(row: Row, { aliasFacts, securityFacts }: Switches): EngineFacts['details'][number] {
   return {
     ...fit(CHANNEL_DETAIL_SPEC, row),
     channel_id: String(row.channel_id),
@@ -118,6 +158,7 @@ function detail(row: Row, aliasFacts: boolean): EngineFacts['details'][number] {
       ...fit(CONNECTOR_SPEC, connector),
       meta_data_id: Number(connector.meta_data_id),
       ...aliasFact(connector, aliasFacts),
+      ...securityFact(connector, securityFacts),
       properties: rows(connector.properties).map((property) => ({
         name: String(property.name),
         value: typeof property.value === 'string' ? property.value : null,
@@ -156,6 +197,8 @@ interface Memory {
   failing: Map<string, { key: string; count: number; at: number }>;
   /** M29 C3c: the engine's config asks for the alias of each listener's certificate. */
   aliasFacts: boolean;
+  /** M34 T2: the engine's config asks for the security settings of each connector. */
+  securityFacts: boolean;
   /** The pass `request` asked for that has not started yet, when there is one. */
   requested?: Promise<void> | undefined;
   pass: number;
@@ -208,20 +251,23 @@ export class InventorySync {
     for (const engine of engines) {
       const id = engine.engine_id;
       const aliasFacts = engine.certificate_alias_facts === true;
+      const securityFacts = engine.connection_security_facts === true;
       const memory: Memory = this.#engines.get(id) ?? {
         sent: new Map(),
         enabled: new Map(),
         failing: new Map(),
         aliasFacts,
+        securityFacts,
         pass: 0,
         fullAt: 0,
         timer: undefined,
         busy: Promise.resolve(),
       };
-      if (memory.aliasFacts !== aliasFacts) {
-        // The switch changed: every channel is read again, so each connector's answer
+      if (memory.aliasFacts !== aliasFacts || memory.securityFacts !== securityFacts) {
+        // A switch changed: every channel is read again, so each connector's answer
         // reaches the hub (or stops being sent) without waiting for the daily full pass.
         memory.aliasFacts = aliasFacts;
+        memory.securityFacts = securityFacts;
         memory.sent.clear();
       }
       memory.timer = setInterval(
@@ -363,7 +409,7 @@ export class InventorySync {
         if (facts === undefined) throw new ReadError('bad_answer');
         if (typeof facts.enabled === 'boolean') memory.enabled.set(channelId, facts.enabled);
         else memory.enabled.delete(channelId);
-        const row = detail(facts, memory.aliasFacts);
+        const row = detail(facts, memory);
         details.push(row);
         probeChannels.push({
           channel_id: row.channel_id,

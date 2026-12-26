@@ -1,15 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CONNECTION_SETTING_WORDS,
   TOPOLOGY_ENCRYPTION_RESTS_ON,
   TOPOLOGY_ENCRYPTION_STATES,
   TOPOLOGY_EXAMPLE,
   TOPOLOGY_LAYERS,
   TOPOLOGY_LIMITS,
+  TOPOLOGY_PROBE_WORDS,
+  TOPOLOGY_SYSTEM_TRUST,
   TopologyConnectionSchema,
+  TopologyEncryptionFactSchema,
   TopologyEndSchema,
   TopologyMapQuerySchema,
   TopologyMapResponseSchema,
   TopologyMapSchema,
+  TopologyTrustSetSchema,
+  topologyCertificateNotFound,
   topologyLayersOf,
   topologyPatientDataExposure,
 } from '../src/index';
@@ -94,6 +100,24 @@ describe('topology contract', () => {
     expect(summary.patientDataEncryptionNotKnown.connections.map((c) => c.connectionId)).toEqual(
       by('not_known'),
     );
+    // A switched-off connection is in neither list; its number is given apart.
+    const off = (word: string) =>
+      connections.filter((c) => c.active === false && topologyPatientDataExposure(c, true) === word)
+        .length;
+    expect(summary.switchedOff).toEqual({
+      patientDataNotEncrypted: off('not_encrypted'),
+      patientDataEncryptionNotKnown: off('not_known'),
+      encryptionNotKnown: connections.filter(
+        (c) => c.active === false && c.facts.encryption?.state === 'not_known',
+      ).length,
+    });
+    expect(summary.switchedOff.patientDataEncryptionNotKnown).toBe(2);
+    expect(map().layers.encryption?.notKnown).toBe(
+      connections.filter((c) => c.active !== false && c.facts.encryption?.state === 'not_known')
+        .length,
+    );
+    const on = { ...connections.find((c) => c.active === false)!, active: null };
+    expect(topologyPatientDataExposure(on)).toBe(topologyPatientDataExposure(on, true));
     expect(summary.patientDataNotEncrypted.count).toBe(by('not_encrypted').length);
     expect(summary.patientDataEncryptionNotKnown.count).toBe(by('not_known').length);
     expect(summary.linksMayBeIncomplete.channels.map((c) => c.channelRowId)).toEqual(
@@ -107,7 +131,14 @@ describe('topology contract', () => {
     const fact = (state: string, counts: boolean) =>
       topologyPatientDataExposure({
         facts: {
-          encryption: { state: state as 'encrypted', restsOn: 'nothing', at: null },
+          encryption: {
+            state: state as 'encrypted',
+            restsOn: 'nothing',
+            at: null,
+            setting: 'absent',
+            probe: 'none',
+            differs: false,
+          },
           patientData: {
             state: counts ? 'not_known' : 'does_not_carry',
             countsAsPatientData: counts,
@@ -123,6 +154,78 @@ describe('topology contract', () => {
     expect(fact('not_known', false)).toBe('none');
     // A layer that was not asked for gives no verdict.
     expect(topologyPatientDataExposure({ facts: {} })).toBe('none');
+  });
+
+  it('the encryption fact carries the setting, the test and whether they differ', () => {
+    const base = {
+      state: 'not_known',
+      restsOn: 'nothing',
+      at: null,
+      probe: 'none',
+      differs: false,
+    };
+    for (const setting of CONNECTION_SETTING_WORDS) {
+      expect(TopologyEncryptionFactSchema.safeParse({ ...base, setting }).success, setting).toBe(
+        true,
+      );
+    }
+    for (const probe of TOPOLOGY_PROBE_WORDS) {
+      expect(
+        TopologyEncryptionFactSchema.safeParse({ ...base, setting: 'absent', probe }).success,
+        probe,
+      ).toBe(true);
+    }
+    expect(TOPOLOGY_PROBE_WORDS).toEqual(['encrypted', 'not_encrypted', 'no_answer', 'none']);
+    // None of the three may be left out, and no other word is taken.
+    expect(TopologyEncryptionFactSchema.safeParse(base).success).toBe(false);
+    expect(
+      TopologyEncryptionFactSchema.safeParse({ ...base, setting: 'absent', probe: 'ok' }).success,
+    ).toBe(false);
+    const without: Record<string, unknown> = { ...base, setting: 'on' };
+    delete without.differs;
+    expect(TopologyEncryptionFactSchema.safeParse(without).success).toBe(false);
+    // The example shows both when they differ, and a gateway that sent no settings.
+    const facts = TOPOLOGY_EXAMPLE.map.connections.map((c) => c.facts.encryption);
+    expect(facts.some((f) => f?.differs === true && f.setting === 'on')).toBe(true);
+    expect(facts.some((f) => f?.setting === 'absent' && f.state === 'not_known')).toBe(true);
+  });
+
+  it('what an end trusts says whether it was cut and whether the system store counts', () => {
+    const known = { state: 'known', certificates: [], count: 0, cut: false };
+    for (const systemTrust of TOPOLOGY_SYSTEM_TRUST) {
+      expect(TopologyTrustSetSchema.safeParse({ ...known, systemTrust }).success).toBe(true);
+    }
+    expect(TOPOLOGY_SYSTEM_TRUST).toContain('not_known');
+    expect(TopologyTrustSetSchema.safeParse(known).success).toBe(false);
+    expect(
+      TopologyTrustSetSchema.safeParse({ state: 'known', certificates: [], count: 0 }).success,
+    ).toBe(false);
+    expect(TopologyTrustSetSchema.safeParse({ state: 'not_known' }).success).toBe(true);
+    expect(TopologyTrustSetSchema.safeParse({ state: 'none' }).success).toBe(true);
+    // An alias no stored certificate of the engine has: said by its form.
+    const trusted = TOPOLOGY_EXAMPLE.map.connections
+      .flatMap((c) => [c.facts.certificates?.sender, c.facts.certificates?.receiver])
+      .flatMap((end) => (end?.trusts.state === 'known' ? end.trusts.certificates : []));
+    expect(trusted.filter(topologyCertificateNotFound).map((c) => c.alias)).toEqual([
+      'made-up-partner-ca',
+    ]);
+    expect(
+      topologyCertificateNotFound({
+        certificateId: null,
+        alias: null,
+        fingerprintSha256: 'ab'.repeat(32),
+        notAfter: null,
+        daysLeft: null,
+      }),
+    ).toBe(false);
+  });
+
+  it('the map says when it is stale, beside its time', () => {
+    expect(TOPOLOGY_EXAMPLE.map.stale).toBe(false);
+    const without: Record<string, unknown> = { ...TOPOLOGY_EXAMPLE.map };
+    delete without.stale;
+    expect(TopologyMapSchema.safeParse(without).success).toBe(false);
+    expect(TopologyMapSchema.safeParse({ ...without, stale: true }).success).toBe(true);
   });
 
   it('an end out of reach carries nothing: no name, id, engine or count', () => {
@@ -200,6 +303,11 @@ describe('topology contract', () => {
       places: 0,
       patientDataNotEncrypted: { count: 0, connections: [] },
       patientDataEncryptionNotKnown: { count: 0, connections: [] },
+      switchedOff: {
+        patientDataNotEncrypted: 0,
+        patientDataEncryptionNotKnown: 0,
+        encryptionNotKnown: 0,
+      },
       linksMayBeIncomplete: { count: 0, channels: [] },
     };
     for (const layer of TOPOLOGY_LAYERS) {
@@ -221,11 +329,11 @@ describe('topology contract', () => {
     expect(TopologyMapQuerySchema.parse({})).toEqual({});
     expect(
       TopologyMapQuerySchema.parse({
-        start: 'group:1',
+        start: 'group:group-a',
         depth: '2',
         layers: 'encryption,patient_data',
       }),
-    ).toEqual({ start: 'group:1', depth: 2, layers: 'encryption,patient_data' });
+    ).toEqual({ start: 'group:group-a', depth: 2, layers: 'encryption,patient_data' });
     expect(
       TopologyMapQuerySchema.safeParse({ depth: String(TOPOLOGY_LIMITS.maxDepth + 1) }).success,
     ).toBe(false);

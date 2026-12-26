@@ -325,6 +325,13 @@ function shapes(agent: boolean) {
     /** The last TLS probe's outcome; null: the connector has no probe. */
     tlsProbe: z.string().max(32).nullable(),
     probedAt: Time.nullable(),
+    /**
+     * M34 T2: whether the connection counts as encrypted, what that rests on and what the
+     * settings say. Not in a document built before M34 T2.
+     */
+    encryption: Code.optional(),
+    encryptionBasis: Code.optional(),
+    encryptionSetting: Code.optional(),
   });
   const ExitRow = z.strictObject({
     engineId: Id,
@@ -333,6 +340,8 @@ function shapes(agent: boolean) {
     classification: z.enum(ASSET_CLASSIFICATIONS),
     setByPerson: z.boolean(),
     to: z.string().max(FLOW_ID_MAX),
+    /** M34 T2: `probe` or `setting`. Not in a document built before: then it was a probe. */
+    basis: Code.optional(),
   });
   const CodeRoutingRow = z.strictObject({ engineId: Id, channelRowId: Id });
   const ProbeRow = z.strictObject({

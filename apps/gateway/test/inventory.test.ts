@@ -1041,4 +1041,93 @@ describe('a pass that is asked for', () => {
     expect(bare(after.facts)).toEqual(bare(before.facts));
     expect(engineFactsSchema.safeParse(after.facts).success).toBe(true);
   });
+
+  it('M34 T2: sends each connector’s security settings only under the config switch, reads every channel again when it changes, and nothing of a block it does not know', async () => {
+    const engine = new FakeInventoryEngine(3);
+    const [first, second, third] = [...engine.channels.values()];
+    first!.serverCertificateAlias = 'made-up-one';
+    // A block of a plugin Fivo does not know, with planted values in it.
+    third!.sourcePlugins = {
+      'com.example.madeup.ssl.SslConnectorProperties': {
+        enabled: true,
+        keyPassword: `${PLANTED}block-password`,
+        alias: `${PLANTED}alias-like`,
+      },
+    };
+    const inventory = inventoryOf(engine, ENGINE);
+    const said = (facts: Awaited<ReturnType<typeof inventory.pass>>['facts']) =>
+      (facts?.details ?? []).flatMap((detail) =>
+        detail.connectors
+          .filter((connector) => Object.hasOwn(connector, 'security'))
+          .map((connector) => [detail.channel_id, connector.meta_data_id, connector.security]),
+      );
+    // An older hub sends no switch: no connector carries the key, and the frame is the one
+    // an older hub's strict schema takes.
+    const before = await inventory.pass();
+    expect(before.facts?.details).toHaveLength(3);
+    expect(said(before.facts)).toEqual([]);
+    const calls = engine.detailCalls;
+    // A quiet pass reads no channel.
+    await inventory.pass();
+    expect(engine.detailCalls).toBe(calls);
+    // The switch comes on: every channel is read again and every connector answers.
+    inventory.sync.configure([{ engine_id: ENGINE, connection_security_facts: true } as never]);
+    const after = await inventory.pass();
+    expect(engine.detailCalls).toBe(calls + 3);
+    const ids = [...engine.channels.keys()];
+    const nothing = {
+      own_certificate_alias: null,
+      trusted_aliases: [],
+      trusted_cut: false,
+      trust_system: null,
+      client_certificate: null,
+    };
+    const sources = said(after.facts).filter((entry) => entry[1] === 0);
+    expect(sources).toEqual([
+      [
+        ids[0],
+        0,
+        {
+          encryption: 'on',
+          own_certificate_alias: 'made-up-one',
+          trusted_aliases: [],
+          trusted_cut: false,
+          trust_system: true,
+          client_certificate: null,
+        },
+      ],
+      [ids[1], 0, { encryption: 'off', ...nothing }],
+      [ids[2], 0, { encryption: 'not_known', ...nothing }],
+    ]);
+    // Every connector of every channel carries the field, each with one of the four words.
+    const all = said(after.facts);
+    expect(all).toHaveLength(
+      (after.facts?.details ?? []).reduce((sum, detail) => sum + detail.connectors.length, 0),
+    );
+    expect(new Set(all.map((entry) => (entry[2] as { encryption: string }).encryption))).toEqual(
+      new Set(['on', 'off', 'not_known']),
+    );
+    // Nothing planted in a definition is on the wire, and nothing else is new on it.
+    expect(JSON.stringify(after.facts)).not.toContain(PLANTED);
+    expect(JSON.stringify(inventory.logs)).not.toContain(PLANTED);
+    const bare = (facts: typeof before.facts) =>
+      (facts?.details ?? []).map((detail) => ({
+        ...detail,
+        connectors: detail.connectors.map((connector) => {
+          const rest: Record<string, unknown> = { ...connector };
+          delete rest.security;
+          return rest;
+        }),
+      }));
+    expect(bare(after.facts)).toEqual(bare(before.facts));
+    expect(engineFactsSchema.safeParse(after.facts).success).toBe(true);
+    // The switch goes off again (the hub was rolled back): every channel is read once more
+    // and nothing is sent.
+    inventory.sync.configure([{ engine_id: ENGINE } as never]);
+    const off = await inventory.pass();
+    inventory.stop();
+    expect(engine.detailCalls).toBe(calls + 6);
+    expect(said(off.facts)).toEqual([]);
+    void second;
+  });
 });

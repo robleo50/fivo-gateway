@@ -382,6 +382,214 @@ export function assignedServerCertificate(connector: unknown): string | null | u
   }
 }
 
+/**
+ * M34 T2 (openspec/changes/connection-security-facts, D-271): what one connector's settings
+ * say about encryption, in Fivo's own words. A setting, never proof that a connection was
+ * encrypted: the handshake probe is the proof, and wins where there is one.
+ */
+export type ConnectorEncryptionSetting = 'on' | 'off' | 'not_known' | 'not_applicable';
+export type ClientCertificateAsked = 'none' | 'requested' | 'required';
+
+export interface ConnectorSecurity {
+  encryption: ConnectorEncryptionSetting;
+  /** The alias of the certificate the connector presents; null: none, or not said. */
+  ownCertificate: string | null;
+  /** The aliases it trusts, at most CONNECTOR_SECURITY_TRUSTED_MAX of them. */
+  trustedCertificates: string[];
+  /** True when the list above was cut. */
+  trustedCut: boolean;
+  /** Whether the system trust store counts; null: the settings do not say. */
+  trustSystemCertificates: boolean | null;
+  /** Whether a listener asks for a client certificate; null: not a listener, or not said. */
+  clientCertificate: ClientCertificateAsked | null;
+}
+
+export const CONNECTOR_SECURITY_TRUSTED_MAX = 64;
+export const CONNECTOR_SECURITY_ALIAS_MAX = 255;
+
+/**
+ * Plugins whose block in `pluginProperties` is known and encrypts nothing: the HTTP
+ * authentication types of Mirth 4.5.2 (recorded: test/fixtures/channel-definition-4.5.2/
+ * listener-auth.json). Every other block that is not the certificate plugin's own may be an
+ * encryption plugin Fivo does not know: its connector is `not_known`, never `off`.
+ */
+const NOT_ENCRYPTION: readonly string[] = [
+  'com.mirth.connect.plugins.httpauth.NoneHttpAuthProperties',
+  'com.mirth.connect.plugins.httpauth.basic.BasicHttpAuthProperties',
+  'com.mirth.connect.plugins.httpauth.digest.DigestHttpAuthProperties',
+  'com.mirth.connect.plugins.httpauth.javascript.JavaScriptHttpAuthProperties',
+  'com.mirth.connect.plugins.httpauth.custom.CustomHttpAuthProperties',
+  'com.mirth.connect.plugins.httpauth.oauth2.OAuth2HttpAuthProperties',
+];
+
+const plain = (encryption: ConnectorEncryptionSetting): ConnectorSecurity => ({
+  encryption,
+  ownCertificate: null,
+  trustedCertificates: [],
+  trustedCut: false,
+  trustSystemCertificates: null,
+  clientCertificate: null,
+});
+
+type OtherRule = (properties: Obj) => ConnectorEncryptionSetting;
+const word = (value: unknown): string | null =>
+  typeof value === 'string' ? value.trim().toLowerCase() : null;
+const NOT_KNOWN: OtherRule = () => 'not_known';
+const NOT_APPLICABLE: OtherRule = () => 'not_applicable';
+/** A file connector: its scheme says, and for FTP and WebDAV its secure switch. */
+const fileRule: OtherRule = (properties) => {
+  const scheme = word(properties.scheme);
+  if (scheme === 'file') return 'not_applicable';
+  if (scheme === 'sftp') return 'on';
+  if (scheme === 'ftp' || scheme === 'webdav') {
+    const secure = bool(properties.secure);
+    return secure === null ? 'not_known' : secure ? 'on' : 'off';
+  }
+  return 'not_known';
+};
+const smtpRule: OtherRule = (properties) => {
+  const encryption = word(properties.encryption);
+  if (encryption === 'tls' || encryption === 'ssl') return 'on';
+  return encryption === 'none' ? 'off' : 'not_known';
+};
+const dicomRule: OtherRule = (properties) => {
+  const tls = word(properties.tls);
+  if (tls === 'aes' || tls === '3des') return 'on';
+  return tls === 'notls' ? 'off' : 'not_known';
+};
+
+/**
+ * The connectors the certificate plugin does not support, by the class of their properties
+ * and by name (both must agree, as for the six above). A database connection is encrypted or
+ * not by its driver and its URL, which are never read; a JavaScript connector connects where
+ * its code says; a JMS connection by its provider: all not known. A Channel Reader, a Channel
+ * Writer and a Document Writer make no network connection.
+ */
+const OTHERS: readonly (readonly [string, string, OtherRule])[] = [
+  ['com.mirth.connect.connectors.file.FileReceiverProperties', 'File Reader', fileRule],
+  ['com.mirth.connect.connectors.file.FileDispatcherProperties', 'File Writer', fileRule],
+  ['com.mirth.connect.connectors.jdbc.DatabaseReceiverProperties', 'Database Reader', NOT_KNOWN],
+  ['com.mirth.connect.connectors.jdbc.DatabaseDispatcherProperties', 'Database Writer', NOT_KNOWN],
+  ['com.mirth.connect.connectors.vm.VmReceiverProperties', 'Channel Reader', NOT_APPLICABLE],
+  ['com.mirth.connect.connectors.vm.VmDispatcherProperties', 'Channel Writer', NOT_APPLICABLE],
+  [
+    'com.mirth.connect.connectors.doc.DocumentDispatcherProperties',
+    'Document Writer',
+    NOT_APPLICABLE,
+  ],
+  ['com.mirth.connect.connectors.smtp.SmtpDispatcherProperties', 'SMTP Sender', smtpRule],
+  ['com.mirth.connect.connectors.dimse.DICOMReceiverProperties', 'DICOM Listener', dicomRule],
+  ['com.mirth.connect.connectors.dimse.DICOMDispatcherProperties', 'DICOM Sender', dicomRule],
+];
+
+/** Plainly `http`, plainly `https`, or neither (a variable, empty, another scheme). */
+const urlKind = (address: unknown): 'http' | 'https' | 'unreadable' =>
+  typeof address !== 'string' || address.includes('$')
+    ? 'unreadable'
+    : /^\s*http:\/\//i.test(address)
+      ? 'http'
+      : /^\s*https:\/\//i.test(address)
+        ? 'https'
+        : 'unreadable';
+
+/**
+ * Where a sender with a URL connects: an HTTP Sender's address; a Web Service Sender's
+ * service address, and not known when its WSDL address is readable and says otherwise.
+ */
+function senderUrl(type: TlsConnectorType, properties: Obj): 'http' | 'https' | 'unreadable' {
+  if (type === 'http_sender') return urlKind(properties.host);
+  const service = urlKind(properties.locationURI);
+  const wsdl = urlKind(properties.wsdlUrl);
+  if (service === 'unreadable') return 'unreadable';
+  return wsdl !== 'unreadable' && wsdl !== service ? 'unreadable' : service;
+}
+
+/**
+ * M34 T2: the security settings of one connector of a channel that was read (the inventory
+ * sync). Read-only, and it never throws: whatever cannot be read for sure is `not_known`.
+ *
+ *   on              the certificate plugin's block is switched on (TCP, HTTP Listener, Web
+ *                   Service Listener); a sender's address is plainly https; SFTP; FTP or
+ *                   WebDAV with the secure switch; SMTP with TLS or SSL; DICOM with a cipher
+ *   off             the same connector types with a readable setting that says plain. For the
+ *                   plugin's connectors that needs the connector's settings whole (an object
+ *                   whose class and name agree) and no block of any other plugin but the HTTP
+ *                   authentication types: no block at all, or the plugin's own block, known
+ *                   in every field and switched off
+ *   not_applicable  no network connection: Channel Reader, Channel Writer, Document Writer,
+ *                   a file connector on the engine's own disk
+ *   not_known       everything else: an unknown connector, a block of another plugin, a block
+ *                   of the plugin with a field or a value this version does not know, an
+ *                   address in a variable, an alias longer than 255 characters
+ *
+ * Only aliases, modes and switches are returned: no other field of a block, and nothing of a
+ * block that is not known.
+ */
+export function connectorSecurity(connector: unknown): ConnectorSecurity {
+  try {
+    if (!isObj(connector) || !isObj(connector.properties)) return plain('not_known');
+    const properties = connector.properties;
+    const raw = properties.pluginProperties;
+    if (raw !== undefined && raw !== null && raw !== '') {
+      if (!isObj(raw)) return plain('not_known');
+      const other = Object.keys(raw).some(
+        (name) => name !== BLOCK_CLASS && !NOT_ENCRYPTION.includes(name),
+      );
+      if (other) return plain('not_known');
+    }
+    const found = OTHERS.find(
+      (entry) => entry[0] === properties['@class'] || entry[1] === connector.transportName,
+    );
+    if (found !== undefined) {
+      const agree =
+        found[0] === properties['@class'] &&
+        (connector.transportName === undefined ||
+          connector.transportName === null ||
+          connector.transportName === found[1]);
+      // The certificate plugin has no block on these connectors: one that is there is not known.
+      if (!agree || (isObj(raw) && Object.hasOwn(raw, BLOCK_CLASS))) return plain('not_known');
+      return plain(found[2](properties));
+    }
+    // One of the plugin's six, or `connector_not_supported` (caught: not known).
+    const type = typeOf(connector, properties);
+    const side = sideOf(type, properties);
+    const { block } = blockOf(properties);
+    const settings = block === null ? null : settingsOf(block, true);
+    const enabled = settings?.enabled === true;
+    let encryption: ConnectorEncryptionSetting;
+    if (type === 'http_sender' || type === 'web_service_sender') {
+      const url = senderUrl(type, properties);
+      encryption = url === 'https' ? 'on' : url === 'http' ? 'off' : 'not_known';
+    } else {
+      encryption = enabled ? 'on' : 'off';
+    }
+    if (encryption !== 'on' || settings === null || block === null || !enabled) {
+      return plain(encryption);
+    }
+    const own = side === 'server' ? settings.serverCertificate : settings.clientCertificate;
+    if (own !== null && own.length > CONNECTOR_SECURITY_ALIAS_MAX) return plain('not_known');
+    const fitting = settings.trustedCertificates.filter(
+      (alias) => alias.length <= CONNECTOR_SECURITY_ALIAS_MAX,
+    );
+    const asked = block.clientAuthMode;
+    return {
+      encryption,
+      ownCertificate: own,
+      trustedCertificates: fitting.slice(0, CONNECTOR_SECURITY_TRUSTED_MAX),
+      trustedCut:
+        fitting.length < settings.trustedCertificates.length ||
+        fitting.length > CONNECTOR_SECURITY_TRUSTED_MAX,
+      trustSystemCertificates: settings.trustSystemCertificates,
+      clientCertificate:
+        side !== 'server' || typeof asked !== 'string'
+          ? null
+          : (asked.toLowerCase() as ClientCertificateAsked),
+    };
+  } catch {
+    return plain('not_known');
+  }
+}
+
 function readOf(found: Located, metaDataId: number): ConnectorTls {
   const address = addressOf(found.type, found.properties);
   return {

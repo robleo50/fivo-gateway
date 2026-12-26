@@ -33,6 +33,7 @@ export * from './add-engine';
 export * from './engine-address';
 // M11 IS1: the inventory facts of an engine and the `facts` frame.
 export * from './inventory';
+export * from './connection-security';
 // M13 CC3: certificate metadata and the `certificates` frame.
 export * from './certificates';
 // M15: the renewal of an own, self-signed certificate (record, codes, schedule, commands).

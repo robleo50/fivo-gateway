@@ -6,6 +6,7 @@ import {
 import { ChannelActivitySchema } from './channel-activity';
 import { ADDRESS_CHANGE_LIMITS, AddressChangeSchema } from './address-changes';
 import { ChannelSavedChangeSchema } from './channel-changes';
+import { TOPOLOGY_LAYERS, TOPOLOGY_LIMITS, TopologyMapSchema } from './topology';
 import {
   AgentChannelContextSchema,
   AgentContextPartnerSchema,
@@ -145,6 +146,8 @@ export const AGENT_TOOL_NAMES = [
   'fivo_list_channel_changes',
   // M32 R1g: the address history (openspec change passive-address-history, D-266).
   'fivo_list_address_changes',
+  // M34 T3: the Topology map of one engine (openspec change topology-map, D-268).
+  'fivo_topology_map',
   // M32 R1c: what the engine plugin recorded (openspec change engine-plugin-watch).
   'fivo_engine_changes',
   // M15 R4: certificate renewals (openspec change m15-self-signed-cert-renewal).
@@ -767,6 +770,21 @@ export const AgentToolInputSchemas = {
     cursor,
   }),
   /**
+   * The Topology map of one engine: channels, connections, outside places and groups with the
+   * facts of the layers asked for. `start` is an object id of an earlier answer
+   * (`channel:…`, `group:…`, `place:…`); without it the answer is the whole engine, as far as
+   * one answer holds it.
+   */
+  fivo_topology_map: z.strictObject({
+    organizationId,
+    engineId: Id,
+    start: z.string().min(1).max(300).optional(),
+    /** Steps from `start`; TOPOLOGY_LIMITS.defaultDepth unless given. */
+    depth: z.number().int().min(0).max(TOPOLOGY_LIMITS.maxDepth).optional(),
+    /** All six unless given. */
+    layers: z.array(z.enum(TOPOLOGY_LAYERS)).min(1).max(TOPOLOGY_LAYERS.length).optional(),
+  }),
+  /**
    * The engine plugin's records of one engine, newest stored first. `from` and `to` are about
    * when Fivo stored a record. outsideFivo: only saves and deploys Fivo did not make.
    */
@@ -1325,7 +1343,7 @@ export const AgentToolOutputSchemas = {
       .max(FLOW_MAP_LIMITS.toolMaxEngines),
     /** The exits that belong to the edges of this page; see plaintextPhiExitCount. */
     plaintextPhiExits: z.array(FlowPlaintextExitSchema),
-    /** Every exit of the whole question (all pages): channels that count as PHI with an outbound connector whose last probe found no TLS. */
+    /** Every exit of the whole question (all pages): channels that count as PHI with an outbound connector that is not encrypted by its last probe or, when no probe answered, by its settings. */
     plaintextPhiExitCount: Count,
     /** True: more engines than one answer covers; ask per engine. */
     truncated: z.boolean(),
@@ -1389,6 +1407,17 @@ export const AgentToolOutputSchemas = {
     total: z.number().int().min(0),
     /** New addresses under the same filters, `newOnly` left aside. */
     newTotal: z.number().int().min(0),
+  }),
+  /**
+   * The Topology map of one engine (M34 T3, topology.ts): the same facts as the page's
+   * answer, under the agent's own scope. A host the agent is not shown is null. `map.cut`
+   * says what the lists leave out; `map.layers` gives the time of each layer.
+   */
+  fivo_topology_map: z.strictObject({
+    asOf: Time,
+    note: z.string().max(1024),
+    likelyNote: z.string().max(1024),
+    map: TopologyMapSchema,
   }),
   /**
    * What the engine plugin recorded on one engine (M32 R1c). Ids, numbers, fixed codes and

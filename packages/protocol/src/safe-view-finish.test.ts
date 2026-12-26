@@ -311,7 +311,7 @@ const GROUPS: readonly (readonly [string, RegExp, readonly string[]])[] = [
   ],
   [
     'people and users',
-    /[uU]sername$|(first|last)Name$|createdBy$|signedBy$|(approver|user)Name$|engineUser\.name$|partners\[\]\.name$|targetName$/,
+    /[uU]sername$|(first|last)Name$|createdBy$|signedBy$|(approver|user)Name$|engineUser\.name$|partners\[\]\.name$|targetName$|actors\[\]\.name$|owner\.name$/,
     ['admin', 'jsmith', 'Quorvath Zimbleton'],
   ],
   [
@@ -342,7 +342,7 @@ const GROUPS: readonly (readonly [string, RegExp, readonly string[]])[] = [
   ['tags and the environment', /tags\[\]$|environment(Name)?$/, ['production', 'lab', 'Test']],
   [
     'rows of the evidence pack and places',
-    /list\.rows\[\]\.(ruleName|source|target)$|unknown\[\]\.target$|nodes\[\]\.target$/,
+    /list\.rows\[\]\.(ruleName|source|target)$|unknown\[\]\.target$|nodes\[\]\.target$|(from|to)\.target$/,
     ['Access is reviewed', 'engine', '${lisHost}'],
   ],
 ];

@@ -69,9 +69,10 @@ export const TOPOLOGY_EXAMPLE: TopologyMapResponse = {
   map: {
     engine: { id: id(100), name: 'engine-north' },
     asOf: AT,
+    stale: false,
     start: null,
     layers: {
-      encryption: { asOf: AT, passSeconds: 300, stale: false, notKnown: 3 },
+      encryption: { asOf: AT, passSeconds: 300, stale: false, notKnown: 1 },
       patient_data: { asOf: AT, passSeconds: 300, stale: false, notKnown: 1 },
       certificates: { asOf: EARLIER, passSeconds: 300, stale: true, notKnown: 5 },
       findings: { asOf: AT, passSeconds: 3600, stale: false, notKnown: 0 },
@@ -79,8 +80,8 @@ export const TOPOLOGY_EXAMPLE: TopologyMapResponse = {
       people: { asOf: AT, passSeconds: 300, stale: false, notKnown: 0 },
     },
     groups: [
-      { id: 'group:1', groupId: 'group-a', name: 'group-a', channelCount: 3 },
-      { id: 'group:2', groupId: 'group-b', name: 'group-b', channelCount: 1 },
+      { id: 'group:group-a', groupId: 'group-a', name: 'group-a', channelCount: 3 },
+      { id: 'group:group-b', groupId: 'group-b', name: 'group-b', channelCount: 1 },
     ],
     channels: [
       {
@@ -88,7 +89,7 @@ export const TOPOLOGY_EXAMPLE: TopologyMapResponse = {
         channelRowId: id(1),
         name: 'channel-1',
         enabled: true,
-        group: 'group:2',
+        group: 'group:group-b',
         state: 'STARTED',
         linksMayBeIncomplete: false,
         depth: null,
@@ -133,7 +134,7 @@ export const TOPOLOGY_EXAMPLE: TopologyMapResponse = {
         channelRowId: id(2),
         name: 'channel-2',
         enabled: true,
-        group: 'group:1',
+        group: 'group:group-a',
         state: 'STARTED',
         linksMayBeIncomplete: true,
         depth: null,
@@ -161,7 +162,7 @@ export const TOPOLOGY_EXAMPLE: TopologyMapResponse = {
         channelRowId: id(3),
         name: 'channel-3',
         enabled: false,
-        group: 'group:1',
+        group: 'group:group-a',
         state: 'STOPPED',
         linksMayBeIncomplete: true,
         depth: null,
@@ -181,7 +182,7 @@ export const TOPOLOGY_EXAMPLE: TopologyMapResponse = {
         channelRowId: id(4),
         name: 'channel-4',
         enabled: true,
-        group: 'group:1',
+        group: 'group:group-a',
         state: null,
         linksMayBeIncomplete: false,
         depth: null,
@@ -230,7 +231,14 @@ export const TOPOLOGY_EXAMPLE: TopologyMapResponse = {
         transport: 'TCP Listener',
         active: true,
         facts: {
-          encryption: { state: 'encrypted', restsOn: 'probe', at: AT },
+          encryption: {
+            state: 'encrypted',
+            restsOn: 'probe',
+            at: AT,
+            setting: 'on',
+            probe: 'encrypted',
+            differs: false,
+          },
           patientData: carries,
           certificates: {
             sender: null,
@@ -248,7 +256,22 @@ export const TOPOLOGY_EXAMPLE: TopologyMapResponse = {
                 ],
                 count: 1,
               },
-              trusts: { state: 'not_known' },
+              trusts: {
+                state: 'known',
+                // The settings name an alias no stored certificate of the engine has.
+                certificates: [
+                  {
+                    certificateId: null,
+                    alias: 'made-up-partner-ca',
+                    fingerprintSha256: null,
+                    notAfter: null,
+                    daysLeft: null,
+                  },
+                ],
+                count: 1,
+                cut: false,
+                systemTrust: 'counts',
+              },
               clientCertificate: 'not_known',
             },
             daysLeft: 45,
@@ -283,7 +306,14 @@ export const TOPOLOGY_EXAMPLE: TopologyMapResponse = {
         transport: 'Channel Writer',
         active: true,
         facts: {
-          encryption: { state: 'not_applicable', restsOn: 'nothing', at: null },
+          encryption: {
+            state: 'not_applicable',
+            restsOn: 'nothing',
+            at: null,
+            setting: 'not_applicable',
+            probe: 'none',
+            differs: false,
+          },
           patientData: carries,
           certificates: { sender: endNotKnown, receiver: endNotKnown, daysLeft: null },
           findings: noFindings,
@@ -317,7 +347,14 @@ export const TOPOLOGY_EXAMPLE: TopologyMapResponse = {
         transport: 'TCP Sender',
         active: true,
         facts: {
-          encryption: { state: 'not_known', restsOn: 'nothing', at: null },
+          encryption: {
+            state: 'not_known',
+            restsOn: 'nothing',
+            at: null,
+            setting: 'absent',
+            probe: 'none',
+            differs: false,
+          },
           patientData: carries,
           certificates: { sender: endNotKnown, receiver: endNotKnown, daysLeft: null },
           findings: noFindings,
@@ -348,7 +385,14 @@ export const TOPOLOGY_EXAMPLE: TopologyMapResponse = {
         transport: 'Channel Writer',
         active: false,
         facts: {
-          encryption: { state: 'not_applicable', restsOn: 'nothing', at: null },
+          encryption: {
+            state: 'not_applicable',
+            restsOn: 'nothing',
+            at: null,
+            setting: 'not_applicable',
+            probe: 'none',
+            differs: false,
+          },
           patientData: carries,
           certificates: { sender: endNotKnown, receiver: endNotKnown, daysLeft: null },
           findings: noFindings,
@@ -374,9 +418,16 @@ export const TOPOLOGY_EXAMPLE: TopologyMapResponse = {
         transport: 'TCP Sender',
         active: true,
         facts: {
-          encryption: { state: 'not_encrypted', restsOn: 'probe', at: AT },
+          encryption: {
+            state: 'not_encrypted',
+            restsOn: 'probe',
+            at: AT,
+            setting: 'on',
+            probe: 'not_encrypted',
+            differs: true,
+          },
           patientData: carries,
-          certificates: { sender: endNotKnown, receiver: null, daysLeft: null },
+          certificates: { sender: endNotKnown, receiver: endNotKnown, daysLeft: null },
           findings: {
             state: 'known',
             open: 1,
@@ -408,7 +459,14 @@ export const TOPOLOGY_EXAMPLE: TopologyMapResponse = {
         transport: 'HTTP Sender',
         active: false,
         facts: {
-          encryption: { state: 'not_known', restsOn: 'nothing', at: null },
+          encryption: {
+            state: 'not_known',
+            restsOn: 'nothing',
+            at: null,
+            setting: 'not_known',
+            probe: 'no_answer',
+            differs: false,
+          },
           patientData: notSaid,
           certificates: { sender: endNotKnown, receiver: null, daysLeft: null },
           findings: noFindings,
@@ -441,7 +499,14 @@ export const TOPOLOGY_EXAMPLE: TopologyMapResponse = {
         transport: 'TCP Sender',
         active: false,
         facts: {
-          encryption: { state: 'not_known', restsOn: 'nothing', at: null },
+          encryption: {
+            state: 'not_known',
+            restsOn: 'nothing',
+            at: null,
+            setting: 'not_known',
+            probe: 'none',
+            differs: false,
+          },
           patientData: notSaid,
           certificates: { sender: endNotKnown, receiver: endNotKnown, daysLeft: null },
           findings: noFindings,
@@ -464,7 +529,14 @@ export const TOPOLOGY_EXAMPLE: TopologyMapResponse = {
         transport: 'TCP Sender',
         active: false,
         facts: {
-          encryption: { state: 'encrypted', restsOn: 'setting', at: AT },
+          encryption: {
+            state: 'encrypted',
+            restsOn: 'setting',
+            at: AT,
+            setting: 'on',
+            probe: 'none',
+            differs: false,
+          },
           patientData: notSaid,
           certificates: { sender: endNotKnown, receiver: null, daysLeft: null },
           findings: noFindings,
@@ -487,7 +559,14 @@ export const TOPOLOGY_EXAMPLE: TopologyMapResponse = {
         transport: 'Channel Writer',
         active: false,
         facts: {
-          encryption: { state: 'not_applicable', restsOn: 'nothing', at: null },
+          encryption: {
+            state: 'not_applicable',
+            restsOn: 'nothing',
+            at: null,
+            setting: 'not_applicable',
+            probe: 'none',
+            differs: false,
+          },
           patientData: notSaid,
           certificates: { sender: endNotKnown, receiver: null, daysLeft: null },
           findings: noFindings,
@@ -511,8 +590,9 @@ export const TOPOLOGY_EXAMPLE: TopologyMapResponse = {
           },
         ],
       },
+      // The two of channel-3, which is switched off, are left out and counted in `switchedOff`.
       patientDataEncryptionNotKnown: {
-        count: 3,
+        count: 1,
         connections: [
           {
             connectionId: `c:${id(21)}:${id(10)}`,
@@ -521,21 +601,12 @@ export const TOPOLOGY_EXAMPLE: TopologyMapResponse = {
             metaDataId: 1,
             connectorName: 'Back to channel-1',
           },
-          {
-            connectionId: `c:${id(13)}`,
-            channelRowId: id(3),
-            channelName: 'channel-3',
-            metaDataId: 1,
-            connectorName: 'To the portal',
-          },
-          {
-            connectionId: `c:${id(15)}:${id(90)}`,
-            channelRowId: id(3),
-            channelName: 'channel-3',
-            metaDataId: 2,
-            connectorName: 'To engine-south',
-          },
         ],
+      },
+      switchedOff: {
+        patientDataNotEncrypted: 0,
+        patientDataEncryptionNotKnown: 2,
+        encryptionNotKnown: 2,
       },
       linksMayBeIncomplete: {
         count: 2,

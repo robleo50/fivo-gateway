@@ -18,6 +18,7 @@
 import { z } from 'zod';
 import { ASSET_CLASSIFICATIONS } from './asset-inventory';
 import { CHANNEL_CHANGE_WHO_KINDS } from './channel-changes';
+import { CONNECTION_SETTING_WORDS } from './connection-security';
 
 /** Any UUID-shaped id, as the tools' schemas take them. */
 const Id = z
@@ -26,8 +27,11 @@ const Id = z
 const IsoTime = z.iso.datetime();
 const Count = z.number().int().nonnegative();
 const Name = z.string().max(255);
-/** The id of an object of the map: `channel:<row id>`, `place:<row id>` or `group:<number>`. */
-const ObjectId = z.string().min(1).max(80);
+/**
+ * The id of an object of the map: `channel:<row id>`, `place:<row id>` or `group:<the group's
+ * id on the engine>`.
+ */
+const ObjectId = z.string().min(1).max(300);
 
 // ---------------------------------------------------------------------------------------
 // Layers, limits, fixed words
@@ -80,6 +84,19 @@ export const TOPOLOGY_ENCRYPTION_RESTS_ON = ['probe', 'setting', 'nothing'] as c
 export type TopologyEncryptionRestsOn = (typeof TOPOLOGY_ENCRYPTION_RESTS_ON)[number];
 
 /**
+ * What the last handshake test of a connection said:
+ *   encrypted, not_encrypted  it answered: a TLS session, or plain text;
+ *   no_answer                 it ran and is no result (refused, timed out, ended in an alert);
+ *   none                      no test is stored.
+ */
+export const TOPOLOGY_PROBE_WORDS = ['encrypted', 'not_encrypted', 'no_answer', 'none'] as const;
+export type TopologyProbeWord = (typeof TOPOLOGY_PROBE_WORDS)[number];
+
+/** Whether the system trust store counts beside the listed certificates. */
+export const TOPOLOGY_SYSTEM_TRUST = ['counts', 'does_not_count', 'not_known'] as const;
+export type TopologySystemTrust = (typeof TOPOLOGY_SYSTEM_TRUST)[number];
+
+/**
  * How Fivo knows a connection:
  *   connector       one connector of a channel and what stands at its other side;
  *   channel_writer  a Channel Writer whose stored target is a channel of the engine;
@@ -125,9 +142,16 @@ export const TOPOLOGY_LIKELY_NOTE =
 // The facts of the layers
 // ---------------------------------------------------------------------------------------
 
-/** A certificate by its stored facts: never a private key. */
+/**
+ * A certificate by its stored facts: never a private key. Three forms:
+ *   stored            `certificateId` is a certificate of the engine's store;
+ *   handshake only    no `certificateId`, a `fingerprintSha256`: the handshake test showed it;
+ *   not found         no `certificateId`, no fingerprint, an `alias`: the connector's settings
+ *                     name the alias and no stored certificate of the engine has it
+ *                     (`topologyCertificateNotFound`).
+ */
 export const TopologyCertificateSchema = z.strictObject({
-  /** The stored certificate; null: only the handshake showed it. */
+  /** The stored certificate; null: only the handshake showed it, or it was not found. */
   certificateId: Id.nullable(),
   alias: Name.nullable(),
   fingerprintSha256: z
@@ -152,21 +176,55 @@ export const TopologyCertificateSetSchema = z.discriminatedUnion('state', [
 ]);
 export type TopologyCertificateSet = z.infer<typeof TopologyCertificateSetSchema>;
 
+/**
+ * What an end trusts. `none`: Fivo knows that it trusts no certificate (its settings do not
+ * encrypt, or they list none and the system trust store does not count). `known` may list no
+ * certificate when the system trust store counts.
+ */
+export const TopologyTrustSetSchema = z.discriminatedUnion('state', [
+  z.strictObject({ state: z.literal('not_known') }),
+  z.strictObject({ state: z.literal('none') }),
+  z.strictObject({
+    state: z.literal('known'),
+    certificates: z.array(TopologyCertificateSchema).max(TOPOLOGY_LIMITS.maxPerObject),
+    /** Certificates the list names, before it was cut to TOPOLOGY_LIMITS.maxPerObject. */
+    count: Count,
+    /** True: the end trusts more certificates than Fivo stores; `count` is then too low. */
+    cut: z.boolean(),
+    /** `not_known`: the settings do not say. */
+    systemTrust: z.enum(TOPOLOGY_SYSTEM_TRUST),
+  }),
+]);
+export type TopologyTrustSet = z.infer<typeof TopologyTrustSetSchema>;
+
 /** What one end of a connection on an engine does about certificates. */
 export const TopologyEndSecuritySchema = z.strictObject({
   presents: TopologyCertificateSetSchema,
-  trusts: TopologyCertificateSetSchema,
+  trusts: TopologyTrustSetSchema,
   /** Whether the receiving end asks the sender for a certificate of its own. */
   clientCertificate: z.enum(['asked', 'not_asked', 'not_known']),
 });
 export type TopologyEndSecurity = z.infer<typeof TopologyEndSecuritySchema>;
 
-/** Layer Encryption, on a connection. */
+/**
+ * Layer Encryption, on a connection (D-271: a test that answered wins over a setting, and a
+ * setting is never proof). `setting` and `probe` are both given so a reader can show both
+ * when they differ.
+ */
 export const TopologyEncryptionFactSchema = z.strictObject({
   state: z.enum(TOPOLOGY_ENCRYPTION_STATES),
   restsOn: z.enum(TOPOLOGY_ENCRYPTION_RESTS_ON),
   /** When what it rests on was read; null with `nothing`. */
   at: IsoTime.nullable(),
+  /**
+   * What the stored settings say. `absent`: the gateway sent no security settings for the
+   * connector: it needs an update. Never read as "not encrypted" and never as fine.
+   */
+  setting: z.enum(CONNECTION_SETTING_WORDS),
+  /** What the last handshake test said. */
+  probe: z.enum(TOPOLOGY_PROBE_WORDS),
+  /** True: the test and the settings, or the two ends, say the opposite: show both. */
+  differs: z.boolean(),
 });
 export type TopologyEncryptionFact = z.infer<typeof TopologyEncryptionFactSchema>;
 
@@ -187,7 +245,10 @@ export type TopologyPatientDataFact = z.infer<typeof TopologyPatientDataFactSche
 
 /** Layer Certificates, on a connection: what each end on an engine presents and trusts. */
 export const TopologyCertificatesFactSchema = z.strictObject({
-  /** Null: that end is not on an engine the caller reads. */
+  /**
+   * Null: nothing can be said of that end (an unknown sender, an end out of reach, a target
+   * Fivo cannot resolve). An outside place has what the last handshake test showed of it.
+   */
   sender: TopologyEndSecuritySchema.nullable(),
   receiver: TopologyEndSecuritySchema.nullable(),
   /** The fewest days left of a certificate an end presents; null: none known. */
@@ -282,7 +343,7 @@ export type TopologyPeopleFact = z.infer<typeof TopologyPeopleFactSchema>;
 
 /** A channel group of the engine. Channels in no group (the Default Group) have none. */
 export const TopologyGroupSchema = z.strictObject({
-  /** `group:<number>`: stable while the engine's groups are. */
+  /** `group:<groupId>`. */
   id: ObjectId,
   /** The group's own id on the engine. */
   groupId: Name,
@@ -432,7 +493,12 @@ const SummaryConnections = z.strictObject({
   connections: z.array(TopologySummaryConnectionSchema).max(TOPOLOGY_LIMITS.maxSummaryRows),
 });
 
-/** Over the whole engine as the caller reads it, whatever the answer was cut to. */
+/**
+ * Over the whole engine as the caller reads it, whatever the answer was cut to. The two lists
+ * and the Encryption layer's `notKnown` leave out a connection that is switched off (`active`
+ * false: a channel or a connector of it is off), as the compliance checks do; `switchedOff`
+ * gives their numbers apart. A connection whose `active` is not known stays in.
+ */
 export const TopologySummarySchema = z.strictObject({
   channels: Count,
   connections: Count,
@@ -441,6 +507,13 @@ export const TopologySummarySchema = z.strictObject({
   patientDataNotEncrypted: SummaryConnections,
   /** Connections that count as carrying patient data whose encryption is not known. */
   patientDataEncryptionNotKnown: SummaryConnections,
+  /** Switched-off connections the two lists and the Encryption layer's count leave out. */
+  switchedOff: z.strictObject({
+    patientDataNotEncrypted: Count,
+    patientDataEncryptionNotKnown: Count,
+    /** With or without patient data: left out of `layers.encryption.notKnown`. */
+    encryptionNotKnown: Count,
+  }),
   /** Channels whose links may be incomplete (routes in code, or a target held in a variable). */
   linksMayBeIncomplete: z.strictObject({
     count: Count,
@@ -479,6 +552,8 @@ export const TopologyMapSchema = z.strictObject({
   engine: z.strictObject({ id: Id, name: Name }),
   /** When the inventory was last stored; null: none yet, and every list is empty. */
   asOf: IsoTime.nullable(),
+  /** True: `asOf` is older than TOPOLOGY_LIMITS.stalePasses inventory passes, or null. */
+  stale: z.boolean(),
   /** The object the answer starts from and how far it goes; null: the whole engine. */
   start: z.strictObject({ object: ObjectId, depth: Count }).nullable(),
   /** One entry per layer asked for. */
@@ -499,7 +574,7 @@ export const TopologyMapSchema = z.strictObject({
 });
 export type TopologyMap = z.infer<typeof TopologyMapSchema>;
 
-/** What both readers may ask: GET /orgs/:orgId/engines/:engineId/topology. */
+/** What both readers may ask: GET /orgs/:orgId/topology/engines/:engineId. */
 export const TopologyMapQuerySchema = z.strictObject({
   /** An object id of the map (`channel:…`, `group:…`, `place:…`); none: the whole engine. */
   start: ObjectId.optional(),
@@ -535,13 +610,26 @@ export function topologyLayersOf(text: string | undefined): TopologyLayer[] | nu
 /**
  * The connections of an answer that count as carrying patient data and have no encryption,
  * and those whose encryption is not known: the one rule of the summary, for the page too.
+ * `whenOn`: what it would be were the connection not switched off.
  */
 export function topologyPatientDataExposure(
-  connection: Pick<TopologyConnection, 'facts'>,
+  connection: Pick<TopologyConnection, 'facts'> & { active?: boolean | null },
+  whenOn = false,
 ): 'not_encrypted' | 'not_known' | 'none' {
   const { encryption, patientData } = connection.facts;
   if (encryption === undefined || patientData === undefined) return 'none';
   if (!patientData.countsAsPatientData) return 'none';
+  // Switched off: in neither list, as the compliance checks leave it out.
+  if (connection.active === false && !whenOn) return 'none';
   if (encryption.state === 'not_encrypted') return 'not_encrypted';
   return encryption.state === 'not_known' ? 'not_known' : 'none';
+}
+
+/** True: the settings name this alias and no stored certificate of the engine has it. */
+export function topologyCertificateNotFound(certificate: TopologyCertificate): boolean {
+  return (
+    certificate.certificateId === null &&
+    certificate.fingerprintSha256 === null &&
+    certificate.alias !== null
+  );
 }

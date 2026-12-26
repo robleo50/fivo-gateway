@@ -143,6 +143,13 @@ export const engineConfigSchema = z.strictObject({
    */
   certificate_alias_facts: z.boolean().optional(),
   /**
+   * M34 T2 (connection-security-facts): each connector of the inventory sync carries its
+   * security settings (`security` of the facts). Absent means off, as above: the hub sends it
+   * only to a gateway at the release that knows it (`connection_security_facts` in
+   * gateway-labels.ts).
+   */
+  connection_security_facts: z.boolean().optional(),
+  /**
    * M30 L3: the connection profile of the engine's own database (engine-database.ts). Absent
    * means none, as above: the hub sends it only to a gateway at the release that knows it
    * (`engine_database` in gateway-labels.ts).

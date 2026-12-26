@@ -11,6 +11,7 @@
  * without a column, or in a column without being checked.
  */
 import { z } from 'zod';
+import { connectorSecuritySchema } from './connection-security';
 
 /**
  * A field's type: a number is text of at most that many characters; `time` is epoch
@@ -258,6 +259,13 @@ const connectorSchema = rowSchema(CONNECTOR_SPEC, {
    * and when its TLS settings could not be read. Nothing else of the TLS settings is sent.
    */
   server_certificate_alias: z.string().min(1).max(255).nullable().optional(),
+  /**
+   * M34 T2 (0165): what the connector's settings say about encryption, the alias it presents,
+   * the aliases it trusts and whether a listener asks for a client certificate. Left out
+   * ("not reported") by a gateway whose config has no `connection_security_facts`: the hub
+   * then stores nothing for the connector. Nothing else of the settings is sent.
+   */
+  security: connectorSecuritySchema.optional(),
 });
 export type ConnectorFacts = z.infer<typeof connectorSchema>;
 

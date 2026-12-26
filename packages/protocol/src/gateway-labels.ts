@@ -178,15 +178,24 @@ export const GATEWAY_FEATURE_MINIMUMS = [
    * it the hub leaves the switch out of the config, sends no rule set and no lineage read.
    */
   { feature: 'engine_plugin', version: '0.1.47' },
+  /**
+   * M34 T2 (connection-security-facts): knows the config switch `connection_security_facts`
+   * and sends `security` with each connector of the inventory sync: gateway-v0.1.52, the
+   * release the M34 gate of T2 to T4 publishes (the newest public tag before it is
+   * gateway-v0.1.51, read on 2026-12-26). Below it the hub leaves the switch out of the
+   * config, whose strict schema would refuse it.
+   */
+  { feature: 'connection_security_facts', version: '0.1.52' },
 ] as const satisfies readonly { feature: string; version: string }[];
 
 /**
  * Features whose minimum is a placeholder until their release is published. They are in
  * the list above, so the hub can ask for them by name, but they are kept out of the
  * `below_minimum` label: a version no gateway has would label every linked gateway.
- * None today: the M29 gate of C3c and C4 gave `cert_alias_facts` and `cert_by_hand` their
- * number, and the M30 gate of L3 and L4a gave `engine_database` and `safe_view` theirs, and the M32
- * gate gave `engine_plugin` its number.
+ * Empty today: the M29 gate of C3c and C4 gave `cert_alias_facts` and `cert_by_hand` their
+ * number, the M30 gate of L3 and L4a gave `engine_database` and `safe_view` theirs, the M32
+ * gate gave `engine_plugin` its number, and the M34 gate of T2 to T4 gave
+ * `connection_security_facts` its number.
  */
 export const GATEWAY_FEATURES_NOT_RELEASED: readonly string[] = [];
 

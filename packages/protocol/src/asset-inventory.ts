@@ -10,6 +10,11 @@
  * proposal's rationale; the route answers for people carry both.
  */
 import { z } from 'zod';
+import {
+  CONNECTION_ENCRYPTION_BASES,
+  CONNECTION_ENCRYPTION_STATES,
+  CONNECTION_SETTING_WORDS,
+} from './connection-security';
 import { ENGINE_VERSION_SUPPORT } from './supported-engine-versions';
 
 const Uuid = z.uuid();
@@ -127,10 +132,23 @@ export const FlowEdgeSchema = z.strictObject({
   /** The outcome of the connector's last TLS probe (CC2), or null when it was not probed. */
   tlsProbe: z.string().max(32).nullable(),
   probedAt: IsoTime.nullable(),
+  /**
+   * M34 T2 (D-271): whether the connection counts as encrypted, what that rests on (a probe
+   * that answered, else the connector's settings, else nothing) and what the settings say
+   * (`absent`: the gateway sent none). A probe and a setting that differ are both here:
+   * `tlsProbe` and `encryptionSetting`. Left out only by an answer built before M34 T2.
+   */
+  encryption: z.enum(CONNECTION_ENCRYPTION_STATES).optional(),
+  encryptionBasis: z.enum(CONNECTION_ENCRYPTION_BASES).optional(),
+  encryptionSetting: z.enum(CONNECTION_SETTING_WORDS).optional(),
 });
 export type FlowEdge = z.infer<typeof FlowEdgeSchema>;
 
-/** A channel that counts as PHI with an outbound edge whose last probe found no TLS. */
+/**
+ * A channel that counts as PHI with an outbound edge that counts as not encrypted: its last
+ * probe found no TLS, or (M34 T2) no probe answered and its settings say plain text. `basis`
+ * says which; a setting is not proof.
+ */
 export const FlowPlaintextExitSchema = z.strictObject({
   engineId: Id,
   channelRowId: Id,
@@ -138,6 +156,8 @@ export const FlowPlaintextExitSchema = z.strictObject({
   classification: z.enum(ASSET_CLASSIFICATIONS),
   setByPerson: z.boolean(),
   to: z.string().max(400),
+  /** Left out only by an answer built before M34 T2: then it was a probe. */
+  basis: z.enum(['probe', 'setting']).optional(),
 });
 export type FlowPlaintextExit = z.infer<typeof FlowPlaintextExitSchema>;
 
