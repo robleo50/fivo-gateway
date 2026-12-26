@@ -80,6 +80,9 @@ export * from './asset-inventory';
 export * from './channel-links';
 export * from './channel-changes';
 export * from './address-changes';
+// M34 T3: the answer of the Topology map, and a made-up example of it for tests.
+export * from './topology';
+export * from './topology-example';
 // M17 F10: partners, channel contexts, suggestions and proposals.
 export * from './channel-context';
 // M14 CC8: the evidence pack (the document, its statement, caps and route shapes).

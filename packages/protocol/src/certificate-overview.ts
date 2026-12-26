@@ -12,11 +12,22 @@ import { CERTIFICATE_OWNERSHIPS, CERTIFICATE_SOURCES } from './certificates';
 
 const DAY_MS = 86_400_000;
 
-/** What a certificate's renewal cell says, in the order the rule tries them (design.md). */
+/**
+ * What a certificate's renewal cell says, in the order the rule tries them (design.md).
+ *
+ * M34 T1 (openspec/changes/certificates-page-clear-rows): the word `needs_approval` is gone.
+ * It was said for "used, own, self-signed, not automatic" when nothing waited for an approval.
+ * That case now says `start_renewal` inside the warning days and `not_automatic` before them.
+ * A renewal that waits for a person is `open` with the status `prepared`, as before.
+ * `own_copy` is new. `fivo_certificate_overview` never answered a renewal word.
+ */
 export const CERT_RENEWAL_WORDS = [
   /** An open renewal: the cell shows its state. */
   'open',
   'not_used',
+  /** Trusted, and an own certificate of the same organization on an engine the caller reads. */
+  'own_copy',
+  /** Any other trusted certificate. */
   'partner',
   /** Own, issued by another certificate: a person replaces it. */
   'by_hand_ca',
@@ -24,7 +35,10 @@ export const CERT_RENEWAL_WORDS = [
   'by_hand',
   'on_hold',
   'automatic',
-  'needs_approval',
+  /** Not automatic, inside its warning days: a person starts the renewal. */
+  'start_renewal',
+  /** Not automatic, before its warning days: nothing to do yet. */
+  'not_automatic',
 ] as const;
 export type CertRenewalWord = (typeof CERT_RENEWAL_WORDS)[number];
 
@@ -107,7 +121,8 @@ export interface CertificateCounts {
 
 /**
  * The counts of a list of rows. A certificate an engine holds in two stores (one
- * fingerprint) is two rows and one certificate in every count of use and expiry, as the
+ * fingerprint) is one certificate in every count of use and expiry (and one row of the page's
+ * answer, so there `certificates` is the number of rows), as the
  * cert_expiry alert counts it: in use when one of its rows is, ending when its first row does.
  */
 export function certificateCounts(
@@ -148,6 +163,9 @@ export function certificateCounts(
 
 /** The most certificates one answer of the route holds; `truncated` says there are more. */
 export const ORG_CERTIFICATES_MAX = 1000;
+
+/** The most stored rows one row of the answer names (one per store; a store may repeat). */
+export const ORG_CERTIFICATE_STORES_MAX = 20;
 
 export const OrgCertificatesQuerySchema = z.strictObject({
   /** One engine; without it, every engine the caller reads. */
@@ -199,6 +217,30 @@ export const OrgCertificateSchema = z.strictObject({
     status: z.enum(CERT_RENEWAL_STATUSES).nullable(),
   }),
   nextStep: z.enum(CERT_NEXT_STEPS),
+  /**
+   * M34 T1: every stored row of this engine and fingerprint, this row's own first. A
+   * certificate an engine holds in two stores is one row here; an address that names the id
+   * of any of them opens it.
+   */
+  stores: z
+    .array(
+      z.strictObject({
+        id: z.string(),
+        source: z.enum(CERTIFICATE_SOURCES),
+        alias: z.string(),
+      }),
+    )
+    .min(1)
+    .max(ORG_CERTIFICATE_STORES_MAX),
+  /** Expired and used by no channel: the page folds these into one line with their number. */
+  folded: z.boolean(),
+  /**
+   * Set when the word is `own_copy`: the own certificate it is a copy of. Only ever an engine
+   * the caller reads; null says nothing about any other engine.
+   */
+  copyOf: z
+    .strictObject({ engineId: z.string(), engineName: z.string(), alias: z.string() })
+    .nullable(),
 });
 export type OrgCertificate = z.infer<typeof OrgCertificateSchema>;
 
@@ -209,9 +251,12 @@ export const OrgCertificatesResponseSchema = z.strictObject({
   engines: z.array(
     z.strictObject({ id: z.string(), name: z.string(), facilityId: z.string().nullable() }),
   ),
-  /** Soonest expiry first, rows without a date last. */
+  /**
+   * One row per engine and fingerprint: those in use first, then the soonest expiry, rows
+   * without a date last. The order and the cut are the server's, made before the cap.
+   */
   certificates: z.array(OrgCertificateSchema).max(ORG_CERTIFICATES_MAX),
-  /** There are more than ORG_CERTIFICATES_MAX; the soonest are listed. */
+  /** There are more than ORG_CERTIFICATES_MAX; the first of that order are listed. */
   truncated: z.boolean(),
   /** Whether the Java trust store's public CAs are in the list. */
   publicCas: z.boolean(),

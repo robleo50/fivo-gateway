@@ -1,0 +1,550 @@
+/**
+ * M34 T3: a made-up answer of the Topology map, for tests of the web app and of the domain.
+ * Every name, id and address is invented (203.0.113.0/24 is a documentation range). It holds
+ * each kind of end, each state of each layer, a loop, a channel without a link and two
+ * connections between the same two channels.
+ */
+import type {
+  TopologyChangesFact,
+  TopologyEndSecurity,
+  TopologyFindingsFact,
+  TopologyMapResponse,
+  TopologyPatientDataFact,
+  TopologyPeopleFact,
+} from './topology';
+import { TOPOLOGY_CODE_ROUTING_NOTE, TOPOLOGY_LIKELY_NOTE } from './topology';
+
+const id = (n: number): string => `00000000-0000-7000-8000-${String(n).padStart(12, '0')}`;
+const channel = (n: number): string => `channel:${id(n)}`;
+
+const AT = '2026-12-26T12:00:00.000Z';
+const EARLIER = '2026-12-20T09:30:00.000Z';
+
+const carries: TopologyPatientDataFact = {
+  state: 'carries',
+  countsAsPatientData: true,
+  classification: 'phi',
+};
+const notSaid: TopologyPatientDataFact = {
+  state: 'not_known',
+  countsAsPatientData: true,
+  classification: null,
+};
+const doesNot: TopologyPatientDataFact = {
+  state: 'does_not_carry',
+  countsAsPatientData: false,
+  classification: 'no_phi',
+};
+const noFindings: TopologyFindingsFact = {
+  state: 'known',
+  open: 0,
+  excepted: 0,
+  highestSeverity: null,
+  findings: [],
+};
+const quiet: TopologyChangesFact = {
+  saves: { state: 'known', count: 0, lastAt: null },
+  addresses: { state: 'known', count: 0, newCount: 0, lastAt: null },
+};
+const nobody: TopologyPeopleFact = {
+  owner: null,
+  changedBy: { state: 'known', actors: [], count: 0, savesWithoutPerson: 0 },
+};
+const endNotKnown: TopologyEndSecurity = {
+  presents: { state: 'not_known' },
+  trusts: { state: 'not_known' },
+  clientCertificate: 'not_known',
+};
+const noAddressChange: TopologyChangesFact['addresses'] = {
+  state: 'known',
+  count: 0,
+  newCount: 0,
+  lastAt: null,
+};
+
+export const TOPOLOGY_EXAMPLE: TopologyMapResponse = {
+  serverTime: AT,
+  note: TOPOLOGY_CODE_ROUTING_NOTE,
+  likelyNote: TOPOLOGY_LIKELY_NOTE,
+  map: {
+    engine: { id: id(100), name: 'engine-north' },
+    asOf: AT,
+    start: null,
+    layers: {
+      encryption: { asOf: AT, passSeconds: 300, stale: false, notKnown: 3 },
+      patient_data: { asOf: AT, passSeconds: 300, stale: false, notKnown: 1 },
+      certificates: { asOf: EARLIER, passSeconds: 300, stale: true, notKnown: 5 },
+      findings: { asOf: AT, passSeconds: 3600, stale: false, notKnown: 0 },
+      changes: { asOf: AT, passSeconds: 300, stale: false, notKnown: 0 },
+      people: { asOf: AT, passSeconds: 300, stale: false, notKnown: 0 },
+    },
+    groups: [
+      { id: 'group:1', groupId: 'group-a', name: 'group-a', channelCount: 3 },
+      { id: 'group:2', groupId: 'group-b', name: 'group-b', channelCount: 1 },
+    ],
+    channels: [
+      {
+        id: channel(1),
+        channelRowId: id(1),
+        name: 'channel-1',
+        enabled: true,
+        group: 'group:2',
+        state: 'STARTED',
+        linksMayBeIncomplete: false,
+        depth: null,
+        connectionCount: 4,
+        facts: {
+          patientData: carries,
+          findings: noFindings,
+          changes: {
+            saves: { state: 'known', count: 2, lastAt: EARLIER },
+            addresses: noAddressChange,
+          },
+          people: {
+            owner: { userId: id(201), name: 'Made-up Owner' },
+            changedBy: {
+              state: 'known',
+              actors: [
+                {
+                  kind: 'agent',
+                  id: id(301),
+                  engineUserNumber: null,
+                  name: 'agent-one',
+                  saves: 1,
+                  lastAt: EARLIER,
+                },
+                {
+                  kind: 'engine_user',
+                  id: null,
+                  engineUserNumber: 4,
+                  name: 'made-up-user',
+                  saves: 1,
+                  lastAt: '2026-12-18T08:00:00.000Z',
+                },
+              ],
+              count: 2,
+              savesWithoutPerson: 0,
+            },
+          },
+        },
+      },
+      {
+        id: channel(2),
+        channelRowId: id(2),
+        name: 'channel-2',
+        enabled: true,
+        group: 'group:1',
+        state: 'STARTED',
+        linksMayBeIncomplete: true,
+        depth: null,
+        connectionCount: 4,
+        facts: {
+          patientData: carries,
+          findings: {
+            state: 'known',
+            open: 1,
+            excepted: 0,
+            highestSeverity: 'high',
+            findings: [
+              { id: id(401), checkId: 'tls.plaintext_phi', severity: 'high', state: 'open' },
+            ],
+          },
+          changes: {
+            saves: { state: 'known', count: 0, lastAt: null },
+            addresses: { state: 'known', count: 1, newCount: 1, lastAt: EARLIER },
+          },
+          people: nobody,
+        },
+      },
+      {
+        id: channel(3),
+        channelRowId: id(3),
+        name: 'channel-3',
+        enabled: false,
+        group: 'group:1',
+        state: 'STOPPED',
+        linksMayBeIncomplete: true,
+        depth: null,
+        connectionCount: 4,
+        facts: {
+          patientData: notSaid,
+          findings: noFindings,
+          changes: {
+            saves: { state: 'not_known' },
+            addresses: { state: 'not_known' },
+          },
+          people: { owner: null, changedBy: { state: 'not_known' } },
+        },
+      },
+      {
+        id: channel(4),
+        channelRowId: id(4),
+        name: 'channel-4',
+        enabled: true,
+        group: 'group:1',
+        state: null,
+        linksMayBeIncomplete: false,
+        depth: null,
+        connectionCount: 0,
+        facts: { patientData: doesNot, findings: noFindings, changes: quiet, people: nobody },
+      },
+    ],
+    places: [
+      {
+        id: `place:${id(12)}`,
+        kind: 'network',
+        scheme: 'tcp',
+        host: '203.0.113.10',
+        port: 6661,
+        hostShown: true,
+        visibility: 'not_visible_to_fivo',
+        depth: null,
+        connectionCount: 1,
+      },
+      {
+        id: `place:${id(13)}`,
+        kind: 'network',
+        scheme: 'https',
+        host: null,
+        port: 443,
+        hostShown: false,
+        visibility: 'not_visible_to_fivo',
+        depth: null,
+        connectionCount: 1,
+      },
+    ],
+    connections: [
+      {
+        id: `c:${id(10)}`,
+        from: { kind: 'unknown_sender' },
+        to: {
+          kind: 'channel',
+          object: channel(1),
+          connectorId: id(10),
+          metaDataId: 0,
+          connectorName: 'Source',
+          connectorEnabled: true,
+        },
+        rule: 'connector',
+        certainty: 'certain',
+        transport: 'TCP Listener',
+        active: true,
+        facts: {
+          encryption: { state: 'encrypted', restsOn: 'probe', at: AT },
+          patientData: carries,
+          certificates: {
+            sender: null,
+            receiver: {
+              presents: {
+                state: 'known',
+                certificates: [
+                  {
+                    certificateId: id(501),
+                    alias: 'lab-inbound',
+                    fingerprintSha256: 'ab'.repeat(32),
+                    notAfter: '2027-02-09T12:00:00.000Z',
+                    daysLeft: 45,
+                  },
+                ],
+                count: 1,
+              },
+              trusts: { state: 'not_known' },
+              clientCertificate: 'not_known',
+            },
+            daysLeft: 45,
+          },
+          findings: noFindings,
+          changes: {
+            saves: { state: 'known', count: 2, lastAt: EARLIER },
+            addresses: noAddressChange,
+          },
+        },
+      },
+      {
+        id: `c:${id(11)}:${id(20)}`,
+        from: {
+          kind: 'channel',
+          object: channel(1),
+          connectorId: id(11),
+          metaDataId: 1,
+          connectorName: 'To channel-2',
+          connectorEnabled: true,
+        },
+        to: {
+          kind: 'channel',
+          object: channel(2),
+          connectorId: id(20),
+          metaDataId: 0,
+          connectorName: 'Source',
+          connectorEnabled: true,
+        },
+        rule: 'channel_writer',
+        certainty: 'certain',
+        transport: 'Channel Writer',
+        active: true,
+        facts: {
+          encryption: { state: 'not_applicable', restsOn: 'nothing', at: null },
+          patientData: carries,
+          certificates: { sender: endNotKnown, receiver: endNotKnown, daysLeft: null },
+          findings: noFindings,
+          changes: {
+            saves: { state: 'known', count: 2, lastAt: EARLIER },
+            addresses: noAddressChange,
+          },
+        },
+      },
+      {
+        // The loop: channel-2 routes back to channel-1.
+        id: `c:${id(21)}:${id(10)}`,
+        from: {
+          kind: 'channel',
+          object: channel(2),
+          connectorId: id(21),
+          metaDataId: 1,
+          connectorName: 'Back to channel-1',
+          connectorEnabled: true,
+        },
+        to: {
+          kind: 'channel',
+          object: channel(1),
+          connectorId: id(10),
+          metaDataId: 0,
+          connectorName: 'Source',
+          connectorEnabled: true,
+        },
+        rule: 'port',
+        certainty: 'likely',
+        transport: 'TCP Sender',
+        active: true,
+        facts: {
+          encryption: { state: 'not_known', restsOn: 'nothing', at: null },
+          patientData: carries,
+          certificates: { sender: endNotKnown, receiver: endNotKnown, daysLeft: null },
+          findings: noFindings,
+          changes: quiet,
+        },
+      },
+      {
+        // The second connection between the same two channels.
+        id: `c:${id(14)}:${id(20)}`,
+        from: {
+          kind: 'channel',
+          object: channel(1),
+          connectorId: id(14),
+          metaDataId: 2,
+          connectorName: 'Copy to channel-2',
+          connectorEnabled: false,
+        },
+        to: {
+          kind: 'channel',
+          object: channel(2),
+          connectorId: id(20),
+          metaDataId: 0,
+          connectorName: 'Source',
+          connectorEnabled: true,
+        },
+        rule: 'channel_writer',
+        certainty: 'certain',
+        transport: 'Channel Writer',
+        active: false,
+        facts: {
+          encryption: { state: 'not_applicable', restsOn: 'nothing', at: null },
+          patientData: carries,
+          certificates: { sender: endNotKnown, receiver: endNotKnown, daysLeft: null },
+          findings: noFindings,
+          changes: {
+            saves: { state: 'known', count: 2, lastAt: EARLIER },
+            addresses: noAddressChange,
+          },
+        },
+      },
+      {
+        id: `c:${id(12)}`,
+        from: {
+          kind: 'channel',
+          object: channel(2),
+          connectorId: id(12),
+          metaDataId: 2,
+          connectorName: 'To the lab',
+          connectorEnabled: true,
+        },
+        to: { kind: 'place', object: `place:${id(12)}` },
+        rule: 'connector',
+        certainty: 'certain',
+        transport: 'TCP Sender',
+        active: true,
+        facts: {
+          encryption: { state: 'not_encrypted', restsOn: 'probe', at: AT },
+          patientData: carries,
+          certificates: { sender: endNotKnown, receiver: null, daysLeft: null },
+          findings: {
+            state: 'known',
+            open: 1,
+            excepted: 0,
+            highestSeverity: 'high',
+            findings: [
+              { id: id(401), checkId: 'tls.plaintext_phi', severity: 'high', state: 'open' },
+            ],
+          },
+          changes: {
+            saves: { state: 'known', count: 0, lastAt: null },
+            addresses: { state: 'known', count: 1, newCount: 1, lastAt: EARLIER },
+          },
+        },
+      },
+      {
+        id: `c:${id(13)}`,
+        from: {
+          kind: 'channel',
+          object: channel(3),
+          connectorId: id(13),
+          metaDataId: 1,
+          connectorName: 'To the portal',
+          connectorEnabled: true,
+        },
+        to: { kind: 'place', object: `place:${id(13)}` },
+        rule: 'connector',
+        certainty: 'certain',
+        transport: 'HTTP Sender',
+        active: false,
+        facts: {
+          encryption: { state: 'not_known', restsOn: 'nothing', at: null },
+          patientData: notSaid,
+          certificates: { sender: endNotKnown, receiver: null, daysLeft: null },
+          findings: noFindings,
+          changes: { saves: { state: 'not_known' }, addresses: { state: 'not_known' } },
+        },
+      },
+      {
+        id: `c:${id(15)}:${id(90)}`,
+        from: {
+          kind: 'channel',
+          object: channel(3),
+          connectorId: id(15),
+          metaDataId: 2,
+          connectorName: 'To engine-south',
+          connectorEnabled: true,
+        },
+        to: {
+          kind: 'other_engine',
+          engineId: id(101),
+          engineName: 'engine-south',
+          channelRowId: id(9),
+          channelName: 'channel-9',
+          connectorId: id(90),
+          metaDataId: 0,
+          connectorName: 'Source',
+          connectorEnabled: true,
+        },
+        rule: 'engine_address',
+        certainty: 'likely',
+        transport: 'TCP Sender',
+        active: false,
+        facts: {
+          encryption: { state: 'not_known', restsOn: 'nothing', at: null },
+          patientData: notSaid,
+          certificates: { sender: endNotKnown, receiver: endNotKnown, daysLeft: null },
+          findings: noFindings,
+          changes: { saves: { state: 'not_known' }, addresses: { state: 'not_known' } },
+        },
+      },
+      {
+        id: `c:${id(16)}`,
+        from: {
+          kind: 'channel',
+          object: channel(3),
+          connectorId: id(16),
+          metaDataId: 3,
+          connectorName: 'To another facility',
+          connectorEnabled: true,
+        },
+        to: { kind: 'out_of_reach' },
+        rule: 'engine_address',
+        certainty: 'likely',
+        transport: 'TCP Sender',
+        active: false,
+        facts: {
+          encryption: { state: 'encrypted', restsOn: 'setting', at: AT },
+          patientData: notSaid,
+          certificates: { sender: endNotKnown, receiver: null, daysLeft: null },
+          findings: noFindings,
+          changes: { saves: { state: 'not_known' }, addresses: { state: 'not_known' } },
+        },
+      },
+      {
+        id: `c:${id(17)}`,
+        from: {
+          kind: 'channel',
+          object: channel(3),
+          connectorId: id(17),
+          metaDataId: 4,
+          connectorName: 'Route by variable',
+          connectorEnabled: true,
+        },
+        to: { kind: 'unresolved', reason: 'variable_target', target: '${routeTo}' },
+        rule: 'channel_writer',
+        certainty: 'certain',
+        transport: 'Channel Writer',
+        active: false,
+        facts: {
+          encryption: { state: 'not_applicable', restsOn: 'nothing', at: null },
+          patientData: notSaid,
+          certificates: { sender: endNotKnown, receiver: null, daysLeft: null },
+          findings: noFindings,
+          changes: { saves: { state: 'not_known' }, addresses: { state: 'not_known' } },
+        },
+      },
+    ],
+    summary: {
+      channels: 4,
+      connections: 9,
+      places: 2,
+      patientDataNotEncrypted: {
+        count: 1,
+        connections: [
+          {
+            connectionId: `c:${id(12)}`,
+            channelRowId: id(2),
+            channelName: 'channel-2',
+            metaDataId: 2,
+            connectorName: 'To the lab',
+          },
+        ],
+      },
+      patientDataEncryptionNotKnown: {
+        count: 3,
+        connections: [
+          {
+            connectionId: `c:${id(21)}:${id(10)}`,
+            channelRowId: id(2),
+            channelName: 'channel-2',
+            metaDataId: 1,
+            connectorName: 'Back to channel-1',
+          },
+          {
+            connectionId: `c:${id(13)}`,
+            channelRowId: id(3),
+            channelName: 'channel-3',
+            metaDataId: 1,
+            connectorName: 'To the portal',
+          },
+          {
+            connectionId: `c:${id(15)}:${id(90)}`,
+            channelRowId: id(3),
+            channelName: 'channel-3',
+            metaDataId: 2,
+            connectorName: 'To engine-south',
+          },
+        ],
+      },
+      linksMayBeIncomplete: {
+        count: 2,
+        channels: [
+          { channelRowId: id(2), channelName: 'channel-2' },
+          { channelRowId: id(3), channelName: 'channel-3' },
+        ],
+      },
+    },
+    cut: { reasons: [], channels: 0, connections: 0, places: 0 },
+  },
+};

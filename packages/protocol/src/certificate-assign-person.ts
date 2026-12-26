@@ -201,9 +201,42 @@ export const CertAssignmentEngineSchema = z.strictObject({
 });
 export type CertAssignmentEngine = z.infer<typeof CertAssignmentEngineSchema>;
 
+/**
+ * M34 T1 (openspec/changes/certificates-page-clear-rows): where an assignment of the list
+ * stands today. At most one per connector is `current`.
+ *   open        still under way.
+ *   ended       ended without the certificate in place (failed, rolled back, saved only).
+ *   current     the newest installed one of its connector, and the certificate stored as
+ *               assigned for that connector (0143) is the one it set.
+ *   history     installed, and a newer installed one of the same connector followed.
+ *   not_known   the newest installed one, but Fivo holds no stored fact of what the connector
+ *               is set to (a sender, an older gateway, an alias with no stored certificate).
+ *   outside     the newest installed one, but the stored fact names another certificate, or
+ *               none: it was set outside Fivo.
+ */
+export const CERT_ASSIGNMENT_STANDINGS = [
+  'open',
+  'ended',
+  'current',
+  'history',
+  'not_known',
+  'outside',
+] as const;
+export type CertAssignmentStandingWord = (typeof CERT_ASSIGNMENT_STANDINGS)[number];
+
+export const CertAssignmentStandingSchema = z.strictObject({
+  assignmentId: Id,
+  standing: z.enum(CERT_ASSIGNMENT_STANDINGS),
+  /** With `outside`: the alias the connector is set to now; null when it is set to none. */
+  outsideAlias: z.string().nullable(),
+});
+export type CertAssignmentStanding = z.infer<typeof CertAssignmentStandingSchema>;
+
 export const OrgCertAssignmentsResponseSchema = z.strictObject({
   assignments: z.array(CertAssignmentSchema).max(200),
   engines: z.array(CertAssignmentEngineSchema).max(2000),
+  /** One per assignment of the list, in its order. */
+  standings: z.array(CertAssignmentStandingSchema).max(200),
 });
 export type OrgCertAssignmentsResponse = z.infer<typeof OrgCertAssignmentsResponseSchema>;
 
