@@ -291,12 +291,63 @@ export interface PluginCardAddress {
   source: 'first_rule_set' | 'admin';
   approved_by: PluginCardPerson | null;
   approved_at: string;
+  /**
+   * What a withdrawal's confirmation needs (D-265): the channels with a stored connector
+   * that connects to an address this approval covers now. `total` channels, of which
+   * `reported` are covered by no other live approval (a withdrawal gets each a finding at the
+   * next check), and at most PLUGIN_CARD_SENDING_NAMES_MAX of them by name, those first.
+   * Null when the reader may not see a connector's address.
+   */
+  sending: {
+    total: number;
+    reported: number;
+    channels: { id: string; name: string | null }[];
+  } | null;
+  /**
+   * True when another live approval covers the same host for an overlapping scope (every
+   * channel or the same one, every port or the same one). Null with `sending`.
+   */
+  other_approval: boolean | null;
 }
 
+/** An approval that was withdrawn: kept as history, never live again. */
+export interface PluginCardWithdrawnAddress {
+  id: string;
+  channel: { id: string; name: string | null } | null;
+  host: string | null;
+  port: number | null;
+  source: 'first_rule_set' | 'admin';
+  approved_by: PluginCardPerson | null;
+  approved_at: string;
+  withdrawn_by: PluginCardPerson | null;
+  withdrawn_at: string;
+}
+
+/** The most channel names one approval's `sending` carries. */
+export const PLUGIN_CARD_SENDING_NAMES_MAX = 10;
+/** The most withdrawn approvals one answer carries, newest first. */
+export const PLUGIN_CARD_WITHDRAWN_MAX = 200;
+
 export interface PluginCardAddressesResponse {
+  /** The live approvals: what the engine's rule sets approve. */
   addresses: PluginCardAddress[];
+  /** Withdrawn approvals, newest withdrawal first, at most PLUGIN_CARD_WITHDRAWN_MAX. */
+  withdrawn: PluginCardWithdrawnAddress[];
+  withdrawn_total: number;
   /** False: `host` is null on every row. */
   hosts_shown: boolean;
+}
+
+/** POST .../plugin/addresses/:addressId/withdraw. */
+export const WithdrawPluginAddressParamsSchema = z.object({
+  orgId: uuid,
+  engineId: uuid,
+  addressId: uuid,
+});
+
+export interface WithdrawPluginAddressResponse {
+  /** False: it was withdrawn already. */
+  withdrawn: boolean;
 }
 
 /** One row of GET .../plugin-confirmations, as the route answers it. */
