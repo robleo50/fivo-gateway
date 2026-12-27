@@ -242,6 +242,11 @@ export const RollbackChannelRequestSchema = z.strictObject({
   reason: z.string().trim().min(1).max(BACKUP_LIMITS.maxReasonChars),
   /** The customer's written change approval (D-51): required on an engine not classified test. */
   approvalRef: z.string().trim().min(1).max(160).optional(),
+  /**
+   * M35 F1: `map` when the Topology map asks. The rollback is then refused with
+   * `map_changes_off` on a customer engine whose switch "changes from the map" is off.
+   */
+  from: z.literal('map').optional(),
 });
 export type RollbackChannelRequest = z.infer<typeof RollbackChannelRequestSchema>;
 
@@ -253,4 +258,31 @@ export interface RollbackChannelResponse {
   /** A fixed code when failed (`revision_conflict`, ...); null otherwise. */
   reason: string | null;
   summary: string;
+}
+
+/**
+ * M35 F1: GET /orgs/:orgId/engines/:engineId/channels/:channelRowId/backups/compare
+ * ?before=<backup id>&after=<backup id> (admin or approver). Two stored backups of one
+ * channel, compared: the places that differ and counts, never any part of a definition.
+ */
+export const CompareChannelBackupsQuerySchema = z.strictObject({ before: uuid, after: uuid });
+export type CompareChannelBackupsQuery = z.infer<typeof CompareChannelBackupsQuerySchema>;
+
+/** One place where two backups differ: where, never what. */
+export interface ChannelBackupComparisonPlace {
+  /** A setting's name, a script's location or a path of keys and positions. Never a value. */
+  place: string;
+  kind: 'setting' | 'code' | 'other';
+  change: 'added' | 'removed' | 'changed';
+  linesAdded?: number;
+  linesRemoved?: number;
+}
+export interface CompareChannelBackupsResponse {
+  before: ChannelBackupItem;
+  after: ChannelBackupItem;
+  identical: boolean;
+  /** How many places differ, whatever `places` was cut to. */
+  placeCount: number;
+  places: ChannelBackupComparisonPlace[];
+  truncated: boolean;
 }

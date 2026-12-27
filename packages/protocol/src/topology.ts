@@ -1,7 +1,7 @@
 /**
  * M34 T3: the answer of the Topology map (openspec/changes/topology-map/design.md, "One
  * answer, two readers"; D-268). One engine as objects (channels, connections, outside places,
- * channel groups) with the facts of six layers. The route for people and the tool
+ * channel groups) with the facts of its layers. The route for people and the tool
  * `fivo_topology_map` give the same `TopologyMap`.
  *
  * Rules every reader of this contract may rest on:
@@ -37,7 +37,10 @@ const ObjectId = z.string().min(1).max(300);
 // Layers, limits, fixed words
 // ---------------------------------------------------------------------------------------
 
-/** The six layers of this change, in the order of the design's table. */
+/**
+ * The layers, in the order of the design's table: the six of M34, then Backups (M35 F1,
+ * openspec/changes/topology-backups).
+ */
 export const TOPOLOGY_LAYERS = [
   'encryption',
   'patient_data',
@@ -45,6 +48,7 @@ export const TOPOLOGY_LAYERS = [
   'findings',
   'changes',
   'people',
+  'backups',
 ] as const;
 export type TopologyLayer = (typeof TOPOLOGY_LAYERS)[number];
 
@@ -111,6 +115,10 @@ export const TOPOLOGY_CONNECTION_RULES = [
   'engine_address',
 ] as const;
 export type TopologyConnectionRule = (typeof TOPOLOGY_CONNECTION_RULES)[number];
+
+/** The two ends of a connection. */
+export const TOPOLOGY_END_SIDES = ['sender', 'receiver'] as const;
+export type TopologyEndSide = (typeof TOPOLOGY_END_SIDES)[number];
 
 /** `likely`: the settings of both ends point at the same place; no message was seen. */
 export const TOPOLOGY_CERTAINTIES = ['certain', 'likely'] as const;
@@ -337,6 +345,66 @@ export const TopologyPeopleFactSchema = z.strictObject({
 });
 export type TopologyPeopleFact = z.infer<typeof TopologyPeopleFactSchema>;
 
+/** The four things the layer Backups says of a channel. */
+export const TOPOLOGY_BACKUP_STATES = ['current', 'changed', 'none', 'not_known'] as const;
+export type TopologyBackupState = (typeof TOPOLOGY_BACKUP_STATES)[number];
+
+/**
+ * Layer Backups, on a channel (M35 F1). Fivo holds the revision of the channel as the
+ * inventory last read it, and the revision of each stored backup.
+ *   `current`    a backup of the channel's present revision is stored;
+ *   `changed`    the newest backup is of another revision: the channel changed since;
+ *   `none`       no backup of the channel is stored;
+ *   `not_known`  Fivo holds no revision of the channel, or none of its newest backup, so it
+ *                cannot say. Counted in `layers.backups.notKnown`, never as backed up.
+ * Times and revisions only: nothing of a definition.
+ */
+export const TopologyBackupsFactSchema = z.discriminatedUnion('state', [
+  z.strictObject({
+    state: z.literal('current'),
+    /** When the newest backup of the present revision was made. */
+    lastAt: IsoTime,
+    revision: Count,
+  }),
+  z.strictObject({
+    state: z.literal('changed'),
+    /** When the newest backup was made, and the revision it holds. */
+    lastAt: IsoTime,
+    revision: Count,
+    /** The channel's revision now. */
+    channelRevision: Count,
+  }),
+  z.strictObject({ state: z.literal('none') }),
+  z.strictObject({
+    state: z.literal('not_known'),
+    /** When the newest backup was made; null: none is stored. */
+    lastAt: IsoTime.nullable(),
+  }),
+]);
+export type TopologyBackupsFact = z.infer<typeof TopologyBackupsFactSchema>;
+
+/**
+ * The switch "changes from the map" of the engine (M35 F1, migration 0170). A test engine
+ * has none: changes are allowed. A customer engine is off until an operator-level admin
+ * turns it on. Backing up and comparing never depend on it.
+ */
+export const EngineMapChangesSchema = z.strictObject({
+  /** False: an engine classified `test`. True: every other engine. */
+  customerEngine: z.boolean(),
+  /** True: a person who may change the engine may do so from the map. */
+  allowed: z.boolean(),
+  /** When the switch was last turned; null: never, or a test engine. */
+  changedAt: IsoTime.nullable(),
+});
+export type EngineMapChanges = z.infer<typeof EngineMapChangesSchema>;
+
+/** PUT /orgs/:orgId/engines/:engineId/map-changes (an operator-level admin). */
+export const EngineMapChangesRequestSchema = z.strictObject({ enabled: z.boolean() });
+export type EngineMapChangesRequest = z.infer<typeof EngineMapChangesRequestSchema>;
+export interface EngineMapChangesResponse {
+  mapChanges: EngineMapChanges;
+}
+
 // ---------------------------------------------------------------------------------------
 // Objects
 // ---------------------------------------------------------------------------------------
@@ -376,6 +444,7 @@ export const TopologyChannelSchema = z.strictObject({
     findings: TopologyFindingsFactSchema.optional(),
     changes: TopologyChangesFactSchema.optional(),
     people: TopologyPeopleFactSchema.optional(),
+    backups: TopologyBackupsFactSchema.optional(),
   }),
 });
 export type TopologyChannel = z.infer<typeof TopologyChannelSchema>;
@@ -448,8 +517,25 @@ export const TopologyConnectionSchema = z.strictObject({
   certainty: z.enum(TOPOLOGY_CERTAINTIES),
   /** The transport of the connector the connection was read from. */
   transport: Name.nullable(),
-  /** False: a channel or a connector of it is off. Null: not known. It stays on the map. */
+  /**
+   * False: switched off, which is: no end Fivo knows on the engines the caller reads is on
+   * (its channel or its connector is off). One end on: not switched off, and it counts.
+   * Null: not known. It stays on the map either way.
+   */
   active: z.boolean().nullable(),
+  /**
+   * The one end that is switched off while the other end is on or not known; null: none, or
+   * both are. Only ends on engines the caller reads: nothing is said of any other end.
+   * Absent in an answer of before this field.
+   */
+  offEnd: z.enum(TOPOLOGY_END_SIDES).nullable().optional(),
+  /**
+   * The ends that are not switched off whose own test or setting says "not encrypted", on a
+   * channel that counts as carrying patient data: the ends the compliance check
+   * `tls.plaintext_phi` opens a finding on. Given with the layers Encryption and Patient
+   * data only. Absent in an answer of before this field.
+   */
+  plainPatientDataEnds: z.array(z.enum(TOPOLOGY_END_SIDES)).max(2).optional(),
   facts: z.strictObject({
     encryption: TopologyEncryptionFactSchema.optional(),
     patientData: TopologyPatientDataFactSchema.optional(),
@@ -530,8 +616,9 @@ const SummaryConnections = z.strictObject({
 /**
  * Over the whole engine as the caller reads it, whatever the answer was cut to. The two lists
  * and the Encryption layer's `notKnown` leave out a connection that is switched off (`active`
- * false: a channel or a connector of it is off), as the compliance checks do; `switchedOff`
- * gives their numbers apart. A connection whose `active` is not known stays in.
+ * false: no end Fivo knows on the engines the caller reads is on); `switchedOff` gives their
+ * numbers apart. A connection with one end on counts, as the compliance checks count that
+ * end, and one whose `active` is not known stays in.
  */
 export const TopologySummarySchema = z.strictObject({
   channels: Count,
@@ -584,6 +671,8 @@ export type TopologyCut = z.infer<typeof TopologyCutSchema>;
 
 export const TopologyMapSchema = z.strictObject({
   engine: z.strictObject({ id: Id, name: Name }),
+  /** The engine's switch "changes from the map", whatever layers were asked for. */
+  mapChanges: EngineMapChangesSchema,
   /** When the inventory was last stored; null: none yet, and every list is empty. */
   asOf: IsoTime.nullable(),
   /** True: `asOf` is older than TOPOLOGY_LIMITS.stalePasses inventory passes, or null. */
@@ -598,6 +687,7 @@ export const TopologyMapSchema = z.strictObject({
     findings: TopologyLayerInfoSchema.optional(),
     changes: TopologyLayerInfoSchema.optional(),
     people: TopologyLayerInfoSchema.optional(),
+    backups: TopologyLayerInfoSchema.optional(),
   }),
   groups: z.array(TopologyGroupSchema),
   channels: z.array(TopologyChannelSchema),
@@ -613,7 +703,7 @@ export const TopologyMapQuerySchema = z.strictObject({
   /** An object id of the map (`channel:…`, `group:…`, `place:…`); none: the whole engine. */
   start: ObjectId.optional(),
   depth: z.coerce.number().int().min(0).max(TOPOLOGY_LIMITS.maxDepth).optional(),
-  /** Layer names with commas between; none: all six. */
+  /** Layer names with commas between; none: all of them. */
   layers: z
     .string()
     .max(120)
@@ -633,7 +723,7 @@ export const TopologyMapResponseSchema = z.strictObject({
 });
 export type TopologyMapResponse = z.infer<typeof TopologyMapResponseSchema>;
 
-/** The layers of a `layers` query text; null: a name is not a layer. None given: all six. */
+/** The layers of a `layers` query text; null: a name is not a layer. None given: all of them. */
 export function topologyLayersOf(text: string | undefined): TopologyLayer[] | null {
   if (text === undefined) return [...TOPOLOGY_LAYERS];
   const asked = text.split(',');
@@ -645,18 +735,58 @@ export function topologyLayersOf(text: string | undefined): TopologyLayer[] | nu
  * The connections of an answer that count as carrying patient data and have no encryption,
  * and those whose encryption is not known: the one rule of the summary, for the page too.
  * `whenOn`: what it would be were the connection not switched off.
+ *
+ * Not encrypted is decided end by end (`plainPatientDataEnds`), as the compliance check
+ * `tls.plaintext_phi` decides it, so the map's number and the findings cannot disagree: an
+ * end that is on, says "not encrypted" and is on a channel that counts as patient data. An
+ * answer without that field is decided by the connection's own state.
  */
 export function topologyPatientDataExposure(
-  connection: Pick<TopologyConnection, 'facts'> & { active?: boolean | null },
+  connection: Pick<TopologyConnection, 'facts'> & {
+    active?: boolean | null;
+    plainPatientDataEnds?: readonly TopologyEndSide[] | undefined;
+  },
   whenOn = false,
 ): 'not_encrypted' | 'not_known' | 'none' {
   const { encryption, patientData } = connection.facts;
   if (encryption === undefined || patientData === undefined) return 'none';
-  if (!patientData.countsAsPatientData) return 'none';
-  // Switched off: in neither list, as the compliance checks leave it out.
+  // Switched off (no known end is on): in neither list, as the compliance checks leave it out.
   if (connection.active === false && !whenOn) return 'none';
-  if (encryption.state === 'not_encrypted') return 'not_encrypted';
+  const plain = connection.plainPatientDataEnds;
+  if (plain === undefined) {
+    if (!patientData.countsAsPatientData) return 'none';
+    if (encryption.state === 'not_encrypted') return 'not_encrypted';
+  } else if (plain.length > 0) {
+    return 'not_encrypted';
+  }
+  if (!patientData.countsAsPatientData) return 'none';
   return encryption.state === 'not_known' ? 'not_known' : 'none';
+}
+
+/**
+ * What a switched-off end means, in plain words; null: no end is off alone. The one text of
+ * the panel, the list and the tool's readers.
+ */
+export function topologyOffEndWords(
+  connection: Pick<TopologyConnection, 'facts'> & {
+    offEnd?: TopologyEndSide | null | undefined;
+    plainPatientDataEnds?: readonly TopologyEndSide[] | undefined;
+  },
+): string | null {
+  const off = connection.offEnd ?? null;
+  if (off === null) return null;
+  const on = off === 'receiver' ? 'sender' : 'receiver';
+  const verb = on === 'sender' ? 'would send' : 'would receive';
+  const state = connection.facts.encryption?.state;
+  const what =
+    (connection.plainPatientDataEnds ?? []).includes(on) || state === 'not_encrypted'
+      ? `${verb} without encryption`
+      : state === 'encrypted'
+        ? `${verb} with encryption`
+        : state === 'not_known'
+          ? `is still counted: Fivo does not know whether it is encrypted`
+          : 'is still counted';
+  return `The ${off} is switched off. The ${on} is on and ${what}.`;
 }
 
 /** True: the settings name this alias and no stored certificate of the engine has it. */

@@ -19,6 +19,8 @@ export const ACCESS_WHY = [
   'operator_staff',
   /** An operator admin switches content on for a test engine only (D-208). */
   'test_engines_only',
+  /** M35 F1: a test engine has no switch "changes from the map". */
+  'test_engine_no_switch',
   /** Needs the person's authenticator app (an engine that is not a test engine, M27 U9). */
   'second_factor_needed',
   /** A person with only auditor roles never opens messages. */
@@ -86,6 +88,18 @@ export interface AccessEngine {
   agentLevel: { level: AgentControlLevel; change: AccessMay };
   /** `switchOn` and `switchOff` differ: off is always allowed to whoever could switch on. */
   content: { on: boolean; switchOn: AccessMay; switchOff: AccessMay };
+  /**
+   * M35 F1: the switch "changes from the map". A test engine needs none: `on` is true there
+   * and `change.may` is false for everybody (the page draws no control). `changedAt` and
+   * `changedBy` say the last turn; `changedBy` is the person's name, or null when it was
+   * never turned or the reader may not see that person.
+   */
+  mapChanges: {
+    on: boolean;
+    changedAt: string | null;
+    changedBy: string | null;
+    change: AccessMay;
+  };
 }
 
 /** GET /orgs/:orgId/access/engines: engines that are not retired, by name. */

@@ -12,6 +12,7 @@
 import { z } from 'zod';
 import {
   TOPOLOGY_CERTAINTIES,
+  TOPOLOGY_END_SIDES,
   TOPOLOGY_ENCRYPTION_RESTS_ON,
   TOPOLOGY_ENCRYPTION_STATES,
   TOPOLOGY_UNRESOLVED_REASONS,
@@ -88,6 +89,8 @@ export type ConnectionCertificateUse = (typeof CONNECTION_CERTIFICATE_USES)[numb
 export const CONNECTION_LOOK_AHEAD_NOTE =
   'This comes from the stored end dates of the certificates. A connection could stop when a ' +
   'certificate it presents has ended; the other side may still accept an ended certificate. ' +
+  'A connection with one end switched off still counts when the certificate is not that of ' +
+  'the end that is off. ' +
   'Fivo stores no forecast and sends nothing.';
 
 /** The one rule of the order and of the counts, for the list and for any other reader. */
@@ -163,8 +166,15 @@ export const ConnectionRowSchema = z.strictObject({
   from: ConnectionRowEndSchema,
   to: ConnectionRowEndSchema,
   transport: Name.nullable(),
-  /** False: a channel or a connector of it is off. Such rows stand apart, after the others. */
+  /**
+   * False: switched off, which is: no end Fivo knows on the engines the caller reads is on.
+   * Such rows stand apart, after the others. One end on: the row counts.
+   */
   active: z.boolean().nullable(),
+  /** The one end that is off while the other is on or not known; null or absent: none. */
+  offEnd: z.enum(TOPOLOGY_END_SIDES).nullable().optional(),
+  /** What that means in plain words (`topologyOffEndWords`); null or absent: no end is off alone. */
+  offEndWords: z.string().max(200).nullable().optional(),
   certainty: z.enum(TOPOLOGY_CERTAINTIES),
   encryption: z.enum(TOPOLOGY_ENCRYPTION_STATES),
   restsOn: z.enum(TOPOLOGY_ENCRYPTION_RESTS_ON),

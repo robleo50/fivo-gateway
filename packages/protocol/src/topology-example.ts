@@ -69,6 +69,8 @@ export const TOPOLOGY_EXAMPLE: TopologyMapResponse = {
   likelyNote: TOPOLOGY_LIKELY_NOTE,
   map: {
     engine: { id: id(100), name: 'engine-north' },
+    // A customer engine whose switch "changes from the map" nobody turned on (M35 F1).
+    mapChanges: { customerEngine: true, allowed: false, changedAt: null },
     asOf: AT,
     stale: false,
     start: null,
@@ -101,6 +103,8 @@ export const TOPOLOGY_EXAMPLE: TopologyMapResponse = {
       findings: { asOf: AT, passSeconds: 3600, stale: false, notKnown: 0 },
       changes: { asOf: AT, passSeconds: 300, stale: false, notKnown: 0 },
       people: { asOf: AT, passSeconds: 300, stale: false, notKnown: 0 },
+      // M35 F1: channel-3 has no stored revision, so Fivo cannot say.
+      backups: { asOf: AT, passSeconds: 300, stale: false, notKnown: 1 },
     },
     groups: [
       { id: 'group:group-a', groupId: 'group-a', name: 'group-a', channelCount: 3 },
@@ -150,6 +154,7 @@ export const TOPOLOGY_EXAMPLE: TopologyMapResponse = {
               savesWithoutPerson: 0,
             },
           },
+          backups: { state: 'current', lastAt: EARLIER, revision: 7 },
         },
       },
       {
@@ -178,6 +183,8 @@ export const TOPOLOGY_EXAMPLE: TopologyMapResponse = {
             addresses: { state: 'known', count: 1, newCount: 1, lastAt: EARLIER },
           },
           people: nobody,
+          // Saved on the engine since its backup of revision 4.
+          backups: { state: 'changed', lastAt: EARLIER, revision: 4, channelRevision: 5 },
         },
       },
       {
@@ -198,6 +205,7 @@ export const TOPOLOGY_EXAMPLE: TopologyMapResponse = {
             addresses: { state: 'not_known' },
           },
           people: { owner: null, changedBy: { state: 'not_known' } },
+          backups: { state: 'not_known', lastAt: null },
         },
       },
       {
@@ -210,7 +218,13 @@ export const TOPOLOGY_EXAMPLE: TopologyMapResponse = {
         linksMayBeIncomplete: false,
         depth: null,
         connectionCount: 0,
-        facts: { patientData: doesNot, findings: noFindings, changes: quiet, people: nobody },
+        facts: {
+          patientData: doesNot,
+          findings: noFindings,
+          changes: quiet,
+          people: nobody,
+          backups: { state: 'none' },
+        },
       },
     ],
     places: [

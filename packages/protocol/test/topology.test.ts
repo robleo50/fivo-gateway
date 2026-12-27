@@ -30,7 +30,7 @@ describe('topology contract', () => {
     expect(TopologyMapResponseSchema.parse(TOPOLOGY_EXAMPLE)).toEqual(TOPOLOGY_EXAMPLE);
   });
 
-  it('six layers, each with a time and a count of not known in the example', () => {
+  it('the layers, each with a time and a count of not known in the example', () => {
     expect(TOPOLOGY_LAYERS).toEqual([
       'encryption',
       'patient_data',
@@ -38,6 +38,8 @@ describe('topology contract', () => {
       'findings',
       'changes',
       'people',
+      // M35 F1.
+      'backups',
     ]);
     for (const layer of TOPOLOGY_LAYERS) {
       const info = TOPOLOGY_EXAMPLE.map.layers[layer];
