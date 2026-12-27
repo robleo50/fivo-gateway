@@ -464,14 +464,48 @@ export type TopologyConnection = z.infer<typeof TopologyConnectionSchema>;
 // The answer
 // ---------------------------------------------------------------------------------------
 
+/**
+ * What a layer's facts are read from. Each has its own rhythm, so each is held against its
+ * own interval:
+ *   settings          the stored settings of the channels and connectors (the inventory pass);
+ *   connection_test   the handshake test of a connection (TLS_PROBE_INTERVAL_MS);
+ *   certificate_list  the certificates of the engine (CERTIFICATES_INTERVAL_MS).
+ */
+export const TOPOLOGY_SOURCES = ['settings', 'connection_test', 'certificate_list'] as const;
+export type TopologySource = (typeof TOPOLOGY_SOURCES)[number];
+
+/** The time of one source of a layer. */
+export const TopologySourceTimeSchema = z.strictObject({
+  source: z.enum(TOPOLOGY_SOURCES),
+  /** When it was last read; null: never. */
+  asOf: IsoTime.nullable(),
+  /** The seconds between two readings of this source; null: not known. */
+  passSeconds: Count.nullable(),
+  /**
+   * True: older than TOPOLOGY_LIMITS.stalePasses of its own readings. `settings` never read
+   * is stale. A test or a certificate list that never ran is not: `asOf` null says it, and
+   * the facts that would rest on it say not known.
+   */
+  stale: z.boolean(),
+});
+export type TopologySourceTime = z.infer<typeof TopologySourceTimeSchema>;
+
 /** The time of one layer's facts and how much of it Fivo does not know. */
 export const TopologyLayerInfoSchema = z.strictObject({
-  /** When the layer's facts were last read; null: never. */
+  /** When the layer's first source (`settings` when `sources` is given) was last read; null: never. */
   asOf: IsoTime.nullable(),
-  /** The seconds between two passes that read them; null: not known. */
+  /** The seconds between two passes that read it; null: not known. */
   passSeconds: Count.nullable(),
-  /** True: older than TOPOLOGY_LIMITS.stalePasses passes, or never read. */
+  /**
+   * True: older than TOPOLOGY_LIMITS.stalePasses passes, or never read. With `sources`: one
+   * of them is stale, each held against its own interval.
+   */
   stale: z.boolean(),
+  /**
+   * Given when the layer rests on more than one source (encryption, certificates): the
+   * time of each, the settings first.
+   */
+  sources: z.array(TopologySourceTimeSchema).min(1).max(TOPOLOGY_SOURCES.length).optional(),
   /** Facts of this layer that say `not_known`, over the whole engine, whatever was cut. */
   notKnown: Count,
 });

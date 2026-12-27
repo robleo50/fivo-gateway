@@ -19,6 +19,7 @@ const channel = (n: number): string => `channel:${id(n)}`;
 
 const AT = '2026-12-26T12:00:00.000Z';
 const EARLIER = '2026-12-20T09:30:00.000Z';
+const TESTED = '2026-12-25T16:00:00.000Z';
 
 const carries: TopologyPatientDataFact = {
   state: 'carries',
@@ -72,9 +73,31 @@ export const TOPOLOGY_EXAMPLE: TopologyMapResponse = {
     stale: false,
     start: null,
     layers: {
-      encryption: { asOf: AT, passSeconds: 300, stale: false, notKnown: 1 },
+      // The settings were read at noon and the last connection test ran 20 hours before:
+      // each inside its own rhythm, so nothing is out of date.
+      encryption: {
+        asOf: AT,
+        passSeconds: 300,
+        stale: false,
+        sources: [
+          { source: 'settings', asOf: AT, passSeconds: 300, stale: false },
+          { source: 'connection_test', asOf: TESTED, passSeconds: 86_400, stale: false },
+        ],
+        notKnown: 1,
+      },
       patient_data: { asOf: AT, passSeconds: 300, stale: false, notKnown: 1 },
-      certificates: { asOf: EARLIER, passSeconds: 300, stale: true, notKnown: 5 },
+      // The certificate list is six days old against a reading every 6 hours: a real delay.
+      certificates: {
+        asOf: AT,
+        passSeconds: 300,
+        stale: true,
+        sources: [
+          { source: 'settings', asOf: AT, passSeconds: 300, stale: false },
+          { source: 'certificate_list', asOf: EARLIER, passSeconds: 21_600, stale: true },
+          { source: 'connection_test', asOf: TESTED, passSeconds: 86_400, stale: false },
+        ],
+        notKnown: 5,
+      },
       findings: { asOf: AT, passSeconds: 3600, stale: false, notKnown: 0 },
       changes: { asOf: AT, passSeconds: 300, stale: false, notKnown: 0 },
       people: { asOf: AT, passSeconds: 300, stale: false, notKnown: 0 },
