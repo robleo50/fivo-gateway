@@ -27,6 +27,10 @@ export const SET_KINDS = [
   'zone',
   /** An encryption, digest or signature algorithm, or a TLS version. */
   'algorithm',
+  /** M38 C0b: a value the engine lets a person choose for a connector, or a time plan. */
+  'setting',
+  /** M38 C0b: the name of a connector's property, with the names of the objects it stands in. */
+  'setting_name',
 ] as const;
 export type SetKind = (typeof SET_KINDS)[number];
 
@@ -159,6 +163,117 @@ function isZone(value: string): boolean {
 
 const SERVER_CODE = /^code_\d{1,3}$/;
 
+/** The values of a connector's settings that the engine offers, in lower case. */
+const SETTINGS: ReadonlySet<string> = new Set([
+  ...words(
+    // When and how it polls, reads and answers.
+    'interval|time|cron|none|move|delete|after_processing|date|name|size|file|ftp|sftp|s3|smb|webdav|' +
+      'smb202|smb210|smb300|smb302|smb311|ask|yes|no|' +
+      'auto-generate (before processing)|auto-generate (after source transformer)|' +
+      'auto-generate (destinations completed)|postprocessor|' +
+      // Requests, encodings and content types.
+      'get|post|put|patch|delete|head|options|basic|digest|javascript|custom|oauth2|header|query|' +
+      'default_encoding|utf-8|utf-16|utf-16le|utf-16be|iso-8859-1|us-ascii|windows-1252|' +
+      'text/plain|text/html|text/xml|text/csv|text/css|application/json|application/xml|application/pdf|' +
+      'application/octet-stream|application/soap+xml|application/fhir+json|application/fhir+xml|' +
+      'application/hl7-v2|application/x-www-form-urlencoded|multipart/form-data|' +
+      // The framing of a message, a segment's end, acknowledgement codes.
+      'mllp|0b|1c0d|1c|0d|0a|02|03|04|06|15|\\r|\\n|\\r\\n|aa|ae|ar|ca|ce|cr|aa,ca|ae,ce|ar,cr|' +
+      'msh_segment|destination_encoded|yyyymmddhhmmss|yyyymmddhhmmss.sss|' +
+      // Documents, mail, DICOM.
+      'pdf|rtf|attachment|both|inches|mm|twips|ssl|tls|starttls|notls|aes|3des|without|low|med|high|' +
+      'default|soap11http|soap12http|' +
+      'please select one|org.postgresql.driver|com.mysql.jdbc.driver|com.mysql.cj.jdbc.driver|' +
+      'oracle.jdbc.driver.oracledriver|net.sourceforge.jtds.jdbc.driver|org.sqlite.jdbc|' +
+      'com.microsoft.sqlserver.jdbc.sqlserverdriver|org.mariadb.jdbc.driver|sun.jdbc.odbc.jdbcodbcdriver|' +
+      'com.mirth.connect.connectors.ws.defaultacceptmessage',
+  ),
+  // The engine's own default of what is binary: a pattern with the sign that parts the words.
+  'application/.*(?<!json|xml)$|image/.*|video/.*|audio/.*',
+]);
+const DESTINATION_RESPONSE = /^d\d{1,3}$/;
+const REGION =
+  /^(?:us|eu|ap|ca|sa|me|af|il|cn)-(?:gov-)?(?:north|south|east|west|central|northeast|southeast|northwest|southwest)-\d$/;
+
+/**
+ * A time plan of the engine (Quartz): six or seven fields with one `?`, each of `*`, a number
+ * in the range of its field, a range, a step or a list. No date, no phone number has the form.
+ */
+function isCron(value: string): boolean {
+  const fields = value.split(' ');
+  if (fields.length < 6 || fields.length > 7 || !fields.includes('?')) return false;
+  const most = [59, 59, 23, 31, 12, 7, 2099];
+  return fields.every((field, at) => {
+    if (field === '*') return true;
+    if (field === '?') return at === 3 || at === 5;
+    if (at === 6 && !/^20\d{2}$/.test(field)) return false;
+    return field.split(/[,/-]/).every((part, index) => {
+      if (part === '*') return index === 0;
+      if (at === 5 && /^(?:SUN|MON|TUE|WED|THU|FRI|SAT)$/.test(part)) return true;
+      if (at === 4 && /^(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)$/.test(part))
+        return true;
+      return /^\d{1,4}$/.test(part) && Number(part) <= (most[at] ?? 0);
+    });
+  });
+}
+
+/**
+ * The property names of the connector classes the gateway has a list for: the same names as
+ * packages/engine-connector/src/reads/connector-settings-list.ts (a gateway test compares
+ * them). A name that is not here may be from a person or an extension: the rule of a label.
+ */
+const SETTING_NAMES: ReadonlySet<string> = new Set(
+  `
+acceptTo ackBytes afterProcessingAction aggregateResults allDay anonymous applicationEntity async
+attachmentContents attachmentNames attachmentTypes attachments attachmentsVariable authType
+authentication authenticationType authenticatorClass batchMessageDelimiterIncluded batchProperties
+batchScript batchSkipRecords bcc bigEndian binary binaryMimeTypes binaryMimeTypesRegex body bufSize
+bufferSize cacheResults canBatch cc channelId channelTemplate charset charsetEncoding checkFileAge
+checkRemoteHost className clientId columnNames columnWidths configurationSettings connectTo
+connectionFactoryClass connectionProperties content contentType contextPath convertLineBreaks
+credentials credentialsVariable cronJobs customHeaders dataTypeBinary dateFormat dayOfMonth defts
+description deserializationProperties dest destinationConnectorProperties destinationName
+directoryRecursion documentType driver durableTopic duration encoding encrypt encryption
+endOfMessageBytes endingHour endingMinute envelope errorACKCode errorACKMessage errorMoveToDirectory
+errorMoveToFileName errorOnExists errorReadingAction errorResponseAction escapeWithDoubleQuote
+expression fetchSize fileAge fileFilter fileSizeMaximum fileSizeMinimum firstResponse from
+handleRepetitions handleSubcomponents headers headersVariable host hostKeyChecking html idleTo ignoreCR
+ignoreDot ignoreFileSizeMaximum ignoreResponse inactiveDays includeFilterTransformer includeMetadata
+inferX12Delimiters initialCommands isUseAttachmentsVariable isUseCredentialsVariable
+isUseHeadersVariable jndiConnectionFactoryName jndiInitialContextFactory jndiProviderUrl
+keepConnectionOpen keyAuth keyFile keyPW keyStore keyStorePW knownHostsFile level
+listenerConnectorProperties localAddress localApplicationEntity localHost localPort locationKey
+locationURI mapVariables maxConnections maxIdleTime maxRetries method moveToDirectory moveToFileName
+msh15ACKAccept multipart nackBytes nativeData noClientAuth nossl2 numberedRows oneWay opaque operation
+originalIdMapVariable originalMessageControlId output outputAppend outputPattern overrideLocalBinding
+pageHeight pageUnit pageWidth parameters parametersVariable parseMultipart passPhrase passcode passive
+password passwordAuth pdv1 pluginPointName pluginProperties pollConnectorProperties
+pollConnectorPropertiesAdvanced pollOnStart pollingFrequency pollingHour pollingMinute pollingType port
+priority processBatch processingThreads properties proxyAddress proxyPort query queueBufferSize
+queueEnabled queueOnResponseTimeout rcvpdulen realm reaper reattachAttachments receiveTimeout
+reconnectInterval reconnectIntervalMillis regenerateTemplate regex region rejectedACKCode
+rejectedACKMessage releaseTo remoteAddress remotePort replyTo requestTo resourceIds
+respondAfterProcessing respondOnNewConnection responseAddress responseBinaryMimeTypes
+responseBinaryMimeTypesRegex responseContentType responseDataTypeBinary responseGenerationProperties
+responseHeaders responseHeadersVariable responseIncludeMetadata responseParseMultipart responsePort
+responseStatusCode responseTimeout responseValidationProperties responseVariable responseXmlBody
+retryCount retryInterval retryIntervalMillis rotate rspDelay rspTo scheme schemeProperties script secure
+segmentDelimiter select selector sendFirst sendTimeout serializationProperties serverMode service
+serviceName shutdownDelay smbMaxVersion smbMinVersion smtpHost smtpPort sndpdulen soCloseDelay
+soapAction soapBinding socketTimeout sorcvbuf sortBy sosndbuf sourceConnectorProperties splitType
+startOfMessageBytes startingHour startingMinute staticResources stgcmt stripNamespaces subject
+successfulACKCode successfulACKMessage tcpDelay template temporary threadAssignmentVariable threadCount
+timeout tls to tokenLocation topic transmissionModeProperties trustStore trustStorePW ts1 uidnegrsp
+update updateMode url useAuthentication useDefaultCredentialProviderChain useHeadersVariable useJndi
+useMLLPv2 useMtom useParametersVariable usePreemptiveAuthentication useProxyServer
+useResponseHeadersVariable useScript useStrictParser useStrictValidation useTemporaryCredentials
+username validateConnection validateMessageControlId validateResponse verificationURL weekly wsdlUrl
+xmlBody
+`
+    .trim()
+    .split(/\s+/),
+);
+
 /** Whether the whole value is on the list of its kind, or has that kind's strict shape. */
 export function wholeValueShown(value: string, kind: SetKind): boolean {
   if (value.length > 80) return false;
@@ -188,5 +303,14 @@ export function wholeValueShown(value: string, kind: SetKind): boolean {
       return isZone(value);
     case 'algorithm':
       return ALGORITHMS.has(lower);
+    case 'setting':
+      return (
+        SETTINGS.has(lower) ||
+        DESTINATION_RESPONSE.test(value) ||
+        REGION.test(value) ||
+        isCron(value)
+      );
+    case 'setting_name':
+      return value.split('.').every((part) => SETTING_NAMES.has(part));
   }
 }

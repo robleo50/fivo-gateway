@@ -28,65 +28,35 @@
  *    every credential-shaped literal, as `read.channel_code` masks it (mask.ts `maskCode`);
  * 6. in every other text: credential-shaped pieces (URL user parts, `password=x` pairs,
  *    `Bearer x`, JWTs, PEM blocks), as mask.ts `maskText` finds them.
+ * 7. M38 C0a, in every script and text: the user name and password of a login call, wherever
+ *    they stand in the call (mask-spans.ts), and every literal that repeats a password one of
+ *    the channel's connectors holds (secret-keys.ts channelSecretValues).
  * Empty strings are left empty: "no password" stays visible.
  */
 import { runBackup } from './backup';
 import { ReadError } from './errors';
-import { maskCode, maskText } from './mask';
+import { channelOf } from './channel';
+import { DEFINITION_MASK, maskCode, maskText } from './mask';
 import { isObj } from './mirth-json';
 import type { ReadTransport } from './run';
+import {
+  DEFINITION_SECRET_KEYS,
+  DEFINITION_SECRET_SUBTREES,
+  DEFINITION_SECRET_SUFFIXES,
+  channelSecretValues,
+  inList,
+  isDefinitionSecretKey,
+  normal,
+  secretKey,
+} from './secret-keys';
 
-/**
- * The word put in place of a secret. The same as @fivo/protocol DEFINITION_MASK (this package
- * does not depend on the protocol; a gateway test checks the two are equal).
- */
-export const DEFINITION_MASK = '__FIVO_MASKED__';
-
-const normal = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]/g, '');
-
-/** Key names (lower case, no separators) whose value is a secret wherever they appear. */
-export const DEFINITION_SECRET_KEYS = [
-  'password',
-  'passwd',
-  'pwd',
-  'passphrase',
-  'passcode',
-  'keystorepassword',
-  'keystorepw',
-  'keypassword',
-  'keypw',
-  'truststorepassword',
-  'truststorepw',
-  'privatekey',
-  'secretkey',
-  'secret',
-  'clientsecret',
-  'accesstoken',
-  'refreshtoken',
-  'token',
-  'apikey',
-  'accesskey',
-  'sharedsecret',
-] as const;
-
-/** A key that ends in one of these is a secret too (`proxyPassword`, `smtpPassword`). */
-export const DEFINITION_SECRET_SUFFIXES = [
-  'password',
-  'passwd',
-  'passphrase',
-  'passcode',
-  'secret',
-  'secretkey',
-  'privatekey',
-  'accesskey',
-  'apikey',
-  'token',
-  'storepw',
-  'keypw',
-] as const;
-
-/** Every value under these keys is masked (credential maps). */
-export const DEFINITION_SECRET_SUBTREES = ['credentialsmap', 'credentials'] as const;
+export {
+  DEFINITION_MASK,
+  DEFINITION_SECRET_KEYS,
+  DEFINITION_SECRET_SUBTREES,
+  DEFINITION_SECRET_SUFFIXES,
+  isDefinitionSecretKey,
+};
 
 /**
  * Free maps whose every value is masked and whose names are kept: the key of the map, by the
@@ -100,7 +70,7 @@ export const DEFINITION_VALUE_MAPS: Readonly<Record<string, string>> = {
 export const DEFINITION_CONTENT_KEYS = ['inboundtemplate', 'outboundtemplate'] as const;
 
 /** A map entry's key that sounds like a secret (the same words mask.ts uses for code). */
-const SECRET_ENTRY_KEY =
+export const SECRET_ENTRY_KEY =
   /(?:pass(?:word|wd|phrase)?|pwd|secret|token|api[_-]?key|apikey|auth(?:orization)?|credential|private[_-]?key|access[_-]?key|cookie|signature)/i;
 
 export const DEFINITION_MASKING = {
@@ -170,27 +140,19 @@ export const DEFINITION_MASKED_PATHS: Readonly<Record<string, readonly string[]>
   'com.mirth.connect.connectors.vm.VmDispatcherProperties': [],
 };
 
-function secretKey(name: string): boolean {
-  const word = normal(name);
-  if (word === '') return false;
-  return (
-    (DEFINITION_SECRET_KEYS as readonly string[]).includes(word) ||
-    DEFINITION_SECRET_SUFFIXES.some((suffix) => word.endsWith(suffix))
-  );
-}
-
-const inList = (list: readonly string[], name: string): boolean => list.includes(normal(name));
-
-/**
- * True for a key whose whole value the read masks by its name alone: a secret key, or a
- * credential map (M20 U5a: the save's route rule asks, to tell a typed secret from an address).
- */
-export const isDefinitionSecretKey = (name: string): boolean =>
-  !name.startsWith('@') && (secretKey(name) || inList(DEFINITION_SECRET_SUBTREES, name));
+/** Keys whose text is JavaScript: a script, a mapper's expression, a rule's condition, a template. */
+const CODE_KEYS = ['mapping', 'condition', 'code'] as const;
+const isCodeKey = (key: string): boolean =>
+  normal(key).endsWith('script') || inList(CODE_KEYS, key);
+/** A Database connector's statements: JavaScript when it uses a script. */
+const STATEMENT_KEYS = ['select', 'update', 'query'] as const;
 
 /** The masking walk. Counts every value it replaces or masks a piece of. */
 class Masker {
   masked = 0;
+
+  /** M38 C0a: the passwords of the channel's own connectors, masked wherever a text repeats one. */
+  constructor(readonly values: readonly string[]) {}
 
   /** Every string or number under `value` becomes the mask; empty strings stay empty. */
   all(value: unknown): unknown {
@@ -215,7 +177,7 @@ class Masker {
   }
 
   text(value: string, code: boolean): string {
-    const found = code ? maskCode(value, DEFINITION_MASK) : maskText(value, DEFINITION_MASK);
+    const found = (code ? maskCode : maskText)(value, DEFINITION_MASK, this.values);
     this.masked += found.masked;
     return found.text;
   }
@@ -263,29 +225,54 @@ class Masker {
     return out;
   }
 
-  walk(value: unknown, key: string, inEntry: boolean): unknown {
+  /**
+   * An entry that holds a script under a name (the attachment handler's `javascript.script`):
+   * `{"string": ["javascript.script", "..."]}`. The script is masked as code.
+   */
+  scriptEntry(value: Record<string, unknown>): Record<string, unknown> | undefined {
+    const pair = value.string;
+    if (!Array.isArray(pair) || typeof pair[0] !== 'string' || !normal(pair[0]).endsWith('script'))
+      return undefined;
+    return {
+      ...value,
+      string: pair.map((item: unknown, index) =>
+        index > 0 && typeof item === 'string' ? this.text(item, true) : item,
+      ),
+    };
+  }
+
+  walk(value: unknown, key: string, inEntry: boolean, code = false): unknown {
     if (key !== '' && !key.startsWith('@')) {
       if (inList(DEFINITION_SECRET_SUBTREES, key) || secretKey(key)) return this.all(value);
       if (inList(DEFINITION_CONTENT_KEYS, key)) return this.all(value);
     }
     if (typeof value === 'string') {
       if (key.startsWith('@')) return value;
-      return this.text(value, normal(key).endsWith('script'));
+      return this.text(value, code || isCodeKey(key));
     }
-    if (Array.isArray(value)) return value.map((item) => this.walk(item, key, inEntry));
+    if (Array.isArray(value)) return value.map((item) => this.walk(item, key, inEntry, code));
     if (isObj(value)) {
       if (inEntry) {
         const masked = this.entry(value);
         if (masked !== undefined) return masked;
+        const script = this.scriptEntry(value);
+        if (script !== undefined) return script;
       }
       const holder = normal(key);
       const valueMap = Object.entries(DEFINITION_VALUE_MAPS).find(([cls]) => holder.endsWith(cls));
+      // A Database connector that runs a script keeps it in its statement's place.
+      const usesScript = value.useScript === true || value.useScript === 'true';
       const out: Record<string, unknown> = {};
       for (const [name, item] of Object.entries(value)) {
         out[name] =
           valueMap !== undefined && name === valueMap[1]
             ? this.mapValues(item)
-            : this.walk(item, name, normal(name) === 'entry');
+            : this.walk(
+                item,
+                name,
+                normal(name) === 'entry',
+                usesScript && inList(STATEMENT_KEYS, name),
+              );
       }
       return out;
     }
@@ -300,7 +287,7 @@ export interface MaskedDefinition {
 
 /** Masks a parsed channel definition and serializes it. The input is not changed. */
 export function maskChannelDefinition(parsed: unknown): MaskedDefinition {
-  const masker = new Masker();
+  const masker = new Masker(channelSecretValues(channelOf(parsed)));
   const out = masker.walk(parsed, '', false);
   return { definition: JSON.stringify(out), maskedFields: masker.masked };
 }

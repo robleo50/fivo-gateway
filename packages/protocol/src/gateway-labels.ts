@@ -186,6 +186,11 @@ export const GATEWAY_FEATURE_MINIMUMS = [
    * config, whose strict schema would refuse it.
    */
   { feature: 'connection_security_facts', version: '0.1.52' },
+  /**
+   * M38 C0b: answers `read.connector_settings` and `read.document_template`:
+   * gateway-v0.1.55, the release the M38 gate of C0 publishes. Below it the hub refuses both reads as `gateway_too_old` and sends nothing.
+   */
+  { feature: 'connector_settings', version: '0.1.55' },
 ] as const satisfies readonly { feature: string; version: string }[];
 
 /**
@@ -195,7 +200,7 @@ export const GATEWAY_FEATURE_MINIMUMS = [
  * Empty today: the M29 gate of C3c and C4 gave `cert_alias_facts` and `cert_by_hand` their
  * number, the M30 gate of L3 and L4a gave `engine_database` and `safe_view` theirs, the M32
  * gate gave `engine_plugin` its number, and the M34 gate of T2 to T4 gave
- * `connection_security_facts` its number.
+ * `connection_security_facts` its number, and the M38 gate of C0 gave `connector_settings` its number.
  */
 export const GATEWAY_FEATURES_NOT_RELEASED: readonly string[] = [];
 

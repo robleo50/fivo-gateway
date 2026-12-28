@@ -495,6 +495,74 @@ const LISTED: Readonly<Record<string, Listed>> = {
     label: ['commandId', 'engineId', 'result.channel_id'],
     code: ['result.code'],
   },
+  fivo_get_connector_settings: {
+    fixed: ['result.digest'],
+    name: ['result.class', 'result.name', 'result.plugins[].type'],
+    connector_type: ['result.type'],
+    data_type: ['result.data_types[].type'],
+    // On the list of the settings Fivo knows, else the rule of a label.
+    setting_name: [
+      'result.settings[].property',
+      'result.not_shown[].property',
+      'result.plugins[].settings[].property',
+      'result.plugins[].not_shown[].property',
+      'result.data_types[].settings[].property',
+      'result.data_types[].not_shown[].property',
+    ],
+    setting: [
+      'result.settings[].setting',
+      'result.plugins[].settings[].setting',
+      'result.data_types[].settings[].setting',
+    ],
+    text: [
+      'result.settings[].text',
+      'result.plugins[].settings[].text',
+      'result.data_types[].settings[].text',
+    ],
+    host: [
+      'result.settings[].host',
+      'result.plugins[].settings[].host',
+      'result.data_types[].settings[].host',
+    ],
+    folder: [
+      'result.settings[].folder',
+      'result.plugins[].settings[].folder',
+      'result.data_types[].settings[].folder',
+    ],
+    sql: [
+      'result.settings[].sql',
+      'result.plugins[].settings[].sql',
+      'result.data_types[].settings[].sql',
+    ],
+    code: [
+      'result.settings[].code',
+      'result.plugins[].settings[].code',
+      'result.data_types[].settings[].code',
+    ],
+    template: [
+      'result.settings[].template',
+      'result.plugins[].settings[].template',
+      'result.data_types[].settings[].template',
+    ],
+    label: [
+      'commandId',
+      'engineId',
+      'result.channel_id',
+      'result.settings[].key',
+      'result.settings[].label',
+      'result.plugins[].settings[].key',
+      'result.plugins[].settings[].label',
+      'result.data_types[].settings[].key',
+      'result.data_types[].settings[].label',
+    ],
+  },
+  fivo_get_document_template: {
+    fixed: ['result.digest'],
+    name: ['result.name'],
+    setting: ['result.document_type'],
+    label: ['commandId', 'engineId', 'result.channel_id'],
+    html: ['result.template'],
+  },
   fivo_get_channel_definition: {
     label: ['commandId', 'engineId'],
     definition: ['result.definition'],
@@ -1296,6 +1364,52 @@ const LISTED: Readonly<Record<string, Listed>> = {
     label: ['channel_id'],
     code: ['code'],
   },
+  'read.connector_settings': {
+    fixed: ['digest'],
+    name: ['class', 'name', 'plugins[].type'],
+    connector_type: ['type'],
+    data_type: ['data_types[].type'],
+    // On the list of the settings Fivo knows, else the rule of a label.
+    setting_name: [
+      'settings[].property',
+      'not_shown[].property',
+      'plugins[].settings[].property',
+      'plugins[].not_shown[].property',
+      'data_types[].settings[].property',
+      'data_types[].not_shown[].property',
+    ],
+    setting: [
+      'settings[].setting',
+      'plugins[].settings[].setting',
+      'data_types[].settings[].setting',
+    ],
+    text: ['settings[].text', 'plugins[].settings[].text', 'data_types[].settings[].text'],
+    host: ['settings[].host', 'plugins[].settings[].host', 'data_types[].settings[].host'],
+    folder: ['settings[].folder', 'plugins[].settings[].folder', 'data_types[].settings[].folder'],
+    sql: ['settings[].sql', 'plugins[].settings[].sql', 'data_types[].settings[].sql'],
+    code: ['settings[].code', 'plugins[].settings[].code', 'data_types[].settings[].code'],
+    template: [
+      'settings[].template',
+      'plugins[].settings[].template',
+      'data_types[].settings[].template',
+    ],
+    label: [
+      'channel_id',
+      'settings[].key',
+      'settings[].label',
+      'plugins[].settings[].key',
+      'plugins[].settings[].label',
+      'data_types[].settings[].key',
+      'data_types[].settings[].label',
+    ],
+  },
+  'read.document_template': {
+    fixed: ['digest'],
+    name: ['name'],
+    setting: ['document_type'],
+    label: ['channel_id'],
+    html: ['template'],
+  },
   'read.channel_definition': {
     definition: ['definition'],
     version: ['engineVersion'],
@@ -1524,12 +1638,13 @@ export function safeScopeOf(name: string, schema: () => unknown): SafeScope {
   let scope = scopes.get(name);
   if (scope === undefined) {
     let leaves: Map<string, Leaf>;
+    const limits = new Map<string, number>();
     try {
-      leaves = stringLeaves(schema());
+      leaves = stringLeaves(schema(), limits);
     } catch {
       leaves = new Map();
     }
-    scope = safeScope(SAFE_VIEW_INVENTORY[name], leaves);
+    scope = safeScope(SAFE_VIEW_INVENTORY[name], leaves, limits);
     scopes.set(name, scope);
   }
   return scope;
@@ -1544,12 +1659,97 @@ export function safeReadResult<T>(
   data: T,
   now?: () => number,
 ): SafeAnswer<T> {
-  return safeAnswer(
+  const safe = safeAnswer(
     data,
     safeScopeOf(command, () => readJsonSchema(command)),
     now,
   );
+  // A write starts only from a whole read: no digest with a cut one (M20 U8a).
+  if (safe.cut.length > 0 && WRITE_DIGEST_READS.includes(command)) {
+    return { ...safe, value: { ...safe.value, digest: null } };
+  }
+  return safe;
 }
+
+const WRITE_DIGEST_READS: readonly ReadCommand[] = [
+  'read.global_scripts',
+  'read.configuration_map',
+  // M38 C0b.
+  'read.connector_settings',
+  'read.document_template',
+];
+
+// ---------------------------------------------------------------------------------------
+// M38 C0a: where an answer did not match its read's field list
+// ---------------------------------------------------------------------------------------
+
+/** What was wrong at a place. Fixed words: never a value, never a parser's message. */
+export const READ_MISMATCH_KINDS = [
+  'text_too_long',
+  'list_too_long',
+  'number_out_of_range',
+  'wrong_type',
+  'field_not_listed',
+  'value_not_allowed',
+  'engine_answer_not_readable',
+  'other',
+] as const;
+export type ReadMismatchKind = (typeof READ_MISMATCH_KINDS)[number];
+
+const MISMATCH_PATH = /^[A-Za-z0-9_.[\]{}-]{1,200}$/;
+export const READ_MISMATCH_MAX = 5;
+
+/**
+ * What a gateway's failed read carries beside `bad_answer`: the path of field names of each
+ * place (`destinations[].filter[].name`) and the kind of the mismatch. A list position is
+ * left out and a free key is `{key}`: a path holds the read's own field names only.
+ */
+export const readMismatchSchema = z.strictObject({
+  mismatch: z
+    .array(
+      z.strictObject({ path: z.string().regex(MISMATCH_PATH), kind: z.enum(READ_MISMATCH_KINDS) }),
+    )
+    .min(1)
+    .max(READ_MISMATCH_MAX),
+});
+export type ReadMismatch = z.infer<typeof readMismatchSchema>['mismatch'][number];
+
+/** The places of a failed check of a read's answer against its schema. */
+export function readMismatches(command: ReadCommand, error: z.ZodError): ReadMismatch[] {
+  const scope = safeScopeOf(command, () => readJsonSchema(command));
+  const found = new Map<string, ReadMismatch>();
+  for (const issue of error.issues) {
+    let path = '';
+    for (const step of issue.path) {
+      if (typeof step === 'number') {
+        path += '[]';
+        continue;
+      }
+      const named = path === '' ? String(step) : `${path}.${String(step)}`;
+      path = scope.known(named) ? named : path === '' ? '{key}' : `${path}.{key}`;
+    }
+    const kind = mismatchKind(issue);
+    const at = { path: MISMATCH_PATH.test(path) ? path : 'answer', kind };
+    if (found.size < READ_MISMATCH_MAX) found.set(`${at.path} ${kind}`, at);
+  }
+  return [...found.values()];
+}
+
+function mismatchKind(issue: z.core.$ZodIssue): ReadMismatchKind {
+  if (issue.code === 'too_big' || issue.code === 'too_small') {
+    if (issue.code === 'too_big' && issue.origin === 'string') return 'text_too_long';
+    if (issue.code === 'too_big' && issue.origin === 'array') return 'list_too_long';
+    return 'number_out_of_range';
+  }
+  if (issue.code === 'invalid_type') return 'wrong_type';
+  if (issue.code === 'unrecognized_keys') return 'field_not_listed';
+  if (issue.code === 'invalid_value' || issue.code === 'invalid_format') return 'value_not_allowed';
+  return 'other';
+}
+
+/** The places in words, for a sentence and a log line. Fixed words and field names only. */
+export const mismatchWords = (mismatch: readonly ReadMismatch[]): string =>
+  mismatch.map(({ path, kind }) => `${path} (${kind.replace(/_/g, ' ')})`).join(', ');
 
 /** Whether a read's answer holds a field that is not `fixed`: text of an engine or a person. */
 export function readHoldsFreeText(command: ReadCommand): boolean {

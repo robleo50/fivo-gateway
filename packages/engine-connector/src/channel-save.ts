@@ -32,7 +32,13 @@
  *   Items that read the same are told apart by their order, and only while none of them
  *   was added or removed (otherwise there is no source);
  * - a text that holds the mask word (a URL with a masked password, a script with a masked
- *   literal) only when it is exactly the text the read showed.
+ *   literal) line by line (M38 C0a): a masked piece is put back where its whole line is exactly
+ *   the line the read showed and has one certain source, and in a login call only while every
+ *   line of the call is (reads/mask.ts restoreMaskedValue). A login is so never sent to another
+ *   address by an edit beside it in the call;
+ * - a filter rule or transformer step whose script was edited: from the one step of the same
+ *   list that differs in nothing but its script, name and switch, that no other item of the
+ *   edited list is, and whose masked lines are all still there.
  *
  * A masked secret never follows a connector to another destination (the route rule, decided
  * 21 Dec): when a connector keeps a masked value anywhere in it and anything in its
@@ -41,7 +47,10 @@
  * `secret_destination_changed` before any write, with the connector's `metaDataId`. The rule
  * fails closed: a property the code does not know counts as one that decides where, or how
  * safely, the secrets travel. An address is compared as text, so a changed Velocity variable
- * is a change whatever it resolves to.
+ * is a change whatever it resolves to. Two cases are not a change of destination (M38 C0a):
+ * the user name and password of a File connector that stays on the local file system (nothing
+ * is sent anywhere), and an edit of a JavaScript connector's own script while no other property
+ * of it holds a masked value (the line rule above holds the script's logins to their calls).
  */
 import {
   DEFINITION_CONTENT_KEYS,
@@ -52,6 +61,8 @@ import {
 import { runBackup } from './reads/backup';
 import type { BackupLimits } from './reads/backup';
 import { channelOf } from './reads/channel';
+import { restoreMaskedValue } from './reads/mask';
+import { channelSecretValues } from './reads/secret-keys';
 import { isObj, str } from './reads/mirth-json';
 import { ReadError } from './reads/run';
 import type { ReadTransport } from './reads/run';
@@ -317,15 +328,102 @@ const holdsSecretMask = (value: unknown, key = ''): boolean => {
 /** What one restore found: the connectors whose restore the route rule refuses. */
 interface RestoreContext {
   refused: SecretRoutePlace[];
+  /** The passwords of the engine's own channel (the read masked their repeats too). */
+  values: readonly string[];
+  /** Where the walk is: keys and list positions, and a connector as its `metaDataId`. */
+  path: string[];
 }
 
-/** Thrown by restoreMaskedDefinition. Carries nothing of the definition. */
+const newContext = (current: unknown): RestoreContext => ({
+  refused: [],
+  values: channelSecretValues(channelOf(current)),
+  path: [],
+});
+
+const SCRIPT_WORDS: Readonly<Record<string, string>> = {
+  deployscript: 'the deploy script',
+  undeployscript: 'the undeploy script',
+  preprocessingscript: 'the preprocessor script',
+  postprocessingscript: 'the postprocessor script',
+};
+
+/** A place in words a person can find it by: fixed words, ids and positions, never a value. */
+function placeWords(path: readonly string[]): string {
+  const channelScript =
+    SCRIPT_WORDS[normalKey(path.find((key) => normalKey(key) !== 'channel') ?? '')];
+  if (channelScript !== undefined) return channelScript;
+  const connector = path.find((key) => key.startsWith('#'));
+  const where =
+    connector === undefined
+      ? 'the channel'
+      : connector === '#0'
+        ? 'the source connector'
+        : // The id comes from the edited definition: named only when it is a number.
+          /^#\d{1,9}$/.test(connector)
+          ? `the destination with id ${connector.slice(1)}`
+          : 'a connector';
+  const part = path
+    .map(normalKey)
+    .find((key) => key === 'filter' || key === 'transformer' || key === 'responsetransformer');
+  if (part === undefined) {
+    return normalKey(path[path.length - 1] ?? '') === 'script'
+      ? `the script of ${where}`
+      : `a setting of ${where}`;
+  }
+  const at = [...path].reverse().find((key) => /^\[\d+\]$/.test(key));
+  const word =
+    part === 'filter'
+      ? 'filter rule'
+      : part === 'transformer'
+        ? 'transformer step'
+        : 'response transformer step';
+  return `${word}${at === undefined ? '' : ` ${Number(at.slice(1, -1)) + 1}`} of ${where}`;
+}
+
+/** Thrown by restoreMaskedDefinition. Carries the place in fixed words, nothing else. */
 export class MaskWithoutSourceError extends Error {
-  constructor() {
+  constructor(readonly place: string = 'the channel') {
     super('mask_without_source');
     this.name = 'MaskWithoutSourceError';
   }
 }
+
+/** Mirth's File connectors, by the end of their properties' class. */
+const FILE_CONNECTOR = /\.file\.File(?:Receiver|Dispatcher)Properties$/;
+
+/** A File connector on the local file system: its user name and password are sent nowhere. */
+const isLocalFile = (connector: Record<string, unknown>): boolean => {
+  const properties = connector.properties;
+  return (
+    isObj(properties) &&
+    typeof properties['@class'] === 'string' &&
+    FILE_CONNECTOR.test(properties['@class']) &&
+    properties.scheme === 'FILE'
+  );
+};
+
+/**
+ * True when a connector keeps a masked secret the route rule is about. A File connector that
+ * was local and stays local has none in its user name and password (Mirth fills both with its
+ * default word): only another masked value of it counts. A change of the scheme counts all.
+ */
+function keepsRoutedSecret(
+  edited: Record<string, unknown>,
+  masked: Record<string, unknown>,
+): boolean {
+  if (!isLocalFile(edited) || !isLocalFile(masked)) return holdsSecretMask(edited);
+  const properties = Object.fromEntries(
+    Object.entries(edited.properties as Record<string, unknown>).filter(
+      ([key]) => key !== 'username' && key !== 'password',
+    ),
+  );
+  return holdsSecretMask({ ...edited, properties });
+}
+
+/** No property of the connector but its script holds a masked value (a JavaScript connector). */
+const onlyScriptHoldsMask = (connector: Record<string, unknown>): boolean =>
+  isObj(connector.properties) &&
+  Object.entries(connector.properties).every(([key, item]) => key === 'script' || !holdsMask(item));
 
 const holdsMask = (value: unknown): boolean => {
   if (typeof value === 'string') return value.includes(DEFINITION_MASK);
@@ -434,6 +532,7 @@ function restoreList(
       return restoreValue(item, masked[position], raw[position], '', context);
     }
     if (!holdsMask(item)) return item;
+    context.path.push(`[${index}]`);
     // Not a connector: the item is kept only whole, exactly as the read showed it.
     const candidates = masked.reduce<number[]>(
       (found, candidate, position) => (same(item, candidate, true) ? [...found, position] : found),
@@ -447,15 +546,85 @@ function restoreList(
       [],
     );
     const position = twins.length === candidates.length ? candidates[twins.indexOf(index)] : -1;
+    if (candidates.length === 0) {
+      const step = restoreEditedStep(item, edited, masked, raw, context);
+      context.path.pop();
+      return step;
+    }
     if (position === undefined || position === -1 || position >= raw.length) {
-      throw new MaskWithoutSourceError();
+      throw new MaskWithoutSourceError(placeWords(context.path));
     }
     const source: unknown = structuredClone(raw[position]);
     if (isObj(source) && isObj(item) && 'sequenceNumber' in item) {
       source.sequenceNumber = item.sequenceNumber;
     }
+    context.path.pop();
     return source;
   });
+}
+
+/** What an edit of a step may change while a masked line of its script is put back. */
+const STEP_EDITS = ['sequenceNumber', 'name', 'enabled', 'script'];
+
+const isStep = (value: unknown): value is Record<string, unknown> =>
+  isObj(value) && 'sequenceNumber' in value && typeof value.script === 'string';
+
+/** The same rule or step but for its script, name, switch and position. */
+const sameStep = (a: Record<string, unknown>, b: unknown): boolean => {
+  if (!isStep(b)) return false;
+  const rest = (step: Record<string, unknown>): Record<string, unknown> =>
+    Object.fromEntries(Object.entries(step).filter(([key]) => !STEP_EDITS.includes(key)));
+  return same(rest(a), rest(b));
+};
+
+/**
+ * M38 C0a: a rule or step whose script was edited and still holds a mask word. Its source is
+ * the one engine step that is not in the edited list as it was and whose masked lines this
+ * script still holds; no other edited step may have the same source (a copy).
+ */
+function restoreEditedStep(
+  item: unknown,
+  edited: readonly unknown[],
+  masked: readonly unknown[],
+  raw: readonly unknown[],
+  context: RestoreContext,
+): unknown {
+  const fail = (): never => {
+    throw new MaskWithoutSourceError(placeWords(context.path));
+  };
+  if (!isStep(item) || raw.length !== masked.length) return fail();
+  const sourcesOf = (step: Record<string, unknown>): { at: number; script: string }[] =>
+    masked.flatMap((candidate, at) => {
+      const engine = raw[at];
+      if (!sameStep(step, candidate) || !isStep(candidate) || !isStep(engine)) return [];
+      if (edited.some((other) => same(other, candidate, true))) return [];
+      const script = restoreMaskedValue(
+        step.script as string,
+        candidate.script as string,
+        engine.script as string,
+        DEFINITION_MASK,
+        context.values,
+      );
+      return script === undefined ? [] : [{ at, script }];
+    });
+  const sources = sourcesOf(item);
+  const source = sources[0];
+  if (source === undefined || sources.length > 1) return fail();
+  const copied = edited.some(
+    (other) =>
+      other !== item &&
+      isStep(other) &&
+      !masked.some((candidate) => same(other, candidate, true)) &&
+      holdsMask(other.script) &&
+      sourcesOf(other).some(({ at }) => at === source.at),
+  );
+  if (copied) return fail();
+  // Everything but the script is as edited: sameStep holds what may differ to a fixed list,
+  // so a mask word elsewhere in the step is where the engine has it too.
+  const engine = structuredClone(raw[source.at]) as Record<string, unknown>;
+  for (const key of STEP_EDITS) if (key in item) engine[key] = item[key];
+  engine.script = source.script;
+  return engine;
 }
 
 function restoreValue(
@@ -467,15 +636,14 @@ function restoreValue(
 ): unknown {
   if (typeof edited === 'string') {
     if (!edited.includes(DEFINITION_MASK)) return edited;
-    // Exactly what the read showed there, and the engine has a value for it.
-    if (
-      typeof masked !== 'string' ||
-      masked !== edited ||
-      (typeof raw !== 'string' && typeof raw !== 'number')
-    ) {
-      throw new MaskWithoutSourceError();
+    // What the read showed there, and the engine has a value for it.
+    if (typeof masked === 'string' && masked === edited) {
+      if (typeof raw === 'string' || typeof raw === 'number') return raw;
+    } else if (typeof masked === 'string' && typeof raw === 'string') {
+      const restored = restoreMaskedValue(edited, masked, raw, DEFINITION_MASK, context.values);
+      if (restored !== undefined) return restored;
     }
-    return raw;
+    throw new MaskWithoutSourceError(placeWords(context.path));
   }
   // Mirth's JSON writes a list of one as the item itself: both forms are one list.
   if (Array.isArray(edited) || (isEntryKey(key) && edited !== null && edited !== undefined)) {
@@ -512,16 +680,23 @@ function restoreValue(
     }
     // The route rule: a connector that keeps a masked value while a property that may decide
     // where its secrets travel changed. Noted here, refused as a whole once the walk is done.
-    if (from !== undefined && isConnector(edited) && holdsSecretMask(edited)) {
-      const changed = routeChanges(edited.properties, from.masked.properties);
+    if (from !== undefined && isConnector(edited) && keepsRoutedSecret(edited, from.masked)) {
+      const changed = routeChanges(edited.properties, from.masked.properties).filter(
+        (place) => !(place === 'script' && onlyScriptHoldsMask(edited)),
+      );
       if (changed.length > 0 && context.refused.length < MAX_ROUTE_PLACES) {
         context.refused.push({ metaDataId: edited.metaDataId as number, changed });
       }
     }
     const out: Record<string, unknown> = {};
+    const own = isConnector(edited) ? [`#${edited.metaDataId as number}`] : [];
+    context.path.push(...own);
     for (const [name, item] of Object.entries(edited)) {
+      context.path.push(name);
       out[name] = restoreValue(item, from?.masked[name], from?.raw[name], name, context);
+      context.path.pop();
     }
+    if (own.length > 0) context.path.pop();
     return out;
   }
   return edited;
@@ -539,7 +714,7 @@ export function restoreMaskedDefinition(
   masked: unknown,
   current: unknown,
 ): unknown {
-  const context: RestoreContext = { refused: [] };
+  const context = newContext(current);
   const restored = restoreValue(edited, masked, current, '', context);
   if (context.refused.length > 0) throw new SecretRouteChangedError(context.refused);
   return restored;
@@ -551,25 +726,29 @@ export function restoreMaskedDefinition(
  * MaskWithoutSourceError.
  */
 export function secretRouteChanges(edited: unknown, masked: unknown): SecretRoutePlace[] {
-  const context: RestoreContext = { refused: [] };
+  const context = newContext(masked);
   restoreValue(edited, masked, masked, '', context);
   return context.refused;
 }
 
 /**
- * Where an edited definition holds a mask word the engine's definition has no source for:
- * true when the save would be refused `mask_without_source`. For Fivo's api, which has only
- * the masked definition: no real value is needed to answer.
+ * Where an edited definition holds a mask word the engine's definition has no source for: the
+ * first such place in words, when the save would be refused `mask_without_source`. For Fivo's
+ * api, which has only the masked definition: no real value is needed to answer.
  */
-export function hasMaskWithoutSource(edited: unknown, masked: unknown): boolean {
+export function maskWithoutSourcePlace(edited: unknown, masked: unknown): string | undefined {
   try {
-    restoreValue(edited, masked, masked, '', { refused: [] });
-    return false;
+    restoreValue(edited, masked, masked, '', newContext(masked));
+    return undefined;
   } catch (error) {
-    if (error instanceof MaskWithoutSourceError) return true;
+    if (error instanceof MaskWithoutSourceError) return error.place;
     throw error;
   }
 }
+
+/** Whether a save would be refused `mask_without_source` (maskWithoutSourcePlace). */
+export const hasMaskWithoutSource = (edited: unknown, masked: unknown): boolean =>
+  maskWithoutSourcePlace(edited, masked) !== undefined;
 
 export interface ChannelSaveAnswer {
   /** False: the engine is at another revision, or it did not take the definition. */

@@ -45,7 +45,8 @@ export const num = (value: unknown): number | null => {
 
 export const int = (value: unknown): number | null => {
   const n = num(value);
-  return n === null ? null : Math.trunc(n);
+  // Beyond a double's whole numbers nothing is known of it, and no field list takes it.
+  return n === null || !Number.isSafeInteger(Math.trunc(n)) ? null : Math.trunc(n);
 };
 
 export const count = (value: unknown): number => Math.max(0, int(value) ?? 0);

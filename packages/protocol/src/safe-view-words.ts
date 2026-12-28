@@ -144,3 +144,32 @@ export const HL7_SEGMENTS: ReadonlySet<string> = new Set(
 export const HL7_MESSAGE_TYPES: ReadonlySet<string> = new Set(
   'ACK ADT BAR DFT MDM MFN OML OMP ORL ORM ORU QBP QRY RAS RDE RDS RSP SIU VXU'.split(' '),
 );
+
+const set = (text: string): ReadonlySet<string> => new Set(text.split(/\s+/).filter(Boolean));
+
+/** M38 C0b: the elements of HTML, shown as tag names in a template. */
+export const HTML_TAGS: ReadonlySet<string> = set(`
+html head title meta link style script body div span p br hr h1 h2 h3 h4 h5 h6 table caption colgroup col thead
+tbody tfoot tr th td ul ol li dl dt dd a img b i u s em strong small big sub sup center font pre code blockquote
+header footer section article nav main aside form input label button select option textarea fieldset legend
+`);
+
+/** M38 C0b: the attributes of HTML, shown as names; their values have their own rule. */
+export const HTML_ATTRIBUTES: ReadonlySet<string> = set(`
+id class style src href alt title width height border cellpadding cellspacing align valign bgcolor color colspan
+rowspan size face type name value lang dir charset content http-equiv rel media target nowrap xmlns method action
+`);
+
+/** M38 C0b: the words of CSS: parts of property names, values and the common fonts. */
+export const CSS_WORDS: ReadonlySet<string> = set(`
+font family size weight style variant line height letter word spacing text align decoration transform indent
+vertical white space color background image repeat attachment position border top right bottom left width radius
+collapse margin padding display float clear overflow visibility opacity min max box sizing shadow list type
+content page break before after inside avoid always table layout cell row empty side caption
+bold bolder lighter normal italic oblique underline overline none inherit initial auto solid dashed dotted double
+inline block flex grid relative absolute fixed static hidden visible scroll center justify middle baseline super
+sub uppercase lowercase capitalize nowrap wrap transparent important media print screen all root first last child
+hover even odd nth
+black white red green blue gray grey silver navy maroon yellow orange purple teal lightgray lightgrey darkgray
+rgb rgba serif sans monospace arial helvetica verdana georgia tahoma calibri times new roman courier
+`);

@@ -136,7 +136,7 @@ export const ENGINE_TAB_SAVE_SENTENCES: Readonly<Record<string, string>> = {
   [PLACEHOLDER_UNKNOWN]:
     'A hidden value has nothing on the engine to be kept from: the key is new or renamed, or the text around a hidden value changed. Type that value again; nothing was saved.',
   [MASKED_CODE]:
-    'The code still holds a hidden value (***masked***). Type the real value in its place; nothing was saved.',
+    'A line with a hidden value (***masked***) was changed, copied or moved, or a line of the same login call was. Put it back as it was shown, or type the real values in its place; nothing was saved.',
   [READ_CUT]:
     'This is too long for Fivo to show whole, so it cannot be saved from here; nothing was saved. Change it in the engine’s own administrator.',
   [FORBIDDEN_CHARACTER]:

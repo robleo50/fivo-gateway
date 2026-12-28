@@ -361,6 +361,9 @@ export const READ_CATALOGUE = {
     'metaDataColumns',
   ],
   'read.channel_code': ['channel'],
+  // M38 C0b: the same GET as the code read. No new path.
+  'read.connector_settings': ['channel'],
+  'read.document_template': ['channel'],
   'read.code_templates': ['codeTemplateLibraries', 'codeTemplates'],
   'read.code_template': ['codeTemplate'],
   'read.global_scripts': ['globalScripts'],

@@ -12,7 +12,7 @@
  * Paths: `a.b` a field, `a[]` every item of a list, `a.{}` every value of a map with free
  * keys and `a.{key}` its keys.
  */
-import { hiddenMark, safeText } from './safe-view';
+import { HIDDEN_PREFIX, MASK_WORDS, hiddenMark, safeText } from './safe-view';
 import type { SafeKind } from './safe-view';
 
 /** `node`: a declared field that is not a string (a number, a flag, an object, a list). */
@@ -24,7 +24,11 @@ const FIXED_FORMATS = new Set(['uuid', 'date-time', 'date', 'time', 'duration'])
  * Every declared field of a JSON Schema by path. A string is `fixed` when the schema pins it,
  * else `free`; anything else is a `node`.
  */
-export function stringLeaves(schema: unknown): Map<string, Leaf> {
+export function stringLeaves(
+  schema: unknown,
+  /** Filled with the most characters the schema allows at each path. */
+  limits?: Map<string, number>,
+): Map<string, Leaf> {
   const leaves = new Map<string, Leaf>();
   const root = schema as Record<string, unknown>;
   const defs = { ...(root.definitions as object), ...(root.$defs as object) } as Record<
@@ -53,6 +57,8 @@ export function stringLeaves(schema: unknown): Map<string, Leaf> {
       if (at.enum.some((value) => typeof value === 'string')) put(path, 'fixed');
     } else if (typeof at.const === 'string') put(path, 'fixed');
     else if (types.includes('string')) {
+      if (typeof at.maxLength === 'number')
+        limits?.set(path, Math.min(at.maxLength, limits.get(path) ?? Infinity));
       put(path, typeof at.format === 'string' && FIXED_FORMATS.has(at.format) ? 'fixed' : 'free');
     } else if (at.type === undefined && Object.keys(at).length === 0) {
       // No schema at all: anything may stand here.
@@ -83,11 +89,14 @@ export interface SafeScope {
   kindOf: (path: string) => SafeKind | undefined;
   /** Whether a path, or anything below it, is known. */
   known: (path: string) => boolean;
+  /** The most characters the schema allows at a path. */
+  maxOf: (path: string) => number | undefined;
 }
 
 export function safeScope(
   listed: Readonly<Record<string, SafeKind>> | undefined,
   leaves: ReadonlyMap<string, Leaf>,
+  limits: ReadonlyMap<string, number> = new Map(),
 ): SafeScope {
   const prefixes = new Set<string>();
   for (const path of [...Object.keys(listed ?? {}), ...leaves.keys()]) {
@@ -110,6 +119,7 @@ export function safeScope(
     kindOf: (path) =>
       listed?.[path] ?? wholeKind(path) ?? (leaves.get(path) === 'fixed' ? 'fixed' : undefined),
     known: (path) => prefixes.has(path) || wholeKind(path) !== undefined,
+    maxOf: (path) => limits.get(path),
   };
 }
 
@@ -119,6 +129,29 @@ export interface SafeAnswer<T> {
   hidden: number;
   /** Paths of strings that are in no list: each was hidden. */
   unlisted: string[];
+  /** Paths of strings the markers made longer than the schema allows: each was cut. */
+  cut: string[];
+}
+
+/**
+ * M38 C0a: a marker is longer than most of what it hides, so a filtered text can outgrow the
+ * length its schema allows, and the whole answer would be refused. It is cut there, never in the
+ * middle of a marker (M38 C0b: nor of a mask word).
+ */
+function cutTo(text: string, max: number): string {
+  for (const word of MASK_WORDS) {
+    for (let size = 1; size < word.length; size++) {
+      if (text.startsWith(word, max - size)) return text.slice(0, max - size);
+    }
+  }
+  const cut = text.slice(0, max);
+  const open = cut.lastIndexOf(HIDDEN_PREFIX);
+  if (open >= 0 && !cut.includes(']]', open)) return cut.slice(0, open);
+  // The start of a marker's own start.
+  for (let size = HIDDEN_PREFIX.length - 1; size > 1; size--) {
+    if (cut.endsWith(HIDDEN_PREFIX.slice(0, size))) return cut.slice(0, -size);
+  }
+  return cut;
 }
 
 /** A copy of `value` with every string as an agent may see it. Never throws. */
@@ -129,6 +162,8 @@ export function safeAnswer<T>(
 ): SafeAnswer<T> {
   let hidden = 0;
   const unlisted = new Set<string>();
+  const cut = new Set<string>();
+  let cuts = 0;
   const text = (input: string, path: string, fallback?: SafeKind): string => {
     const kind = scope.kindOf(path) ?? fallback;
     if (kind === undefined) {
@@ -139,13 +174,18 @@ export function safeAnswer<T>(
     }
     const safe = safeText(input, kind, now);
     hidden += safe.hidden;
-    return safe.text;
+    const max = scope.maxOf(path);
+    if (max === undefined || safe.text.length <= max) return safe.text;
+    cut.add(path);
+    cuts++;
+    return cutTo(safe.text, max);
   };
   const walk = (node: unknown, path: string): unknown => {
     if (typeof node === 'string') return text(node, path);
     if (Array.isArray(node)) return node.map((item) => walk(item, `${path}[]`));
     if (typeof node !== 'object' || node === null) return node;
     const out: Record<string, unknown> = {};
+    const before = cuts;
     for (const [key, child] of Object.entries(node)) {
       const named = path === '' ? key : `${path}.${key}`;
       if (scope.known(named)) {
@@ -157,11 +197,17 @@ export function safeAnswer<T>(
       for (let n = 2; shown in out; n++) shown = `${text(key, `${path}.{key}`, 'text')} (${n})`;
       out[shown] = walk(child, `${path}.{}`);
     }
+    // What holds a cut text says so, as when the read itself cut it.
+    if (typeof out.truncated === 'boolean' && cuts > before) out.truncated = true;
+    // M38 C0b: how many markers it holds, so that its reader knows the text is not whole. A
+    // count of what is there, so a second pass gives the same number.
+    if (typeof out.hidden_markers === 'number')
+      out.hidden_markers = JSON.stringify(out).split(HIDDEN_PREFIX).length - 1;
     return out;
   };
   try {
-    return { value: walk(value, '') as T, hidden, unlisted: [...unlisted] };
+    return { value: walk(value, '') as T, hidden, unlisted: [...unlisted], cut: [...cut] };
   } catch {
-    return { value: hiddenMark('unchecked') as T, hidden: 1, unlisted: ['*'] };
+    return { value: hiddenMark('unchecked') as T, hidden: 1, unlisted: ['*'], cut: [] };
   }
 }

@@ -24,7 +24,7 @@
  * answer: a fixed code only.
  */
 import { createHash } from 'node:crypto';
-import { HIDDEN_PREFIX, MASK, maskCode, maskText } from './reads/mask';
+import { HIDDEN_PREFIX, MASK, maskCode, maskText, restoreMaskedCode } from './reads/mask';
 import type { HiddenText } from './reads/mask';
 import { fetchDefinition } from './reads/definition-read';
 import { ReadError } from './reads/errors';
@@ -143,9 +143,9 @@ export function settingsSha256(kind: SettingsKind, definition: string): string {
 }
 
 /**
- * The agent's scripts with each placeholder restored: a script that holds the mask word is
- * kept only when it is exactly what the read showed of the engine's script (maskCode of
- * it), and then the engine's own script is written. Anything else: `placeholder_unknown`.
+ * The edited scripts with each placeholder restored: a masked secret is put back on a line that
+ * is exactly as the read showed it, and in a login call only while every line of the call is
+ * (M38 C0a, reads/mask.ts restoreMaskedCode). Anything else: `placeholder_unknown`.
  */
 export function restoreGlobalScripts(
   next: ScriptSet,
@@ -157,9 +157,9 @@ export function restoreGlobalScripts(
       // M30 L1: first the hidden-text markers, from the view the read filtered (the masked
       // code). One that cannot be put back refuses the whole write.
       const code = unhide(next[name], maskCode(current[name]).text, 'code', hidden);
-      if (!code.includes(MASK)) return [name, code];
-      if (maskCode(current[name]).text !== code) throw new SettingsError('placeholder_unknown');
-      return [name, current[name]];
+      const whole = restoreMaskedCode(code, current[name]);
+      if (whole === undefined) throw new SettingsError('placeholder_unknown');
+      return [name, whole];
     }),
   ) as ScriptSet;
 }

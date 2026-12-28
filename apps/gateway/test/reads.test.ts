@@ -175,13 +175,13 @@ async function read(
 }
 
 describe('the read catalogue', () => {
-  it('names the same 30 reads in the protocol and in the connector (27 MCP tools, fivo_message_lineage of M32 R1c among them; M20 U7a adds read.message_attachment and M20 U8c read.server_settings and read.engine_alert, which have none)', () => {
+  it('names the same 32 reads in the protocol and in the connector (29 MCP tools, fivo_message_lineage of M32 R1c among them; M20 U7a adds read.message_attachment and M20 U8c read.server_settings and read.engine_alert, which have none)', () => {
     // M30 L3 adds read.engine_database (the engine's own database, no engine session); M30 L4a
     // adds read.message_view and read.message_trace. Each has an MCP tool.
-    expect(READ_COMMANDS).toHaveLength(30);
+    expect(READ_COMMANDS).toHaveLength(32);
     expect([...READ_COMMANDS].sort()).toEqual([...READ_NAMES].sort());
-    expect(ENGINE_READS.map((entry) => entry.tool)).toHaveLength(27);
-    expect(new Set(ENGINE_READS.map((entry) => entry.tool)).size).toBe(27);
+    expect(ENGINE_READS.map((entry) => entry.tool)).toHaveLength(29);
+    expect(new Set(ENGINE_READS.map((entry) => entry.tool)).size).toBe(29);
     // M20 U3a: read.channel_definition has its own tests (channel-definition.test.ts); M20 U7a:
     // read.message_attachment has its own (message-content.test.ts).
     expect(
@@ -198,6 +198,9 @@ describe('the read catalogue', () => {
         // M30 L4a: their own tests (safe-view-reads.test.ts).
         'read.message_view',
         'read.message_trace',
+        // M38 C0b: their own tests (connector-settings.test.ts).
+        'read.connector_settings',
+        'read.document_template',
         // M30 L3: the engine's own database, no engine session (engine-database tests).
         'read.engine_database',
       ].sort(),
@@ -815,7 +818,11 @@ describe('refusals and limits', () => {
         override: { 'read-plugins': { status: 200, body: 'FAKE not json' } },
       },
     );
-    expect(bad.outcome).toEqual({ status: 'failed', reason: 'bad_answer' });
+    expect(bad.outcome).toEqual({
+      status: 'failed',
+      reason: 'bad_answer',
+      data: { mismatch: [{ path: 'plugins', kind: 'engine_answer_not_readable' }] },
+    });
     for (const line of [...failed.lines, ...bad.lines]) expect(line).not.toMatch(PLANTED);
   });
 });

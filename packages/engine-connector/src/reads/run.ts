@@ -13,6 +13,7 @@ import type { CONTENT_SEARCH_KEYS } from '../read-calls';
 import { runServerSettingsRead } from '../server-settings';
 import { runEngineAlertRead } from '../engine-alerts';
 import type { ReadCallKey, ReadName } from '../read-calls';
+import { connectorSettings, documentTemplate } from './connector-settings';
 import { channelCode, channelDetails, channelOf, connectorsOf, templateCodeSlot } from './channel';
 import type { ConnectorCounters } from './channel';
 import {
@@ -151,7 +152,10 @@ class Reader {
         key,
         params ?? {},
         key === 'channel' ? this.limits.maxDefinitionBytes : this.limits.maxAnswerBytes,
-      );
+      ).catch((error: unknown) => {
+        // M38 C0a: which answer could not be read.
+        throw error instanceof ReadError ? new ReadError(error.code, key) : error;
+      });
       if (read.kind === 'not_found') throw new ReadError('not_found');
       return read.kind === 'empty' ? null : read.value;
     }
@@ -160,7 +164,7 @@ class Reader {
     try {
       return JSON.parse(body) as unknown;
     } catch {
-      throw new ReadError('bad_answer');
+      throw new ReadError('bad_answer', key);
     }
   }
 
@@ -392,6 +396,14 @@ async function channelCodeRead(r: Reader, args: Args) {
     },
     r.limits,
   );
+  if (built === undefined) throw new ReadError('not_found');
+  return built;
+}
+
+/** M38 C0b: one connector's settings, or a Document Writer's template (connector-settings.ts). */
+async function connectorRead(r: Reader, args: Args, build: typeof connectorSettings) {
+  const definition = await r.json('channel', { channelId: String(args.channel_id) });
+  const built = build(definition, Number(args.meta_data_id), r.limits);
   if (built === undefined) throw new ReadError('not_found');
   return built;
 }
@@ -1272,6 +1284,10 @@ export async function runRead(
       return channelDetailsRead(r, args);
     case 'read.channel_code':
       return channelCodeRead(r, args);
+    case 'read.connector_settings':
+      return connectorRead(r, args, connectorSettings);
+    case 'read.document_template':
+      return connectorRead(r, args, documentTemplate);
     case 'read.code_templates':
       return codeTemplates(r);
     case 'read.code_template':

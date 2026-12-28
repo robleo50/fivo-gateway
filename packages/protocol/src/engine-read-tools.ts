@@ -135,6 +135,8 @@ export const EngineReadToolInputSchemas: Record<string, z.ZodObject> = {
     metaDataId: metaDataId.optional(),
     step: z.number().int().min(0).max(999).optional(),
   }),
+  fivo_get_connector_settings: z.strictObject({ ...base, channelRowId, metaDataId }),
+  fivo_get_document_template: z.strictObject({ ...base, channelRowId, metaDataId }),
   fivo_list_code_templates: engineOnly,
   fivo_get_code_template: z.strictObject({ ...base, codeTemplateId: Id }),
   fivo_get_global_scripts: engineOnly,
@@ -309,6 +311,29 @@ export const ENGINE_READ_TOOL_TEXT: Record<string, { title: string; description:
       'or (with metaDataId, 0 for the source, and step from fivo_get_channel_details) a ' +
       `filter rule, transformer step, response transformer step or connector script. ${MASKED} ` +
       `${CHANNEL} ${COMMON}`,
+  },
+  fivo_get_connector_settings: {
+    title: 'Connector settings',
+    description:
+      'The settings of one connector of a channel, by metaDataId from fivo_get_channel_details ' +
+      '(0 is the source): folders and file name patterns, polling, listener, queue and response ' +
+      'settings, encoding, timeouts, HTTP method, headers and parameters, SQL, the message ' +
+      'template, and the inbound and outbound data types. Each value stands in the field of its ' +
+      'kind; empty: true is a property without a value. login says only whether a login is set, ' +
+      'never the user name or password. not_shown names every property that is left out and why: ' +
+      'secret, unknown_property (not on Fivo’s list), content (it may be a pasted message), or ' +
+      'code, with the tool that reads it in read_with. [[hidden:...]] is text Fivo does not show ' +
+      'to an AI; hidden_markers counts them, so above 0 the settings are not complete. digest ' +
+      `changes when a setting shown here changes; it is null when truncated. ${MASKED} ${CHANNEL} ${COMMON}`,
+  },
+  fivo_get_document_template: {
+    title: 'Document template',
+    description:
+      'The HTML template of one Document Writer, by metaDataId from fivo_get_channel_details: ' +
+      'its tags, styles and ${...} references. Other text, numbers and embedded images are ' +
+      '[[hidden:...]] markers; hidden_markers counts them, so above 0 the template is not ' +
+      'complete. digest changes when the template changes; it is null when truncated. An error ' +
+      `when the connector is not a Document Writer. ${MASKED} ${CHANNEL} ${COMMON}`,
   },
   fivo_list_code_templates: {
     title: 'Code templates',

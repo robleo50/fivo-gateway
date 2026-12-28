@@ -26,7 +26,9 @@ import {
   hasContentSearch,
   READ_LIMITS,
   readArgsSchemas,
+  mismatchWords,
   readEntry,
+  readMismatches,
   readResultLimit,
   readResultSchemas,
   safeReadResult,
@@ -37,6 +39,7 @@ import type {
   Payload,
   ReadCommand,
   ReadFailureCode,
+  ReadMismatch,
   ReadRefusalReason,
   RefusalReason,
 } from '@fivo/protocol';
@@ -197,7 +200,16 @@ export class ReadRunner {
         );
       }
     } catch (error) {
-      if (error instanceof ReadError) return this.#failed(command, error.code);
+      if (error instanceof ReadError) {
+        // M38 C0a: which of the engine's answers could not be read.
+        return this.#failed(
+          command,
+          error.code,
+          error.code === 'bad_answer' && error.call !== undefined
+            ? [{ path: error.call, kind: 'engine_answer_not_readable' }]
+            : undefined,
+        );
+      }
       if (error instanceof EngineCallError) {
         return this.#failed(command, error.code === 'bad_answer' ? 'bad_answer' : 'engine_error');
       }
@@ -211,7 +223,9 @@ export class ReadRunner {
       return this.#failed(command, 'content_too_large');
     }
     const checked = readResultSchemas[command].safeParse(built);
-    if (!checked.success) return this.#failed(command, 'bad_answer');
+    if (!checked.success) {
+      return this.#failed(command, 'bad_answer', readMismatches(command, checked.error));
+    }
     let data = checked.data as Record<string, unknown>;
     if (issuedBy !== undefined) {
       // M30 L1: the filter. It never throws; a field it cannot check is hidden whole. The log
@@ -259,8 +273,17 @@ export class ReadRunner {
     return { status: 'ok', data };
   }
 
-  #failed(command: ReadCommand, code: ReadFailureCode | string): Outcome {
-    this.#deps.log.warn('read.failed', { read: command, code });
-    return { status: 'failed', reason: code };
+  /** `mismatch`: where the answer did not match, as field names and fixed words; never a value. */
+  #failed(
+    command: ReadCommand,
+    code: ReadFailureCode | string,
+    mismatch?: ReadMismatch[],
+  ): Outcome {
+    if (mismatch === undefined || mismatch.length === 0) {
+      this.#deps.log.warn('read.failed', { read: command, code });
+      return { status: 'failed', reason: code };
+    }
+    this.#deps.log.warn('read.failed', { read: command, code, at: mismatchWords(mismatch) });
+    return { status: 'failed', reason: code, data: { mismatch } };
   }
 }

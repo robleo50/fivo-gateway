@@ -40,6 +40,8 @@ export const READ_LIMITS = {
   maxCodeChars: 64 * 1024,
   /** Free text the engine holds that is returned (descriptions, comments, log lines). */
   maxTextChars: 500,
+  /** M38 C0a: the rules of one filter or the steps of one transformer (Mirth has no limit). */
+  maxSteps: 2_000,
   /** One message part, for `read.message_content`. */
   maxContentChars: 32 * 1024,
   /** The JSON of one result. A bigger answer fails with `result_too_large`. */
@@ -215,6 +217,9 @@ export const SAFE_VIEW_TOOLS: readonly string[] = ['fivo_get_message_view', 'fiv
 /** The gateway feature of both reads: gateway-v0.1.45 (gateway-labels.ts). */
 export const SAFE_VIEW_FEATURE = 'safe_view' as const;
 
+/** M38 C0b: the gateway feature of both connector reads (gateway-labels.ts). */
+export const CONNECTOR_SETTINGS_FEATURE = 'connector_settings' as const;
+
 /** The scripts of a channel that `read.channel_code` can return. */
 export const CHANNEL_SCRIPTS = [
   'deploy',
@@ -253,6 +258,9 @@ export const readArgsSchemas = {
         args.step !== undefined,
       { message: 'step is required for this script', path: ['step'] },
     ),
+  // M38 C0b: one connector by its metaDataId (0 is the source; for the template, a Document Writer).
+  'read.connector_settings': z.strictObject({ channel_id: uuid, meta_data_id: metaDataId }),
+  'read.document_template': z.strictObject({ channel_id: uuid, meta_data_id: metaDataId }),
   'read.code_templates': z.strictObject({}),
   'read.code_template': z.strictObject({ code_template_id: uuid }),
   'read.global_scripts': z.strictObject({}),
@@ -505,6 +513,20 @@ export const ENGINE_READS: readonly EngineReadEntry[] = [
     tier: 0,
     minGatewayFeature: 'engine_database',
   },
+  // M38 C0b: a connector's settings by a list of what may be shown, and a Document Writer's
+  // template. Tier 2 like channel code.
+  {
+    tool: 'fivo_get_connector_settings',
+    command: 'read.connector_settings',
+    tier: 2,
+    minGatewayFeature: CONNECTOR_SETTINGS_FEATURE,
+  },
+  {
+    tool: 'fivo_get_document_template',
+    command: 'read.document_template',
+    tier: 2,
+    minGatewayFeature: CONNECTOR_SETTINGS_FEATURE,
+  },
 ];
 
 /**
@@ -695,9 +717,9 @@ const connector = z.strictObject({
       rotate: z.boolean().nullable(),
     })
     .nullable(),
-  filter: list(step, 500),
-  transformer: list(step, 500),
-  response_transformer: list(step, 500),
+  filter: list(step, READ_LIMITS.maxSteps),
+  transformer: list(step, READ_LIMITS.maxSteps),
+  response_transformer: list(step, READ_LIMITS.maxSteps),
   inbound_data_type: word.nullable(),
   outbound_data_type: word.nullable(),
   has_script: z.boolean(),
@@ -1205,11 +1227,92 @@ const messageList = z.strictObject({
   hasMore: z.boolean(),
 });
 
+// ---------------------------------------------------------------------------------------
+// M38 C0b: the settings of one connector, and the template of a Document Writer
+// ---------------------------------------------------------------------------------------
+
+/** Why a property is given by its name only. */
+export const NOT_SHOWN_REASONS = ['secret', 'unknown_property', 'code', 'content'] as const;
+const settingLimit = 1_000;
+/**
+ * One property and its value. The value stands in the field of its kind, so that the agent
+ * data filter treats it by that kind (safe-view-inventory.ts): `setting` a value the engine
+ * lets a person choose from, `label` a short text, `folder` a folder or a file name pattern,
+ * `template` a message template. `empty`: there is no value. A property with a list has one
+ * entry per item; a map one per value, with the entry's name in `key`.
+ */
+const settingEntry = z.strictObject({
+  property: name,
+  key: text().optional(),
+  empty: z.literal(true).optional(),
+  flag: z.boolean().optional(),
+  number: z.number().optional(),
+  setting: text().optional(),
+  label: text().optional(),
+  text: text().optional(),
+  host: text().optional(),
+  folder: text().optional(),
+  sql: text(READ_LIMITS.maxCodeChars).optional(),
+  code: text(READ_LIMITS.maxCodeChars).optional(),
+  template: text(READ_LIMITS.maxCodeChars).optional(),
+});
+const settingsPart = {
+  settings: list(settingEntry, settingLimit),
+  not_shown: list(
+    z.strictObject({
+      property: name,
+      reason: z.enum(NOT_SHOWN_REASONS),
+      /** The read that returns it, for `code`. */
+      read_with: z.enum(['fivo_get_channel_code', 'fivo_get_document_template']).nullable(),
+    }),
+    settingLimit,
+  ),
+};
+const connectorSettings = z.strictObject({
+  channel_id: channelId,
+  meta_data_id: count,
+  name,
+  type: word,
+  /** The class of the connector's properties, as a word; `known`: Fivo has a list for it. */
+  class: word,
+  known: z.boolean(),
+  /** Never the user name or the password. Null: this type has no login of its own. */
+  login: z.enum(['set', 'not_set', 'default']).nullable(),
+  ...settingsPart,
+  plugins: list(z.strictObject({ type: word, known: z.boolean(), ...settingsPart }), 50),
+  data_types: list(
+    z.strictObject({
+      place: z.enum(['inbound', 'outbound', 'response_inbound', 'response_outbound']),
+      type: word,
+      ...settingsPart,
+    }),
+    4,
+  ),
+  masked: count,
+  /** How many hidden-text markers the answer holds. */
+  hidden_markers: count,
+  truncated: z.boolean(),
+  digest: viewDigest,
+});
+const documentTemplate = z.strictObject({
+  channel_id: channelId,
+  meta_data_id: count,
+  name,
+  document_type: word,
+  template: text(READ_LIMITS.maxCodeChars),
+  masked: count,
+  hidden_markers: count,
+  truncated: z.boolean(),
+  digest: viewDigest,
+});
+
 export const readResultSchemas = {
   'read.server_details': serverDetails,
   'read.engine_inventory': inventory,
   'read.channel_details': channelDetails,
   'read.channel_code': channelCode,
+  'read.connector_settings': connectorSettings,
+  'read.document_template': documentTemplate,
   'read.code_templates': codeTemplates,
   'read.code_template': codeTemplate,
   'read.global_scripts': globalScripts,

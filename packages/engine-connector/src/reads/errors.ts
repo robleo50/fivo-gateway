@@ -11,7 +11,11 @@ export type ReadErrorCode =
   | 'content_too_large';
 
 export class ReadError extends Error {
-  constructor(readonly code: ReadErrorCode) {
+  constructor(
+    readonly code: ReadErrorCode,
+    /** `bad_answer`: which call of the read catalogue was not readable. A fixed key. */
+    readonly call?: string,
+  ) {
     super(`read failed: ${code}`);
     this.name = 'ReadError';
   }

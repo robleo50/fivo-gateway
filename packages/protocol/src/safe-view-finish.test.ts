@@ -262,10 +262,30 @@ const GROUPS: readonly (readonly [string, RegExp, readonly string[]])[] = [
     /[ .]state$|(from|to)State$|(initial|current)_state$|logs\[\]\.event$|messages\[\]\.status$|server_details (result\.)?status$/,
     ['STARTED', 'DEPLOYING', 'Not running', 'CONNECTED', 'ERROR', 'running'],
   ],
-  ['data types', /data_type$/, ['HL7V2', 'HL7V3', 'XML', 'EDI/X12', 'NCPDP', 'RAW']],
+  // M38 C0b: before the groups below, whose ends some of these paths share.
+  [
+    'names of the properties of a connector',
+    /(settings|not_shown)\[\]\.property$/,
+    ['queueBufferSize', 'pollConnectorProperties.pollingType', 'zimbletonOption'],
+  ],
+  [
+    'settings a person chooses from',
+    /settings\[\]\.setting$|document_type$/,
+    ['AFTER_PROCESSING', 'UTF-8', 'application/json', '0 0/15 * * * ?', 'pdf', 'Zimbleton'],
+  ],
+  [
+    'short texts of a setting',
+    /settings\[\]\.(label|key)$/,
+    ['Content-Type', '${responseHeaders}', 'Zimbleton', '***masked***'],
+  ],
+  [
+    'data types',
+    /data_type$|data_types\[\]\.type$/,
+    ['HL7V2', 'HL7V3', 'XML', 'EDI/X12', 'NCPDP', 'RAW'],
+  ],
   [
     'connector types',
-    /(source|destinations\[\])\.type$|connector_type$/,
+    /(source|destinations\[\])\.type$|connector_type$|connector_settings (result\.)?type$/,
     ['TCP Listener', 'Channel Writer', 'Source: TCP Listener', 'Destination: HTTP Sender'],
   ],
   [

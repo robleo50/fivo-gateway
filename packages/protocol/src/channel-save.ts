@@ -34,8 +34,12 @@ export const REVISION_MOVED_SENTENCE =
 /** A masked value has nothing on the engine to be restored from. Nothing was written. */
 export const MASK_WITHOUT_SOURCE = 'mask_without_source';
 export const MASK_WITHOUT_SOURCE_SENTENCE =
-  'A masked value no longer has a field on the engine to be kept from (a removed, renamed ' +
-  'or retyped connector, or a changed text around it). Type that value again; nothing was saved.';
+  'A masked value no longer has a field on the engine to be kept from: its connector was ' +
+  'removed, renamed or retyped, or its line in a script was changed, copied or moved. Put the line ' +
+  'back as it was, or type the value again; nothing was saved.';
+/** The same with the place named (fixed words, ids and positions; never a value). */
+export const maskWithoutSourceSentence = (place: string): string =>
+  `In ${place}: ${MASK_WITHOUT_SOURCE_SENTENCE.charAt(0).toLowerCase()}${MASK_WITHOUT_SOURCE_SENTENCE.slice(1)}`;
 
 /**
  * A connector keeps a masked value while a property that may decide where, or how safely,

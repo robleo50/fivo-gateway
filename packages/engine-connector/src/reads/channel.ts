@@ -4,9 +4,10 @@
  * hosts lose any user part and query; descriptions are masked. Script and step code is only
  * read for `read.channel_code`, one script at a time, masked.
  */
-import { codeField, maskText, textField } from './mask';
+import { MASK, codeField, maskText, textField } from './mask';
 import { bool, classWord, int, isObj, list, obj, str } from './mirth-json';
 import type { Obj } from './mirth-json';
+import { channelSecretValues } from './secret-keys';
 
 export interface ReadLimitsLike {
   maxCodeChars: number;
@@ -53,10 +54,18 @@ function elementRefs(part: unknown): { ref: Obj; type: string | undefined }[] {
   return found.sort((a, b) => (int(a.ref.sequenceNumber) ?? 0) - (int(b.ref.sequenceNumber) ?? 0));
 }
 
-function stepList(part: unknown) {
+/** A name with a password of the channel's connectors masked, should it repeat one. */
+function shownName(value: unknown, values: readonly string[]): string | null {
+  const name = str(value);
+  return name === null || values.length === 0
+    ? name
+    : maskText(name, MASK, values).text.slice(0, 255);
+}
+
+function stepList(part: unknown, values: readonly string[]) {
   return elementsOf(part).map((element, index) => ({
     index,
-    name: str(element.name) ?? '',
+    name: shownName(element.name, values) ?? '',
     type: classWord(element['@type'] ?? element['@class'] ?? element.type),
     enabled: bool(element.enabled),
   }));
@@ -66,7 +75,11 @@ const TLS_SCHEMES = new Set(['https', 'sftp', 'ftps', 'ldaps', 'wss', 'smtps', '
 const PLAIN_SCHEMES = new Set(['http', 'ftp', 'ldap', 'ws', 'smtp', 'tcp', 'mllp']);
 
 /** Host, port, path and TLS of a connector from its named properties only. */
-export function endpoint(props: Obj): {
+export function endpoint(
+  props: Obj,
+  /** M38 C0a: the passwords of the channel's connectors (channelSecretValues). */
+  values: readonly string[] = [],
+): {
   host: string | null;
   port: number | null;
   path: string | null;
@@ -93,7 +106,8 @@ export function endpoint(props: Obj): {
       try {
         const url = new URL(rawHost);
         if (url.username !== '' || url.password !== '') masked++;
-        host = url.hostname;
+        // An international name grows when it is written in ASCII.
+        host = url.hostname.slice(0, 255);
         port ??= url.port === '' ? null : Number(url.port);
         path ??= url.pathname === '/' ? null : url.pathname;
       } catch {
@@ -102,7 +116,7 @@ export function endpoint(props: Obj): {
     }
     if (host === null) {
       // Not a plain URL (a JDBC URL, a directory, a variable): masked text, query dropped.
-      const text = maskText(rawHost.split('?')[0] ?? '');
+      const text = maskText(rawHost.split('?')[0] ?? '', MASK, values);
       masked += text.masked;
       host = text.text.slice(0, 255);
     }
@@ -122,7 +136,7 @@ export function endpoint(props: Obj): {
   const useSsl = bool(props.useSsl) ?? bool(props.ssl) ?? bool(props.secure);
   if (useSsl !== null) tls = useSsl;
   if (path !== null) {
-    const text = maskText(path.split('?')[0] ?? '');
+    const text = maskText(path.split('?')[0] ?? '', MASK, values);
     masked += text.masked;
     path = text.text.slice(0, 255);
   }
@@ -144,28 +158,34 @@ export interface ConnectorCounters {
   queued: number;
 }
 
+/** The type of a connector as one lower-case word: `TCP Listener` is `tcp_listener`. */
+export function connectorType(connector: Obj): string {
+  const transport = str(connector.transportName) ?? classWord(obj(connector.properties)['@class']);
+  return transport
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_|_$/g, '')
+    .slice(0, 64);
+}
+
 /** One connector in the details shape. */
 export function connectorDetails(
   connector: Obj,
   counters: ConnectorCounters | null,
+  values: readonly string[] = [],
 ): { value: Record<string, unknown>; masked: number } {
   const props = obj(connector.properties);
-  const where = endpoint(props);
+  const where = endpoint(props, values);
   const dest = isObj(props.destinationConnectorProperties)
     ? props.destinationConnectorProperties
     : undefined;
   const transformer = obj(connector.transformer);
-  const transport = str(connector.transportName) ?? classWord(props['@class']);
   return {
     masked: where.masked,
     value: {
       meta_data_id: Math.max(0, int(connector.metaDataId) ?? 0),
-      name: str(connector.name) ?? '',
-      type: transport
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '_')
-        .replace(/^_|_$/g, '')
-        .slice(0, 64),
+      name: shownName(connector.name, values) ?? '',
+      type: connectorType(connector),
       enabled: bool(connector.enabled) ?? true,
       host: where.host,
       port: where.port,
@@ -181,9 +201,9 @@ export function connectorDetails(
               threads: int(dest.threadCount),
               rotate: bool(dest.rotate),
             },
-      filter: stepList(connector.filter),
-      transformer: stepList(connector.transformer),
-      response_transformer: stepList(connector.responseTransformer),
+      filter: stepList(connector.filter, values),
+      transformer: stepList(connector.transformer, values),
+      response_transformer: stepList(connector.responseTransformer, values),
       inbound_data_type: str(transformer.inboundDataType, 64),
       outbound_data_type: str(transformer.outboundDataType, 64),
       has_script: typeof props.script === 'string' && props.script.trim() !== '',
@@ -210,11 +230,12 @@ export function channelDetails(
   const { source, destinations } = connectorsOf(channel);
   const properties = obj(channel.properties);
   const metadata = obj(obj(channel.exportData).metadata);
-  const description = textField(channel.description, limits.maxTextChars);
+  const values = channelSecretValues(channel);
+  const description = textField(channel.description, limits.maxTextChars, values);
   let masked = description.masked;
   const build = (connector: Obj) => {
     const id = Math.max(0, int(connector.metaDataId) ?? 0);
-    const built = connectorDetails(connector, extra.connectorCounters.get(id) ?? null);
+    const built = connectorDetails(connector, extra.connectorCounters.get(id) ?? null, values);
     masked += built.masked;
     const knownName = extra.connectorNames.get(id);
     if (built.value.name === '' && knownName !== undefined) built.value.name = knownName;
@@ -224,7 +245,7 @@ export function channelDetails(
   const destinationDetails = destinations.slice(0, 200).map(build);
   return {
     channel_id: str(channel.id, 64) ?? '',
-    name: str(channel.name) ?? '',
+    name: shownName(channel.name, values) ?? '',
     description: description.text,
     revision: int(channel.revision),
     enabled: bool(metadata.enabled),
@@ -269,13 +290,14 @@ export function channelCode(
   const channel = channelOf(body);
   const slot = locateChannelCode(channel, args);
   if (slot === undefined) return undefined;
+  const values = channelSecretValues(channel);
   return {
     channel_id: str(channel.id, 64) ?? '',
     script: args.script,
     meta_data_id: args.meta_data_id ?? null,
     step: args.step ?? null,
-    name: slot.name,
-    ...codeField(slot.read(), limits.maxCodeChars),
+    name: shownName(slot.name, values),
+    ...codeField(slot.read(), limits.maxCodeChars, values),
   };
 }
 

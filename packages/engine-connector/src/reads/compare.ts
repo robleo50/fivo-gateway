@@ -17,6 +17,7 @@ import { channelDetails, channelOf, connectorsOf, elementCode, elementsOf } from
 import { maskCode, maskText, MASK } from './mask';
 import { int, isObj, obj, str, unwrap } from './mirth-json';
 import type { Obj } from './mirth-json';
+import { channelSecretValues } from './secret-keys';
 
 export const COMPARE_LIMITS = {
   maxDetails: 500,
@@ -198,6 +199,7 @@ export function lineDiff(
 function compareCode(
   before: Map<string, string>,
   after: Map<string, string>,
+  values: readonly string[] = [],
 ): { code: CodeChange[]; truncated: boolean } {
   const code: CodeChange[] = [];
   let truncated = false;
@@ -211,8 +213,13 @@ function compareCode(
       truncated = true;
       break;
     }
-    const maskedA = a === undefined ? '' : maskCode(a.slice(0, COMPARE_LIMITS.maxCodeChars)).text;
-    const maskedB = b === undefined ? '' : maskCode(b.slice(0, COMPARE_LIMITS.maxCodeChars)).text;
+    // Masked whole, then cut: a login cut in two would not be seen as one.
+    const shown = (text: string | undefined): string =>
+      text === undefined
+        ? ''
+        : maskCode(text, MASK, values).text.slice(0, COMPARE_LIMITS.maxCodeChars);
+    const maskedA = shown(a);
+    const maskedB = shown(b);
     const diff = lineDiff(maskedA, maskedB);
     code.push({
       location,
@@ -273,7 +280,10 @@ export function compareChannelDefinitions(before: string, after: string): Defini
   flatten(channelDetails(a, NO_EXTRAS, limits), '', detailsA);
   flatten(channelDetails(b, NO_EXTRAS, limits), '', detailsB);
   const details = compareDetails(detailsA, detailsB);
-  const code = compareCode(channelCodeLocations(channelOf(a)), channelCodeLocations(channelOf(b)));
+  const code = compareCode(channelCodeLocations(channelOf(a)), channelCodeLocations(channelOf(b)), [
+    // Either side's passwords, on both sides.
+    ...new Set([...channelSecretValues(channelOf(a)), ...channelSecretValues(channelOf(b))]),
+  ]);
   const paths: string[] = [];
   changedPaths(channelOf(a), channelOf(b), '', paths, COMPARE_LIMITS.maxPaths);
   return finish('channel', details, code, paths);

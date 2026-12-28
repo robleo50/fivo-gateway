@@ -9,11 +9,12 @@
  * Nothing here logs, and no error carries any part of a definition or of the code: a fixed
  * code only.
  */
-import { HIDDEN_PREFIX, MASK, maskCode } from './reads/mask';
+import { HIDDEN_PREFIX, MASK, maskCode, restoreMaskedCode } from './reads/mask';
 import type { HiddenText } from './reads/mask';
 import { channelOf, locateChannelCode, templateCodeSlot } from './reads/channel';
 import { isObj, unwrap } from './reads/mirth-json';
 import type { Obj } from './reads/mirth-json';
+import { channelSecretValues } from './reads/secret-keys';
 
 export type EditErrorCode =
   | 'bad_definition'
@@ -21,6 +22,8 @@ export type EditErrorCode =
   | 'edit_target_not_code'
   /** M30 L1: a hidden-text marker that cannot be put back. Nothing is written. */
   | 'hidden_text_changed'
+  /** M38 C0a: a line with a masked secret is not the line the read showed. Nothing is written. */
+  | 'masked_code'
   // M16 (tls-settings.ts): one connector's TLS settings.
   | 'connector_not_found'
   | 'connector_not_supported'
@@ -43,21 +46,33 @@ export interface CodeEdit {
 }
 
 /**
- * M30 L1: an agent's code with the engine's text put back at each hidden-text marker. The
- * agent read the filter's view of the secret-masked code, so that is what is restored from;
- * when the masked and the plain code show the same, the plain code is. A marker that cannot
- * be put back, or a result that would hold a marker or the mask word, is never written.
+ * The new code of one script with what the read did not show put back from the engine's own.
+ * The agent read the filter's view of the secret-masked code, so both are undone in that order:
+ *
+ * - M30 L1: each hidden-text marker, on a line exactly as the read showed it;
+ * - M38 C0a: each masked secret, on a line exactly as the read showed it, or for a login call
+ *   with all the lines of the call unchanged (reads/mask.ts restoreMaskedCode).
+ *
+ * What cannot be put back, or a result that would hold a marker or the mask word, is never
+ * written. `values` are the passwords of the channel the script is in.
  */
-function putBack(code: string, current: unknown, hidden: HiddenText | undefined): string {
-  if (!code.includes(HIDDEN_PREFIX)) return code;
+function putBack(
+  code: string,
+  current: unknown,
+  hidden: HiddenText | undefined,
+  values: readonly string[],
+): string {
   const plain = typeof current === 'string' ? current : '';
-  const masked = maskCode(plain).text;
-  const view = hidden?.show(plain, 'code') === hidden?.show(masked, 'code') ? plain : masked;
-  const restored = hidden?.restore(code, view, 'code');
-  if (restored === undefined || restored.includes(HIDDEN_PREFIX) || restored.includes(MASK)) {
-    throw new EditError('hidden_text_changed');
+  let text = code;
+  if (code.includes(HIDDEN_PREFIX)) {
+    const restored = hidden?.restore(code, maskCode(plain, MASK, values).text, 'code');
+    if (restored === undefined || restored.includes(HIDDEN_PREFIX))
+      throw new EditError('hidden_text_changed');
+    text = restored;
   }
-  return restored;
+  const whole = restoreMaskedCode(text, plain, MASK, values);
+  if (whole === undefined) throw new EditError('masked_code');
+  return whole;
 }
 
 function parse(definition: string): Obj {
@@ -84,6 +99,7 @@ export function applyChannelEdits(
 ): string {
   const stored = parse(definition);
   const channel = channelOf(stored);
+  const values = channelSecretValues(channel);
   for (const edit of edits) {
     const slot = locateChannelCode(channel, {
       script: edit.script,
@@ -92,7 +108,7 @@ export function applyChannelEdits(
     });
     if (slot === undefined) throw new EditError('edit_target_missing');
     if (slot.write === undefined) throw new EditError('edit_target_not_code');
-    slot.write(putBack(edit.code, slot.read(), hidden));
+    slot.write(putBack(edit.code, slot.read(), hidden, values));
   }
   return JSON.stringify(stored);
 }
@@ -111,6 +127,6 @@ export function applyTemplateEdit(definition: string, code: string, hidden?: Hid
   const stored = parse(definition);
   const slot = templateCodeSlot(unwrap(stored));
   if (slot.write === undefined) throw new EditError('edit_target_not_code');
-  slot.write(putBack(code, slot.read(), hidden));
+  slot.write(putBack(code, slot.read(), hidden, []));
   return JSON.stringify(stored);
 }

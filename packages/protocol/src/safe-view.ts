@@ -21,7 +21,14 @@
  * back at each marker whose line is unchanged, and says no otherwise (HIDDEN_TEXT_CHANGED).
  */
 import { SET_KINDS, wholeValueShown } from './safe-view-sets';
-import { HL7_MESSAGE_TYPES, HL7_SEGMENTS, SAFE_WORDS } from './safe-view-words';
+import {
+  CSS_WORDS,
+  HL7_MESSAGE_TYPES,
+  HL7_SEGMENTS,
+  HTML_ATTRIBUTES,
+  HTML_TAGS,
+  SAFE_WORDS,
+} from './safe-view-words';
 
 export const HIDDEN_KINDS = ['text', 'number', 'date', 'email', 'phone', 'unchecked'] as const;
 export type HiddenKind = (typeof HIDDEN_KINDS)[number];
@@ -89,6 +96,18 @@ export const SAFE_KINDS = [
   'host',
   /** A whole channel definition (XML). */
   'definition',
+  /**
+   * M38 C0b, the settings of a connector. Kinds of their own, so that one can be changed
+   * without the others; each has the rule of a kind above, and shows nothing more than it.
+   * A folder or a file name pattern: the rule of a `host`.
+   */
+  'folder',
+  /** An SQL statement: the rule of a `label`. A table or column name is hidden. */
+  'sql',
+  /** The message template of a writer (never a pasted message: the gateway's rule). */
+  'template',
+  /** The HTML template of a Document Writer. `template` and `html` are read as markup. */
+  'html',
   /** Never shown to an agent. */
   'opaque',
   /**
@@ -100,7 +119,7 @@ export const SAFE_KINDS = [
 export type SafeKind = (typeof SAFE_KINDS)[number];
 
 /** The secret mask words: they pass, so the save paths that know them keep working. */
-const MASK_WORDS = ['***masked***', '__FIVO_MASKED__'] as const;
+export const MASK_WORDS = ['***masked***', '__FIVO_MASKED__'] as const;
 
 type Piece = { keep: string } | { hide: string; kind: HiddenKind };
 
@@ -214,7 +233,10 @@ const TRIM = new Set([
 type TextMode = 'text' | 'label' | 'host' | 'literal';
 /** `weak`: shown unless it stands next to something hidden or to an age word. */
 type Verdict =
-  { hidden: HiddenKind } | { weak: 'number' | 'text' } | { ok: true; ageWord?: boolean };
+  | { hidden: HiddenKind }
+  | { weak: 'number' | 'text' }
+  /** `digits`: words with a number among them; hidden beside an age word (M38 C0b). */
+  | { ok: true; ageWord?: boolean; digits?: boolean };
 
 const OK: Verdict = { ok: true };
 
@@ -323,7 +345,8 @@ function judge(chunk: string, mode: TextMode): Verdict {
   // A number of six or more digits cut in short groups by signs (123-456-789) beside a word.
   if (digitRuns >= 2 && digits >= 6) return { hidden: 'number' };
   if (single && letters === 1) return { weak: 'text' };
-  return ageWord ? { ok: true, ageWord: true } : OK;
+  if (ageWord) return { ok: true, ageWord: true };
+  return hasDigits ? { ok: true, digits: true } : OK;
 }
 
 interface Chunk {
@@ -350,8 +373,14 @@ function chunksOf(text: string, mode: TextMode, clock: Clock): Chunk[] {
   // is hidden too: forward, then backward, so a run of them goes together.
   const settle = (at: number, neighbour: Chunk | undefined): void => {
     const chunk = chunks[at];
-    if (chunk === undefined || !('weak' in chunk.verdict) || neighbour === undefined) return;
+    if (chunk === undefined || neighbour === undefined) return;
     const next = neighbour.verdict;
+    // A number joined to a word or a tag, before an age word: `<b>93 years`.
+    if ('ok' in chunk.verdict && chunk.verdict.digits === true) {
+      if ('ok' in next && next.ageWord === true) chunk.verdict = { hidden: 'number' };
+      return;
+    }
+    if (!('weak' in chunk.verdict)) return;
     if (
       'hidden' in next ||
       // A small number beside a single letter: a unit, an initial, a part of something cut.
@@ -375,8 +404,10 @@ interface Span {
 }
 
 /** The runs of a free text that are hidden: every run of chunks that are not shown. */
-function hiddenRuns(text: string, mode: TextMode, clock: Clock): Span[] {
-  const chunks = chunksOf(text, mode, clock);
+const hiddenRuns = (text: string, mode: TextMode, clock: Clock): Span[] =>
+  runsOf(chunksOf(text, mode, clock));
+
+function runsOf(chunks: readonly Chunk[]): Span[] {
   const runs: Span[] = [];
   let index = 0;
   while (index < chunks.length) {
@@ -1104,6 +1135,383 @@ function filterXml(text: string, start: number, out: Out, clock: Clock, e4x: boo
   return stack.length === 0 && !e4x ? i : failed(i);
 }
 
+// ---------------------------------------------------------------------------------------
+// M38 C0b: a template with markup (a Document Writer's HTML, a writer's message template)
+// ---------------------------------------------------------------------------------------
+
+/** The filter's own words at a place: a whole marker or a secret mask word. Its length, or 0. */
+function ownWordAt(text: string, at: number): number {
+  const c = text.charAt(at);
+  if (c === '[') {
+    for (const kind of HIDDEN_KINDS) {
+      const mark = hiddenMark(kind);
+      if (text.startsWith(mark, at)) return mark.length;
+    }
+  } else if (c === '*' || c === '_') {
+    for (const word of MASK_WORDS) if (text.startsWith(word, at)) return word.length;
+  }
+  return 0;
+}
+
+const REFERENCE_MAX = SAFE_VIEW_LIMITS.maxChunk;
+/** The end of a `${...}` reference that starts at `at` (behind its brace), or 0. */
+function referenceEnd(text: string, at: number): number {
+  if (text.charAt(at) !== '$' || text.charAt(at + 1) !== '{') return 0;
+  const last = Math.min(text.length, at + REFERENCE_MAX);
+  for (let i = at + 2; i < last; i++) {
+    const c = text.charAt(i);
+    if (c === '}') return i + 1;
+    if (c === '{' || c === '\n' || c === '\r' || c === '<') return 0;
+  }
+  return 0;
+}
+
+/** `${name}`: its inside is code, so a name is shown and a literal in it is filtered. */
+function filterReference(text: string, from: number, to: number, out: Out, clock: Clock): void {
+  out.keep('${');
+  filterCode(text.slice(from + 2, to - 1), out, clock);
+  out.keep('}');
+}
+
+const CSS_NUMBER =
+  /^[-+]?(?:\d{1,3}(?:\.\d{1,3})?|\.\d{1,3})(px|pt|pc|em|rem|ex|ch|cm|mm|in|vh|vw|deg|ms|s|%)?$/i;
+const CSS_HEX = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+const CSS_GREY = /^#(..)\1\1$/;
+const isCssToken = (c: string): boolean =>
+  isNamePart(c) ||
+  c === '-' ||
+  c === '.' ||
+  c === '%' ||
+  c === '#' ||
+  c === '+' ||
+  c === '/' ||
+  c === '\\' ||
+  c === '&' ||
+  c === '@';
+
+/** A selector, a property name or a word of a value: every part of it is on a list. */
+function cssNameShown(token: string): boolean {
+  if (/^h[1-6]$/i.test(token)) return true;
+  for (const part of token.replace(/^@/, '').split(/[-_.#]/)) {
+    if (part === '' || /^\d{1,2}$/.test(part)) continue;
+    const lower = part.toLowerCase();
+    if (AGE_WORDS.has(lower)) return false;
+    if (CSS_WORDS.has(lower) || HTML_TAGS.has(lower)) continue;
+    for (const c of part) if (!isAscii(c)) return false;
+    if (wordAllowed(part, 'text')) continue;
+    const words = part.match(CAMEL) ?? [];
+    if (words.length === 0 || !words.every((w) => w.length > 1 && wordAllowed(w, 'text')))
+      return false;
+  }
+  return true;
+}
+
+/**
+ * CSS: selectors, property names and values of listed words, sizes and colours. A string, a
+ * url, a comment and any other token is hidden; one hidden token in a declaration takes the
+ * numbers of that declaration with it, and so do more than six digits without a unit.
+ */
+function filterCss(text: string, out: Out, clock: Clock): void {
+  let numbers: number[] = [];
+  let bare = 0;
+  let dirty = false;
+  const taint = (): void => {
+    for (const index of numbers) out.retract(index);
+    numbers = [];
+    dirty = true;
+  };
+  const hide = (raw: string, kind: HiddenKind): void => {
+    if (raw === '') return;
+    out.hide(raw, kind);
+    taint();
+  };
+  let i = 0;
+  while (i < text.length) {
+    clock.tick();
+    const c = text.charAt(i);
+    const own = ownWordAt(text, i);
+    const reference = own > 0 ? 0 : referenceEnd(text, i);
+    if (own > 0) {
+      out.keep(text.slice(i, i + own));
+      taint();
+      i += own;
+    } else if (reference > 0) {
+      filterReference(text, i, reference, out, clock);
+      i = reference;
+    } else if (c === '/' && text.charAt(i + 1) === '*') {
+      const end = text.indexOf('*/', i + 2);
+      if (end < 0) {
+        hide(text.slice(i), 'unchecked');
+        return;
+      }
+      const body = text.slice(i + 2, end);
+      const kind = literalKind(body, clock);
+      out.keep('/*');
+      if (kind === undefined) out.keep(body);
+      else hide(body, kind);
+      out.keep('*/');
+      i = end + 2;
+    } else if (c === '"' || c === "'") {
+      const end = text.indexOf(c, i + 1);
+      if (end < 0) {
+        hide(text.slice(i), 'unchecked');
+        return;
+      }
+      const body = text.slice(i + 1, end);
+      out.keep(c);
+      if (body.split(' ').every((word) => CSS_WORDS.has(word.toLowerCase()))) out.keep(body);
+      else {
+        const kind = literalKind(body, clock);
+        if (kind === undefined) out.keep(body);
+        else hide(body, kind);
+      }
+      out.keep(c);
+      i = end + 1;
+    } else if (c === ';' || c === '{' || c === '}') {
+      out.keep(c);
+      numbers = [];
+      bare = 0;
+      dirty = false;
+      i++;
+    } else if (isCssToken(c)) {
+      let j = i + 1;
+      while (j < text.length && isCssToken(text.charAt(j)) && ownWordAt(text, j) === 0) j++;
+      const token = text.slice(i, j);
+      if (token.toLowerCase() === 'url' && text.charAt(j) === '(') {
+        const end = text.indexOf(')', j);
+        if (end < 0) {
+          hide(text.slice(i), 'unchecked');
+          return;
+        }
+        out.keep(`${token}(`);
+        const body = text.slice(j + 1, end);
+        if (ownWordAt(body, 0) === body.length) out.keep(body);
+        else hide(body, 'text');
+        out.keep(')');
+        i = end + 1;
+        continue;
+      }
+      const number = token.length <= 16 ? CSS_NUMBER.exec(token) : null;
+      if (number !== null) {
+        if (number[1] === undefined) for (const d of token) if (isDigit(d)) bare++;
+        if (dirty) out.hide(token, 'text');
+        else {
+          numbers.push(out.keep(token));
+          if (bare > 6) taint();
+        }
+      } else if (
+        token.length <= SAFE_VIEW_LIMITS.maxChunk &&
+        ((CSS_HEX.test(token) && (!/\d{4}/.test(token) || CSS_GREY.test(token))) ||
+          cssNameShown(token))
+      ) {
+        out.keep(token);
+      } else hide(token, 'text');
+      i = j;
+    } else if (!isSpace(c) && isControl(c)) {
+      hide(c, 'text');
+      i++;
+    } else {
+      out.keep(c);
+      i++;
+    }
+  }
+}
+
+/** Attributes whose value is a size, a colour or an alignment: read as CSS. */
+const CSS_ATTRIBUTES = new Set(
+  'style width height size border cellpadding cellspacing align valign bgcolor color colspan rowspan'.split(
+    ' ',
+  ),
+);
+
+/** A name, a comment or an attribute's value of markup: any digit in it hides it whole. */
+function markupKind(text: string, clock: Clock): HiddenKind | undefined {
+  const kind = literalKind(text, clock);
+  return kind ?? (/\d/.test(text) ? 'number' : undefined);
+}
+
+function filterAttribute(name: string, body: string, out: Out, clock: Clock): void {
+  const lower = name.toLowerCase();
+  if (CSS_ATTRIBUTES.has(lower)) return filterCss(body, out, clock);
+  if ((lower === 'type' || lower === 'charset') && wholeValueShown(body, 'setting')) {
+    out.keep(body);
+    return;
+  }
+  // The parts between the references, each shown whole or not at all.
+  let from = 0;
+  const part = (to: number): void => {
+    const raw = body.slice(from, to);
+    const kind = markupKind(raw, clock);
+    if (kind === undefined) out.keep(raw);
+    else out.hide(raw, kind);
+  };
+  for (let i = 0; i < body.length; i++) {
+    clock.tick();
+    const end = referenceEnd(body, i);
+    if (end === 0) continue;
+    part(i);
+    filterReference(body, i, end, out, clock);
+    from = end;
+    i = end - 1;
+  }
+  part(body.length);
+}
+
+/** Entities that are a sign and never a letter or a digit of a value. */
+const SIGN_ENTITY =
+  /&(?:nbsp|amp|lt|gt|quot|apos|copy|reg|trade|bull|middot|ndash|mdash|hellip|deg);/y;
+const signEntityAt = (text: string, at: number): number => {
+  if (text.charAt(at) !== '&') return 0;
+  SIGN_ENTITY.lastIndex = at;
+  return SIGN_ENTITY.exec(text)?.[0].length ?? 0;
+};
+const isMarkup = (text: string, at: number): boolean => {
+  if (text.charAt(at) !== '<') return false;
+  const next = text.charAt(at + 1);
+  return isNameStart(next) || next === '/' || next === '!' || next === '?';
+};
+
+const XML_DECLARATION = /^xml version="1\.[01]"(?: encoding="[Uu][Tt][Ff]-(?:8|16)")? ?\?$/;
+
+/** Free text between tags: listed words stay; a run that holds any digit is hidden. */
+function filterMarkupText(text: string, out: Out, clock: Clock): void {
+  const chunks = chunksOf(text, 'text', clock);
+  for (const chunk of chunks) {
+    if ('hidden' in chunk.verdict) continue;
+    for (let i = chunk.from; i < chunk.to; i++) {
+      if (isDigit(text.charAt(i))) {
+        chunk.verdict = { hidden: 'number' };
+        break;
+      }
+    }
+  }
+  emit(text, runsOf(chunks), out);
+}
+
+/**
+ * HTML, or an XML or JSON template: tags, attribute names, CSS and `${...}` references are
+ * shown, and the words of the list; every other text, comment, attribute value, embedded
+ * image and number is one marker. One pass. Markup that does not close hides all that is left.
+ */
+function filterMarkup(text: string, out: Out, clock: Clock): void {
+  const rest = (from: number): void => out.hide(text.slice(from), 'unchecked');
+  const shown = (word: string, known?: ReadonlySet<string>): void => {
+    if (known?.has(word.toLowerCase()) === true) {
+      out.keep(word);
+      return;
+    }
+    const kind = markupKind(word, clock);
+    if (kind === undefined) out.keep(word);
+    else out.hide(word, kind);
+  };
+  let i = 0;
+  while (i < text.length) {
+    clock.tick();
+    const reference = referenceEnd(text, i);
+    const entity = signEntityAt(text, i);
+    if (reference > 0) {
+      filterReference(text, i, reference, out, clock);
+      i = reference;
+    } else if (entity > 0) {
+      out.keep(text.slice(i, i + entity));
+      i += entity;
+    } else if (!isMarkup(text, i)) {
+      let j = i + 1;
+      while (
+        j < text.length &&
+        !isMarkup(text, j) &&
+        referenceEnd(text, j) === 0 &&
+        signEntityAt(text, j) === 0
+      )
+        j++;
+      filterMarkupText(text.slice(i, j), out, clock);
+      i = j;
+    } else if (text.startsWith('<!--', i)) {
+      const end = text.indexOf('-->', i + 4);
+      if (end < 0) return rest(i);
+      out.keep('<!--');
+      shown(text.slice(i + 4, end));
+      out.keep('-->');
+      i = end + 3;
+    } else if (text.startsWith('<![CDATA[', i)) {
+      out.keep('<![CDATA[');
+      i += 9;
+    } else if (text.charAt(i + 1) === '!' || text.charAt(i + 1) === '?') {
+      const end = text.indexOf('>', i + 2);
+      if (end < 0) return rest(i);
+      out.keep(text.slice(i, i + 2));
+      const body = text.slice(i + 2, end);
+      if (/^doctype html$/i.test(body) || XML_DECLARATION.test(body)) out.keep(body);
+      else shown(body);
+      out.keep('>');
+      i = end + 1;
+    } else if (text.charAt(i + 1) === '/') {
+      const end = text.indexOf('>', i + 2);
+      if (end < 0) return rest(i);
+      out.keep('</');
+      shown(text.slice(i + 2, end), HTML_TAGS);
+      out.keep('>');
+      i = end + 1;
+    } else {
+      let j = i + 1;
+      while (j < text.length && !isSpace(text.charAt(j)) && !'>/'.includes(text.charAt(j))) j++;
+      const name = text.slice(i + 1, j);
+      out.keep('<');
+      shown(name, HTML_TAGS);
+      let selfClosing = false;
+      for (;;) {
+        clock.tick();
+        if (j >= text.length) return rest(j);
+        const c = text.charAt(j);
+        if (c === '>') {
+          out.keep(c);
+          j++;
+          break;
+        }
+        if (isSpace(c) || c === '/') {
+          selfClosing = c === '/' && text.charAt(j + 1) === '>';
+          out.keep(c);
+          j++;
+          continue;
+        }
+        let k = j;
+        while (k < text.length && !isSpace(text.charAt(k)) && !'=>/'.includes(text.charAt(k))) k++;
+        const attribute = text.slice(j, k);
+        shown(attribute, HTML_ATTRIBUTES);
+        j = k;
+        if (text.charAt(j) !== '=') continue;
+        out.keep('=');
+        j++;
+        const quote = text.charAt(j);
+        if (quote === '"' || quote === "'") {
+          const end = text.indexOf(quote, j + 1);
+          if (end < 0) return rest(j);
+          out.keep(quote);
+          filterAttribute(attribute, text.slice(j + 1, end), out, clock);
+          out.keep(quote);
+          j = end + 1;
+        } else {
+          while (k < text.length && !isSpace(text.charAt(k)) && text.charAt(k) !== '>') k++;
+          filterAttribute(attribute, text.slice(j, k), out, clock);
+          j = k;
+        }
+      }
+      i = j;
+      const lower = name.toLowerCase();
+      if (!selfClosing && (lower === 'style' || lower === 'script')) {
+        const closing = lower === 'style' ? /<\/style/gi : /<\/script/gi;
+        closing.lastIndex = i;
+        const end = closing.exec(text)?.index;
+        if (end === undefined) return rest(i);
+        const body = text.slice(i, end);
+        if (lower === 'style') filterCss(body, out, clock);
+        else filterCode(body, out, clock);
+        i = end;
+      }
+    }
+  }
+}
+
 function piecesOf(
   value: string,
   kind: Exclude<SafeKind, 'fixed' | 'opaque'>,
@@ -1118,6 +1526,9 @@ function piecesOf(
   } else if (kind === 'name') filterName(value, out, clock);
   else if (kind === 'text' || kind === 'label' || kind === 'host')
     filterText(value, kind, out, clock);
+  else if (kind === 'folder') filterText(value, 'host', out, clock);
+  else if (kind === 'sql') filterText(value, 'label', out, clock);
+  else if (kind === 'template' || kind === 'html') filterMarkup(value, out, clock);
   else if (wholeValueShown(value, kind)) out.keep(value);
   else filterText(value, 'label', out, clock);
   return out.pieces;
