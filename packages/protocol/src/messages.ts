@@ -3,7 +3,9 @@
  * long-poll fallback. Times are epoch milliseconds. See docs/design/m4-engine-gateway.md.
  */
 import { z } from 'zod';
+import { openCodeViewSchema } from './code-view';
 import { AgentControlLevelSchema, CommandIssuerSchema } from './agent-control';
+import { AI_CHANNEL_STATES } from './ai-channel-changes';
 import { certificatesPayloadSchema } from './certificates';
 import { codeUsesPayloadSchema } from './code-uses';
 import { factsPayloadSchema } from './inventory';
@@ -106,6 +108,13 @@ export const engineConfigSchema = z.strictObject({
    * so a config for a gateway built before M10 is unchanged.
    */
   agent_control_level: AgentControlLevelSchema.default('off'),
+  /**
+   * M38 C1a: whether agents may change this engine's channels and the code they share
+   * (ai-channel-changes.ts). Absent counts as locked: a gateway that knows the key refuses
+   * such a command until the hub says `open`. The hub sends it only to a gateway at the
+   * release that knows it (`ai_channel_changes` in gateway-labels.ts).
+   */
+  ai_channel_changes: z.enum(AI_CHANNEL_STATES).optional(),
   /**
    * M17 F1: the gateway reports this engine's deployments (deployments.ts). Absent means off:
    * the hub leaves it out while it is off, so a config for a gateway built before it is
@@ -251,6 +260,15 @@ export const commandBodySchema = z
     /** `agent` when an agent issued the command (M10), `system` for the inventory sync's
      *  backup (M11 IS1b); absent for a person. */
     issued_by: CommandIssuerSchema.optional(),
+    /**
+     * M38 C1b: the open code view of the agent that issued it, from the hub's database, never
+     * from anything the agent sent. Absent: closed. Only to a gateway at `agent_code_view`.
+     */
+    code_view: openCodeViewSchema.optional(),
+  })
+  .refine((body) => body.code_view === undefined || body.issued_by === 'agent', {
+    message: 'only an agent command carries a code view',
+    path: ['code_view'],
   })
   .refine((body) => isGatewayToolName(body.tool) === (body.engine_id === undefined), {
     message: 'a gateway tool carries no engine_id; every other tool must carry one',
@@ -403,6 +421,10 @@ export const REFUSAL_REASONS = [
   // An agent's command above the engine's agent control level (M10); also an automatic
   // certificate install on an engine below change (M15)
   'agent_level',
+  // M38 C1a: an agent's channel change while the organization's switch is at No, or on an
+  // engine whose channels are locked to AI.
+  'ai_channel_changes_off',
+  'channel_locked',
   // M15 R3: an install or roll back of a certificate runs or is unfinished on this engine
   // (for gateway.update: on this gateway), or a gateway update is staged or running.
   'renewal_running',

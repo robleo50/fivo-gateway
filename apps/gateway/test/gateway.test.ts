@@ -1,3 +1,4 @@
+import { agentDigest, agentDigestKey } from '../src/agent-digests';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -18,7 +19,7 @@ import { definitionXmlOf } from '../../../packages/engine-connector/test/helpers
 const sentJson = (body: string): unknown => JSON.parse(definitionXmlToJson(body, 16_000_000));
 /** A definition in JSON form as a read of the engine's own XML of it gives it back. */
 const asRead = (value: unknown): unknown => sentJson(definitionXmlOf(value));
-import { fromBase64Url, sealCredentials } from '@fivo/protocol';
+import { AI_CHANNEL_CHANGE_TOOLS, fromBase64Url, sealCredentials } from '@fivo/protocol';
 import { generateSigningKeyPair } from '@fivo/protocol/signing';
 import { FakeEngine } from '../../../packages/engine-connector/test/helpers/fake-engine';
 import { runCli, supportBundle } from '../src/cli';
@@ -774,7 +775,11 @@ describe('a person’s rollback and backup (M10 AC6a)', () => {
   it('refuses channel.rollback marked issued_by=agent, at any level (D-81)', async () => {
     await running();
     hub.setConfig([
-      await engineConfig('eng-1', { controls_enabled: true, agent_control_level: 'full' }),
+      await engineConfig('eng-1', {
+        controls_enabled: true,
+        agent_control_level: 'full',
+        ai_channel_changes: 'open',
+      }),
       await engineConfig('eng-2'),
     ]);
     engine.definitions.set(A, { revision: 5, body: { name: NAMES[A] } });
@@ -1087,7 +1092,11 @@ describe('an agent’s tier 3 and tier 4 changes (M10 AC6b1)', () => {
   const result = (id: string) => hub.waitFor('result', (r) => r.command_id === id);
   const level = async (agent_control_level: string, controls_enabled = true) =>
     hub.setConfig([
-      await engineConfig('eng-1', { controls_enabled, agent_control_level }),
+      await engineConfig('eng-1', {
+        controls_enabled,
+        agent_control_level,
+        ai_channel_changes: 'open',
+      }),
       await engineConfig('eng-2'),
     ]);
 
@@ -1208,13 +1217,69 @@ describe('an agent’s tier 3 and tier 4 changes (M10 AC6b1)', () => {
   });
 });
 
+describe('AI channel changes: the gateway’s own check (M38 C1a)', () => {
+  // The hub of this test asks nothing: it signs and sends whatever it is told, so what is
+  // refused here is refused by the gateway from its signed configuration alone.
+  const result = (id: string) => hub.waitFor('result', (r) => r.command_id === id);
+  const configure = async (ai_channel_changes: 'open' | 'off' | 'locked' | undefined) =>
+    hub.setConfig([
+      await engineConfig('eng-1', {
+        controls_enabled: true,
+        agent_control_level: 'full',
+        ...(ai_channel_changes === undefined ? {} : { ai_channel_changes }),
+      }),
+    ]);
+
+  it.each([...AI_CHANNEL_CHANGE_TOOLS])(
+    '%s of an agent: refused at off, at locked and without the word; checked further at open',
+    async (tool) => {
+      await running();
+      for (const [word, reason] of [
+        ['off', 'ai_channel_changes_off'],
+        ['locked', 'channel_locked'],
+        [undefined, 'channel_locked'],
+      ] as const) {
+        await configure(word);
+        const id = hub.command(tool, 'eng-1', { args: { channel_id: A }, issued_by: 'agent' });
+        expect(await result(id), String(word)).toMatchObject({ status: 'refused', reason });
+      }
+      // At open the next check answers: these arguments are not a whole frame.
+      await configure('open');
+      const open = hub.command(tool, 'eng-1', { args: {}, issued_by: 'agent' });
+      expect(await result(open)).toMatchObject({ status: 'refused', reason: 'bad_args' });
+      expect(engine.puts).toEqual([]);
+      expect(engine.changes).toEqual([]);
+    },
+  );
+
+  it('an agent’s start and stop, and a person’s changes, pass this check in every state', async () => {
+    await running();
+    for (const word of ['off', 'locked', undefined] as const) {
+      await configure(word);
+      for (const tool of ['channel.stop', 'channel.start']) {
+        const id = hub.command(tool, 'eng-1', { args: { channel_id: A }, issued_by: 'agent' });
+        expect(await result(id), tool).toMatchObject({ status: 'ok' });
+      }
+      // A person's command has no marker: it reaches its own strict frame check.
+      for (const tool of ['channel.update', 'channel.import', 'global_scripts.update']) {
+        const id = hub.command(tool, 'eng-1', { args: {} });
+        expect(await result(id), tool).toMatchObject({ status: 'refused', reason: 'bad_args' });
+      }
+    }
+  });
+});
+
 describe('an agent\u2019s update of a channel\u2019s code and of a code template (M10 AC6b2a)', () => {
   const TEMPLATE = '33333333-2222-4333-8444-555555555555';
   const PLANTED = 'made-up-planted-pass-6620';
   const result = (id: string) => hub.waitFor('result', (r) => r.command_id === id);
   const level = async (agent_control_level: string, controls_enabled = true) =>
     hub.setConfig([
-      await engineConfig('eng-1', { controls_enabled, agent_control_level }),
+      await engineConfig('eng-1', {
+        controls_enabled,
+        agent_control_level,
+        ai_channel_changes: 'open',
+      }),
       await engineConfig('eng-2'),
     ]);
   const channelFrame = (expected_revision: number) => ({
@@ -1354,7 +1419,11 @@ describe('a person’s save of a channel from the editor (M20 U5a)', () => {
   const result = (id: string) => hub.waitFor('result', (r) => r.command_id === id);
   const controls = async (controls_enabled: boolean, agent_control_level = 'off') =>
     hub.setConfig([
-      await engineConfig('eng-1', { controls_enabled, agent_control_level }),
+      await engineConfig('eng-1', {
+        controls_enabled,
+        agent_control_level,
+        ai_channel_changes: 'open',
+      }),
       await engineConfig('eng-2'),
     ]);
   const connector = (metaDataId: number, name: string, password: string) => ({
@@ -1482,7 +1551,11 @@ describe('an agent\u2019s import of a new channel (M10 AC6b2b)', () => {
   const result = (id: string) => hub.waitFor('result', (r) => r.command_id === id);
   const level = async (agent_control_level: string, controls_enabled = true) =>
     hub.setConfig([
-      await engineConfig('eng-1', { controls_enabled, agent_control_level }),
+      await engineConfig('eng-1', {
+        controls_enabled,
+        agent_control_level,
+        ai_channel_changes: 'open',
+      }),
       await engineConfig('eng-2'),
     ]);
   const definitionOf = (id: string) =>
@@ -1653,7 +1726,11 @@ describe('M20 U8a: an engine’s global scripts and configuration map', () => {
   const result = (id: string) => hub.waitFor('result', (r) => r.command_id === id);
   const level = async (agent_control_level: string, controls_enabled = true) =>
     hub.setConfig([
-      await engineConfig('eng-1', { controls_enabled, agent_control_level }),
+      await engineConfig('eng-1', {
+        controls_enabled,
+        agent_control_level,
+        ai_channel_changes: 'open',
+      }),
       await engineConfig('eng-2'),
     ]);
   const disk = (): string =>
@@ -1693,11 +1770,16 @@ describe('M20 U8a: an engine’s global scripts and configuration map', () => {
   const current = () => {
     const map = parseConfigurationMap(engine.settings.get(MAP));
     const scripts = parseGlobalScripts(engine.settings.get(SCRIPTS));
+    // M38 C1b: an agent names the view digest as its read gives it, keyed by this gateway.
+    const given = (read: string, digest: string): string =>
+      agentDigest(agentDigestKey(state), [read, 'eng-1', '', ''], digest);
     return {
       mapSha: configurationMapSha256(map),
-      mapView: configurationMapViewSha256(map),
+      mapRaw: configurationMapViewSha256(map),
+      mapView: given('read.configuration_map', configurationMapViewSha256(map)),
       scriptsSha: globalScriptsSha256(scripts),
-      scriptsView: globalScriptsViewSha256(scripts),
+      scriptsRaw: globalScriptsViewSha256(scripts),
+      scriptsView: given('read.global_scripts', globalScriptsViewSha256(scripts)),
     };
   };
 
@@ -1728,7 +1810,7 @@ describe('M20 U8a: an engine’s global scripts and configuration map', () => {
       { key: 'api.key', value: SECRET_B, comment: 'now with a comment' },
       { key: 'new.key', value: 'made-up-new-value', comment: '' },
     ]);
-    expect(answer.data).toEqual({ digest: configurationMapViewSha256(written) });
+    expect(answer.data).toEqual({ digest: current().mapView });
     // The planted values: only in the engine. Never in a frame the hub sent or received,
     // a log line or the gateway's disk.
     for (const secret of [SECRET_A, SECRET_B]) {
@@ -1776,6 +1858,8 @@ describe('M20 U8a: an engine’s global scripts and configuration map', () => {
     for (const [expected_view_sha256, expected_sha256] of [
       [now.scriptsView, 'ab'.repeat(32)],
       ['ab'.repeat(32), now.scriptsSha],
+      // M38 C1b: the digest without this gateway's key is no digest of an agent's read.
+      [now.scriptsRaw, now.scriptsSha],
     ] as const) {
       const id = hub.command('global_scripts.update', 'eng-1', {
         args: { scripts, expected_view_sha256, expected_sha256 },
@@ -1809,18 +1893,18 @@ describe('M20 U8a: an engine’s global scripts and configuration map', () => {
   });
   const seedTemplate = () =>
     engine.templates.set(TEMPLATE, { revision: 5, body: { properties: { code: '// old' } } });
-  const mapArgs = (value: string) => {
+  const mapArgs = (value: string, agent = false) => {
     const now = current();
     return {
       entries: [
         { key: 'db.url', value: MASK, comment: 'made up' },
         { key: 'api.key', value, comment: '' },
       ],
-      expected_view_sha256: now.mapView,
+      expected_view_sha256: agent ? now.mapView : now.mapRaw,
       expected_sha256: now.mapSha,
     };
   };
-  const scriptsArgs = (deploy: string) => {
+  const scriptsArgs = (deploy: string, agent = false) => {
     const now = current();
     return {
       scripts: {
@@ -1829,7 +1913,7 @@ describe('M20 U8a: an engine’s global scripts and configuration map', () => {
         preprocessor: 'return message;',
         postprocessor: 'return;',
       },
-      expected_view_sha256: now.scriptsView,
+      expected_view_sha256: agent ? now.scriptsView : now.scriptsRaw,
       expected_sha256: now.scriptsSha,
     };
   };
@@ -1886,8 +1970,8 @@ describe('M20 U8a: an engine’s global scripts and configuration map', () => {
     await running();
     const make = [
       ['code_template.update', () => templateArgs('// new \u2713 \u00e9')],
-      ['global_scripts.update', () => scriptsArgs('// new \u2713 \u00e9')],
-      ['configuration_map.update', () => mapArgs('made-up \u2713 \u00e9')],
+      ['global_scripts.update', (agent: boolean) => scriptsArgs('// new \u2713 \u00e9', agent)],
+      ['configuration_map.update', (agent: boolean) => mapArgs('made-up \u2713 \u00e9', agent)],
     ] as const;
     await level('full');
     const reasons = async (issued_by?: 'agent') => {
@@ -1896,7 +1980,7 @@ describe('M20 U8a: an engine’s global scripts and configuration map', () => {
         seed();
         seedTemplate();
         const id = hub.command(tool, 'eng-1', {
-          args: args(),
+          args: args(issued_by === 'agent'),
           ...(issued_by === undefined ? {} : { issued_by }),
         });
         found.push((await result(id)).reason);

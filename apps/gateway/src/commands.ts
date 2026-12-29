@@ -7,8 +7,7 @@
  * checks after the first four (see update.ts and discover.ts). Anything else is reported as `refused` with the reason. A control is sent once and never retried; afterwards the channel's status is
  * re-read every 2 s until the expected state or the deadline, with a `progress` each time.
  */
-import { restoreHidden, safeText } from '@fivo/protocol';
-import type { HiddenText } from '@fivo/engine-connector';
+import { codeViewOf, hiddenTextIn } from '@fivo/protocol';
 import type { KeyObject } from 'node:crypto';
 import {
   ChannelCreateError,
@@ -77,7 +76,9 @@ import {
   metaDataIdSchema,
   channelIdSchema,
   commandBodySchema,
+  aiChannelRefusal,
   engineLevelAllows,
+  isAiChannelChange,
   isBackupCommand,
   ENGINE_ALERT_CREATE_TOOL,
   ENGINE_ALERT_ROLLBACK_TOOL,
@@ -131,12 +132,6 @@ const CONTROLS: Record<
   'channel.deploy': { action: 'deploy', done: (state) => state !== UNDEPLOYED },
   'channel.redeploy': { action: 'deploy', done: (state) => state !== UNDEPLOYED },
   'channel.undeploy': { action: 'undeploy', done: (state) => state === UNDEPLOYED },
-};
-
-/** M30 L1: the agent data filter as the engine connector takes it (it does not import it). */
-const HIDDEN_TEXT: HiddenText = {
-  restore: (edited, view, kind) => restoreHidden(edited, view, kind),
-  show: (text, kind) => safeText(text, kind).text,
 };
 
 export interface RunnerDeps {
@@ -271,6 +266,7 @@ export class CommandRunner {
           command.tool,
           command.args,
           command.issued_by,
+          command.code_view,
         );
       } else if (isMessageWriteCommand(command.tool) && this.#deps.messageWrites !== undefined) {
         // Commands that change an engine never run late.
@@ -420,6 +416,18 @@ export class CommandRunner {
         command.issued_by,
       );
       return refused === undefined ? { command } : refuse(refused);
+    }
+    // M38 C1a: an agent's change of a channel, or of the code channels share, only while this
+    // engine's signed configuration says `open`: not while the organization's switch is at No,
+    // and not on an engine whose channels are locked to AI. A missing word counts as locked.
+    // The branches below check controls and the level again. A person's command and Fivo's own
+    // certificate renewals never get here with this marker.
+    if (command.issued_by === 'agent' && isAiChannelChange(command.tool)) {
+      if (!engine.controls_enabled) return refuse('controls_disabled');
+      if (!engineLevelAllows(engine.agent_control_level, command.tool))
+        return refuse('agent_level');
+      const closed = aiChannelRefusal(engine.ai_channel_changes, command.tool);
+      if (closed !== null) return refuse(closed);
     }
     // M10 AC6a: a person's rollback from a stored backup. Never an agent's (D-81), whatever
     // the engine's level; only where controls are on; the frame's arguments are strict.
@@ -783,6 +791,13 @@ export class CommandRunner {
     const session = this.#deps.session(engineId);
     if (session === undefined) return { status: 'failed', reason: 'engine_not_ready' };
     const limits = { maxDefinitionBytes: BACKUP_LIMITS.maxDefinitionBytes };
+    // M30 L1, M38 C1b: hidden text is put back in the view the agent read it in.
+    const hidden = hiddenTextIn(codeViewOf(command.code_view));
+    // M38 C1b: an agent names the digest as its read gave it, keyed by this gateway.
+    const givenAs =
+      (read: 'read.global_scripts' | 'read.configuration_map') =>
+      (viewSha256: string): string =>
+        person ? viewSha256 : (this.#deps.reads?.agentDigest(read, engineId, {}, viewSha256) ?? '');
     let run: () => Promise<{ updated: boolean; viewSha256?: string }>;
     if (isEngineRollbackTool(command.tool)) {
       const args = engineRollbackArgsSchema.safeParse(command.args);
@@ -797,9 +812,13 @@ export class CommandRunner {
         runSettingsUpdate(
           session,
           { kind: 'global_scripts', scripts: args.data.scripts },
-          { sha256: args.data.expected_sha256, viewSha256: args.data.expected_view_sha256 },
+          {
+            sha256: args.data.expected_sha256,
+            viewSha256: args.data.expected_view_sha256,
+            given: givenAs('read.global_scripts'),
+          },
           limits,
-          HIDDEN_TEXT,
+          hidden,
         );
     } else {
       const args = updateArgsSchemas['configuration_map.update'].safeParse(command.args);
@@ -808,9 +827,13 @@ export class CommandRunner {
         runSettingsUpdate(
           session,
           { kind: 'configuration_map', entries: args.data.entries },
-          { sha256: args.data.expected_sha256, viewSha256: args.data.expected_view_sha256 },
+          {
+            sha256: args.data.expected_sha256,
+            viewSha256: args.data.expected_view_sha256,
+            given: givenAs('read.configuration_map'),
+          },
           limits,
-          HIDDEN_TEXT,
+          hidden,
         );
     }
     if (this.#cancelled.has(command.id)) return { status: 'cancelled' };
@@ -839,7 +862,18 @@ export class CommandRunner {
     }
     return answer.viewSha256 === undefined
       ? { status: 'ok' }
-      : { status: 'ok', data: { digest: answer.viewSha256 } };
+      : {
+          status: 'ok',
+          data: {
+            digest: person
+              ? answer.viewSha256
+              : givenAs(
+                  command.tool === 'global_scripts.update'
+                    ? 'read.global_scripts'
+                    : 'read.configuration_map',
+                )(answer.viewSha256),
+          },
+        };
   }
 
   /**

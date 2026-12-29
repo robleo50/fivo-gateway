@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { codeViewSchema } from './code-view';
 import { AgentCeilingSchema, AgentControlLevelSchema } from './agent-control';
 import { HISTORY_GRANULARITIES } from './agent-tools';
 import {
@@ -38,6 +39,7 @@ export * from './connection-security';
 export * from './certificates';
 export * from './code-reader-release';
 export * from './code-uses';
+export * from './code-view-release';
 // M15: the renewal of an own, self-signed certificate (record, codes, schedule, commands).
 export * from './certificate-renewal';
 export * from './certificate-assign';
@@ -110,11 +112,14 @@ export * from './people-engine-reads';
 export * from './message-content';
 // M26: what Setup, Roles reads and sets.
 export * from './roles-access';
+// M38 C1a: the switch "AI channel changes" and the channel lock.
+export * from './ai-channel-changes';
 // M10 AC5: backup commands (whole definitions, gateway -> hub only, encrypted at the hub).
 export * from './engine-backups';
 // M10 AC6b1: enable, initial state, reprocess and clear statistics (agents only).
 export * from './agent-changes';
 export * from './agent-updates';
+export * from './code-view';
 export * from './safe-view';
 export * from './change-check';
 export * from './safe-view-answer';
@@ -262,6 +267,10 @@ export const FRESH_CHECK_ACTIONS = [
   'message_write',
   // M23: a standing permission for an agent to add engines.
   'agent_engine_permission_give',
+  // M38 C1a: the switch "AI channel changes" back to Yes.
+  'ai_channel_changes_allow',
+  // M38 C1b: opening or widening an agent's code view.
+  'agent_code_view_open',
 ] as const;
 export type FreshCheckAction = (typeof FRESH_CHECK_ACTIONS)[number];
 
@@ -432,6 +441,8 @@ export const AgentSchema = z.strictObject({
   revokedAt: IsoTime.nullable(),
   /** M10 AC1c: the agent's control ceiling. */
   ceiling: AgentCeilingSchema,
+  /** M38 C1b: what the agent sees of channel code. */
+  codeView: codeViewSchema,
   /** The live token's display fields, never the token. */
   token: z
     .strictObject({

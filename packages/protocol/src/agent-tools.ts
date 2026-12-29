@@ -868,6 +868,8 @@ export const AgentToolOutputSchemas = {
       }),
     }),
     organizations: z.array(z.strictObject({ id: Id, name: Text })),
+    /** M38 C1a: whether AI agents may change channels in this agent's organization at all. */
+    aiChannelChanges: z.enum(['on', 'off']),
   }),
   fivo_list_organizations: z.strictObject({
     organizations: z.array(
@@ -889,6 +891,11 @@ export const AgentToolOutputSchemas = {
        * log, in the engine's own time. Null when none is recorded.
        */
       lastStartedAt: Time.nullable(),
+      /**
+       * M38 C1a: true on every engine that is not a test engine: an agent cannot change its
+       * channels, nor the code they share. The switch of the organization is in fivo_whoami.
+       */
+      channelsLockedToAi: z.boolean(),
     }),
   }),
   fivo_list_channels: z.strictObject({

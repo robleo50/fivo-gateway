@@ -150,8 +150,10 @@ describe('the leak test: every property of every connector class', () => {
         const person = await read(SETTINGS, loaded);
         expect(JSON.stringify(person.data), `${name}: ${text}`).not.toMatch(SECRET);
         unfiltered += leaksIn(JSON.stringify(person.data)).length;
-        // The digest is of the masked view before the filter: the same for both.
-        expect(data.digest === null || data.digest === person.data.digest).toBe(true);
+        // M38 C1b: the digest is of the masked view before the filter, so an agent gets it
+        // keyed by the gateway: never the one it could compute from a guess.
+        expect(data.digest === null).toBe(person.data.digest === null);
+        if (data.digest !== null) expect(data.digest).not.toBe(person.data.digest);
       }
     }
     expect(answers).toBe(20 * TEXTS.length);

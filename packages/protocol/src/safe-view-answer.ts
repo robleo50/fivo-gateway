@@ -14,6 +14,7 @@
  */
 import { HIDDEN_PREFIX, MASK_WORDS, hiddenMark, safeText } from './safe-view';
 import type { SafeKind } from './safe-view';
+import type { CodeView } from './code-view';
 
 /** `node`: a declared field that is not a string (a number, a flag, an object, a list). */
 export type Leaf = 'fixed' | 'free' | 'node';
@@ -91,12 +92,15 @@ export interface SafeScope {
   known: (path: string) => boolean;
   /** The most characters the schema allows at a path. */
   maxOf: (path: string) => number | undefined;
+  /** M38 C1b: whether an open code view opens the field at a path. */
+  opens: (path: string) => boolean;
 }
 
 export function safeScope(
   listed: Readonly<Record<string, SafeKind>> | undefined,
   leaves: ReadonlyMap<string, Leaf>,
   limits: ReadonlyMap<string, number> = new Map(),
+  opened: readonly string[] = [],
 ): SafeScope {
   const prefixes = new Set<string>();
   for (const path of [...Object.keys(listed ?? {}), ...leaves.keys()]) {
@@ -120,6 +124,7 @@ export function safeScope(
       listed?.[path] ?? wholeKind(path) ?? (leaves.get(path) === 'fixed' ? 'fixed' : undefined),
     known: (path) => prefixes.has(path) || wholeKind(path) !== undefined,
     maxOf: (path) => limits.get(path),
+    opens: (path) => opened.includes(path),
   };
 }
 
@@ -154,11 +159,15 @@ function cutTo(text: string, max: number): string {
   return cut;
 }
 
-/** A copy of `value` with every string as an agent may see it. Never throws. */
+/**
+ * A copy of `value` with every string as an agent may see it. Never throws. `view` is the
+ * agent's code view: it counts for the fields the scope opens and for no other.
+ */
 export function safeAnswer<T>(
   value: T,
   scope: SafeScope,
   now: () => number = Date.now,
+  view: CodeView = 'closed',
 ): SafeAnswer<T> {
   let hidden = 0;
   const unlisted = new Set<string>();
@@ -172,7 +181,7 @@ export function safeAnswer<T>(
       hidden++;
       return hiddenMark('unchecked');
     }
-    const safe = safeText(input, kind, now);
+    const safe = safeText(input, kind, now, scope.opens(path) ? view : 'closed');
     hidden += safe.hidden;
     const max = scope.maxOf(path);
     if (max === undefined || safe.text.length <= max) return safe.text;

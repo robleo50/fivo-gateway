@@ -7,6 +7,8 @@ import type { MembershipRoleName } from './index';
 
 /** Why a person may not change a setting. Fixed codes, never a text. */
 export const ACCESS_WHY = [
+  /** M38 C1b: a revoked agent reads nothing. */
+  'agent_revoked',
   /** Only an admin of the organization (organization or operator level). */
   'admin_only',
   /** Only an operator-level admin. */
@@ -25,6 +27,8 @@ export const ACCESS_WHY = [
   'second_factor_needed',
   /** A person with only auditor roles never opens messages. */
   'auditor',
+  /** M38 C1b: the code view of an agent cannot be opened yet (D-282). */
+  'code_view_not_released',
   'retired',
 ] as const;
 export type AccessWhy = (typeof ACCESS_WHY)[number];

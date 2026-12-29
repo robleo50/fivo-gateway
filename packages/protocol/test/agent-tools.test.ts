@@ -312,6 +312,7 @@ describe('agent tools', () => {
         scope: { level: 'organization', orgId: ID, facilityId: null },
       },
       organizations: [{ id: ID, name: 'Alder One' }],
+      aiChannelChanges: 'on',
     };
     expect(AgentToolOutputSchemas.fivo_whoami.safeParse(whoami).success).toBe(true);
     expect(

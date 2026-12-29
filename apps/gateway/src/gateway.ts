@@ -1,4 +1,5 @@
 /** The gateway service: the link, the poller, the command runner and the local status page. */
+import { agentDigestKey } from './agent-digests';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { SessionPool } from '@fivo/engine-connector';
@@ -431,6 +432,7 @@ export class Gateway {
           saveSoon: () => this.#standIns?.saveSoon(),
         },
         viewGrant: this.#viewGrant,
+        digestKey: () => agentDigestKey(state),
       }),
       messageWrites: new MessageWriteRunner({ session: (id) => this.pool.get(id), log }),
       backups: new BackupRunner({ session: (id) => this.pool.get(id), log }),

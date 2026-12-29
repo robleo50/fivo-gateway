@@ -11,6 +11,8 @@
  * reads is in openspec/changes/m30-agent-data-filter/design.md.
  */
 import { z } from 'zod';
+import { codeViewOpens } from './code-view';
+import type { CodeView } from './code-view';
 import { ENGINE_DATABASE_READ_INVENTORY } from './engine-database';
 import type { ReadCommand } from './engine-reads';
 import { readResultSchemas } from './engine-reads';
@@ -1827,7 +1829,7 @@ export function safeScopeOf(name: string, schema: () => unknown): SafeScope {
     } catch {
       leaves = new Map();
     }
-    scope = safeScope(SAFE_VIEW_INVENTORY[name], leaves, limits);
+    scope = safeScope(SAFE_VIEW_INVENTORY[name], leaves, limits, codeViewOpens(name));
     scopes.set(name, scope);
   }
   return scope;
@@ -1841,11 +1843,13 @@ export function safeReadResult<T>(
   command: ReadCommand,
   data: T,
   now?: () => number,
+  view: CodeView = 'closed',
 ): SafeAnswer<T> {
   const safe = safeAnswer(
     data,
     safeScopeOf(command, () => readJsonSchema(command)),
     now,
+    view,
   );
   // A write starts only from a whole read: no digest with a cut one (M20 U8a).
   if (safe.cut.length > 0 && WRITE_DIGEST_READS.includes(command)) {

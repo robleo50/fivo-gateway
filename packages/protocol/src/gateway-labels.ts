@@ -212,6 +212,20 @@ export const GATEWAY_FEATURE_MINIMUMS = [
    * redesigned reader sets the number.
    */
   { feature: 'code_uses', version: '999.0.0' },
+  /**
+   * M38 C1a (m38-ai-switch-and-channel-lock): knows `ai_channel_changes` in an engine's config
+   * and refuses an agent's channel change unless it says `open`:
+   * gateway-v0.1.57, the release after gate B's 0.1.56. Below it the hub leaves the key out of
+   * the config, whose strict schema would refuse it, and the hub's own checks and the database
+   * hold alone.
+   */
+  { feature: 'ai_channel_changes', version: '0.1.57' },
+  /**
+   * M38 C1b (m38-code-view): knows `code_view` in the signed body of an agent's command, and
+   * gives an agent keyed digests: gateway-v0.1.57, as `ai_channel_changes`. Below it the hub
+   * leaves the key out and every read is filtered as with a closed view.
+   */
+  { feature: 'agent_code_view', version: '0.1.57' },
 ] as const satisfies readonly { feature: string; version: string }[];
 
 /**
@@ -222,7 +236,8 @@ export const GATEWAY_FEATURE_MINIMUMS = [
  * number, the M30 gate of L3 and L4a gave `engine_database` and `safe_view` theirs, the M32
  * gate gave `engine_plugin` its number, and the M34 gate of T2 to T4 gave
  * `connection_security_facts` its number, the M38 gate of C0 gave `connector_settings` its number, and gate B of M35 gave
- * `cert_public_export` and `connector_counters` theirs.
+ * `cert_public_export` and `connector_counters` theirs, and the sync of M38 with it gave
+ * `ai_channel_changes` and `agent_code_view` theirs (gateway-v0.1.57).
  */
 export const GATEWAY_FEATURES_NOT_RELEASED: readonly string[] = ['code_uses'];
 

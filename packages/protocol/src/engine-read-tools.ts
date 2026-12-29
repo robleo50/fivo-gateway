@@ -13,6 +13,7 @@
  * the AC2a result schema of the read, so a field the gateway did not name cannot pass.
  */
 import { z } from 'zod';
+import { isCodeViewRead, openCodeViewSchema } from './code-view';
 import { DATABASE_RECIPES } from './engine-database';
 import { AGENT_CEILINGS, AGENT_CONTROL_LEVELS, gatewayVersionAtLeast } from './agent-control';
 import {
@@ -260,6 +261,9 @@ export const EngineReadToolOutputSchemas: Record<string, z.ZodObject> = Object.f
       commandId: z.string().max(64),
       status: z.enum(ENGINE_READ_STATUSES),
       result: readResultSchemas[entry.command].optional(),
+      // M38 C1b: the view of the code an admin opened for this agent, on an answer made in it.
+      // An edit made from the answer names it. Never there with a closed view.
+      ...(isCodeViewRead(entry.command) ? { codeView: openCodeViewSchema.optional() } : {}),
       ...(entry.command === 'read.message_lineage'
         ? { channels: z.array(LineageChannelSchema).max(400).optional() }
         : {}),

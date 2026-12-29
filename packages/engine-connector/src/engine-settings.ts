@@ -375,7 +375,8 @@ export type SettingsUpdate =
 export async function runSettingsUpdate(
   transport: ReadTransport,
   update: SettingsUpdate,
-  expected: { sha256: string; viewSha256: string },
+  /** `given` (M38 C1b): the form in which the reader got the view digest. Left out: as it is. */
+  expected: { sha256: string; viewSha256: string; given?: (viewSha256: string) => string },
   limits: SettingsLimits,
   /** M30 L1: the agent data filter; without it a text that holds a marker is refused. */
   hidden?: HiddenText,
@@ -383,12 +384,13 @@ export async function runSettingsUpdate(
   const kind = update.kind;
   const before = await readSettings(transport, kind, limits);
   const parsed = parseJson(before, 'bad_answer');
+  const given = expected.given ?? ((viewSha256: string): string => viewSha256);
   let body: string;
   if (kind === 'global_scripts') {
     const current = parseGlobalScripts(parsed);
     if (
       globalScriptsSha256(current) !== expected.sha256 ||
-      globalScriptsViewSha256(current) !== expected.viewSha256
+      given(globalScriptsViewSha256(current)) !== expected.viewSha256
     ) {
       return { updated: false };
     }
@@ -397,7 +399,7 @@ export async function runSettingsUpdate(
     const current = parseConfigurationMap(parsed);
     if (
       configurationMapSha256(current) !== expected.sha256 ||
-      configurationMapViewSha256(current) !== expected.viewSha256
+      given(configurationMapViewSha256(current)) !== expected.viewSha256
     ) {
       return { updated: false };
     }

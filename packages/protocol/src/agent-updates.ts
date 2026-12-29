@@ -338,6 +338,8 @@ export const UPDATE_FAILURE_CODES = [
   'placeholder_unknown',
   // M30 L1 (safe-view.ts HIDDEN_TEXT_CHANGED).
   'hidden_text_changed',
+  // M38 C1b (code-view.ts CODE_VIEW_CHANGED).
+  'code_view_changed',
   // M38 C0a: a line with a masked secret is not as the read showed it.
   'masked_code',
   // M30 L2 (change-check.ts CHANGE_CHECK_DIFFERS).

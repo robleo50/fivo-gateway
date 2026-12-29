@@ -17,10 +17,44 @@
  * regular expressions run on pieces of at most SAFE_VIEW_LIMITS.maxChunk characters and have
  * no nested or overlapping repeats.
  *
+ * M38 C1b: an open code view (code-view.ts) shows more of some kinds: a piece the rules above
+ * hide is shown when safe-view-open.ts finds nothing in it that always stays hidden. It never
+ * hides a piece the rules above show, so each view shows all the narrower one does. While the
+ * code view is not released (code-view-release.ts), `piecesOf` reads every view as closed.
+ *
  * A save never writes a marker to an engine: `restoreHidden` puts the engine's current text
  * back at each marker whose line is unchanged, and says no otherwise (HIDDEN_TEXT_CHANGED).
  */
+import { CODE_VIEW_CHANGED, CODE_VIEW_CHANGED_SENTENCE, heldCodeView } from './code-view';
+import type { CodeView } from './code-view';
+import {
+  OPEN_LIMITS,
+  digitsAround,
+  isJsonValue,
+  joinedLiterals,
+  openShown,
+  openSpans,
+  openSql,
+  readable,
+  sixDigitDate,
+} from './safe-view-open';
 import { SET_KINDS, wholeValueShown } from './safe-view-sets';
+import {
+  AGE_WORDS,
+  DATE_SHAPES,
+  holdsDisguise,
+  isAlpha,
+  isAscii,
+  isControl,
+  isDigit,
+  isSpace,
+  joined,
+  looksEncoded,
+  shapeRuns,
+} from './safe-view-shapes';
+import type { Span } from './safe-view-shapes';
+
+export { holdsDisguise } from './safe-view-shapes';
 import {
   CSS_WORDS,
   HL7_MESSAGE_TYPES,
@@ -54,6 +88,12 @@ export const HIDDEN_TEXT_CHANGED_SENTENCE =
  */
 export const RESULT_EXPLANATIONS: Readonly<Record<string, string>> = {
   [HIDDEN_TEXT_CHANGED]: HIDDEN_TEXT_CHANGED_SENTENCE,
+  [CODE_VIEW_CHANGED]: CODE_VIEW_CHANGED_SENTENCE,
+  // M38 C1a (commands.ts AI_CHANNEL_REFUSED_AT_HUB): the switch or the lock, whichever it was.
+  ai_channel_changes_at_hub:
+    'AI agents may not change the channels of this engine now: AI channel changes are off for ' +
+    'this organization, or the channels of this engine are locked to AI. Fivo stopped the ' +
+    'change before it was sent; nothing was changed.',
 };
 
 /** The sentence for the first known code in a result summary, or null. Nothing of the summary is passed on. */
@@ -156,47 +196,14 @@ class Clock {
     this.#end = now() + SAFE_VIEW_LIMITS.maxMs;
   }
   tick(): void {
-    if ((++this.#steps & 255) === 0 && this.#now() > this.#end) throw new TimedOut();
+    if ((++this.#steps & 255) === 0) this.ask();
   }
+  /** Asks the time now: before a piece an open view reads, which can be long. */
+  readonly ask = (): void => {
+    if (this.#now() > this.#end) throw new TimedOut();
+  };
 }
 
-const isDigit = (c: string): boolean => c >= '0' && c <= '9';
-const isAscii = (c: string): boolean => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
-/** A letter: ASCII, or anything outside ASCII (which is never on the list). */
-const isAlpha = (c: string): boolean => isAscii(c) || c > '\u007f';
-const isSpace = (c: string): boolean =>
-  c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\f' || c === '\v';
-/** A control character. The white space among them is taken out before this is asked. */
-const isControl = (c: string): boolean => c < ' ' || c === '\u007f';
-
-const UNSEEN = /[\p{C}\p{M}\p{N}\p{Z}]/u;
-/**
- * Whether a text holds a character that can cut or disguise a value: a control character, an
- * invisible format character (zero width, bidi, soft hyphen), a combining mark, a space that
- * is not the ASCII space, or a digit or number sign outside ASCII. Letters outside ASCII are
- * not among them.
- */
-export function holdsDisguise(text: string): boolean {
-  for (const c of text) {
-    if (c >= ' ' && c <= '~') continue;
-    if (c <= '\u007f' || UNSEEN.test(c)) return true;
-  }
-  return false;
-}
-
-/** Words that make a small number next to them an age or a length of stay. */
-const AGE_WORDS = new Set(
-  'age aged ages year years yr yrs yo old month months mo mos day days week weeks wk wks born dob'.split(
-    ' ',
-  ),
-);
-
-const DATE_SHAPES = [
-  /^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:[T ][\d:.,+Z-]{0,24})?$/,
-  /^\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}$/,
-  /^(?:19|20)\d{6}(?:\d{2,6})?(?:[+-]\d{4})?$/,
-  /^\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d{1,6})?$/,
-];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const IPV4 = /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?::\d{1,5})?$/;
 const HL7_PATH = /^([A-Z][A-Z0-9]{2})((?:[.-]\d{1,3}){0,4})$/;
@@ -397,12 +404,6 @@ function chunksOf(text: string, mode: TextMode, clock: Clock): Chunk[] {
   return chunks;
 }
 
-interface Span {
-  from: number;
-  to: number;
-  kind: HiddenKind;
-}
-
 /** The runs of a free text that are hidden: every run of chunks that are not shown. */
 const hiddenRuns = (text: string, mode: TextMode, clock: Clock): Span[] =>
   runsOf(chunksOf(text, mode, clock));
@@ -431,6 +432,24 @@ function runsOf(chunks: readonly Chunk[]): Span[] {
   return runs;
 }
 
+/** The hidden runs without the parts that are shown. Both are sorted and do not overlap. */
+function without(hidden: readonly Span[], shown: readonly Span[]): Span[] {
+  const left: Span[] = [];
+  let next = 0;
+  for (const run of hidden) {
+    let from = run.from;
+    while (next < shown.length && (shown[next]?.to ?? 0) <= from) next++;
+    for (let at = next; at < shown.length; at++) {
+      const part = shown[at];
+      if (part === undefined || part.from >= run.to) break;
+      if (part.from > from) left.push({ from, to: part.from, kind: run.kind });
+      from = Math.max(from, part.to);
+    }
+    if (from < run.to) left.push({ from, to: run.to, kind: run.kind });
+  }
+  return left;
+}
+
 /** Writes a text with its hidden runs (sorted, not overlapping) as markers. */
 function emit(text: string, runs: readonly Span[], out: Out): void {
   let at = 0;
@@ -451,175 +470,6 @@ function filterText(text: string, mode: TextMode, out: Out, clock: Clock): void 
 const NAME_MAX = 256;
 /** A name that holds one of these is pasted HL7, XML or JSON: the strict rule of a label. */
 const PASTED = /[<>{}\\|~`\r\n]|["']\s*:|\^[^^]*\^/;
-const NAME_UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
-/** An IPv4 address, with or without a port, that stands alone. */
-const NAME_IPV4 = /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?(?![\d.])/g;
-const isAddress = (found: string): boolean =>
-  (found.split(':')[0] ?? '')
-    .split('.')
-    .every((part) => Number(part) <= 255 && (part === '0' || !part.startsWith('0')));
-const NAME_ENCODED = /%[0-9A-Fa-f]{2}|&#?[A-Za-z0-9]{1,8};|:\/\/|^www\./i;
-const NAME_EMAIL = /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,128}/g;
-const MONTH = '(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]{0,6}';
-const NAME_DATES = [
-  /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}/g,
-  /\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}/g,
-  new RegExp(`\\d{1,2}(?:st|nd|rd|th)?[\\s,._/-]{0,3}${MONTH}[\\s,._/-]{0,3}\\d{2,4}`, 'gi'),
-  new RegExp(`\\b${MONTH}[\\s,._/-]{0,3}\\d{1,2}(?:st|nd|rd|th)?[\\s,]{1,3}\\d{2,4}`, 'gi'),
-];
-const AGE = [...AGE_WORDS].join('|');
-/** A small number beside an age word; the number is the first group. */
-const NAME_AGES = [
-  new RegExp(`(?<![A-Za-z0-9])(\\d{1,3})[\\s-]{0,2}(?:${AGE})(?![A-Za-z])`, 'gi'),
-  new RegExp(`(?<![A-Za-z])(?:${AGE})[\\s:=-]{0,3}(\\d{1,3})(?![A-Za-z0-9])`, 'gi'),
-];
-/** A house number, up to three words and a street word; then up to a postal code. */
-const NAME_ADDRESS =
-  /(?<![A-Za-z0-9])\d{1,6}[A-Za-z]?\s+(?:[A-Za-z'.]{1,40}\s+){0,3}(?:street|st|avenue|ave|road|rd|boulevard|blvd|lane|ln|drive|dr|crescent|terrace|highway|hwy|parkway)(?![A-Za-z])\.?/gi;
-const NAME_POSTAL = /^(?:[\s,]{1,3}[A-Za-z'.]{1,40}){0,4}[\s,]{1,3}\d{5}(?:-\d{4})?(?![A-Za-z0-9])/;
-const BASE64_INDEX = new Map(
-  [...'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'].map((c, at) => [c, at]),
-);
-
-/** Whether a run of base64 characters is base64 of plain text, or of a document. */
-function looksEncoded(token: string, padded: boolean): boolean {
-  if (token.length < 8) return padded && token.length >= 2;
-  if (padded) return true;
-  // Three or more runs of digits inside the letters of a long run: not a word.
-  if (token.length >= 16 && (token.match(/[A-Za-z]\d+(?=[A-Za-z])/g) ?? []).length >= 3)
-    return true;
-  if (token.length % 4 === 1) return false;
-  let bits = 0;
-  let held = 0;
-  let bytes = 0;
-  for (const c of token) {
-    bits = ((bits << 6) | (BASE64_INDEX.get(c) ?? 0)) & 0xffff;
-    held += 6;
-    if (held < 8) continue;
-    held -= 8;
-    const byte = (bits >> held) & 0xff;
-    if (!(byte === 9 || byte === 10 || byte === 13 || (byte >= 32 && byte <= 126))) return false;
-    bytes++;
-  }
-  return bytes >= 6;
-}
-
-/** The parts of a name that have the shape of a personal detail. The name is short. */
-function shapeRuns(name: string): Span[] {
-  const spans: Span[] = [];
-  // An id Fivo or the engine made is never cut: it is taken out of the search.
-  // Nor is an IPv4 address with its port: the address of a system may stand in a name.
-  const text = name
-    .replace(NAME_UUID, (id) => '#'.repeat(id.length))
-    .replace(NAME_IPV4, (found) => (isAddress(found) ? '#'.repeat(found.length) : found));
-  const all = (shape: RegExp, kind: HiddenKind, group = 0): void => {
-    shape.lastIndex = 0;
-    for (let m = shape.exec(text); m !== null; m = shape.exec(text)) {
-      const part = m[group] ?? '';
-      const from = group === 0 ? m.index : m.index + m[0].indexOf(part);
-      if (part !== '') spans.push({ from, to: from + part.length, kind });
-      if (m[0] === '') shape.lastIndex++;
-    }
-  };
-  // An encoded value or a web address: the run without white space it stands in.
-  let i = 0;
-  while (i < text.length) {
-    if (isSpace(text.charAt(i))) {
-      i++;
-      continue;
-    }
-    let j = i + 1;
-    while (j < text.length && !isSpace(text.charAt(j))) j++;
-    if (NAME_ENCODED.test(text.slice(i, j))) spans.push({ from: i, to: j, kind: 'text' });
-    i = j;
-  }
-  all(NAME_EMAIL, 'email');
-  for (const shape of NAME_DATES) all(shape, 'date');
-  for (const shape of NAME_AGES) all(shape, 'number', 1);
-  NAME_ADDRESS.lastIndex = 0;
-  for (let m = NAME_ADDRESS.exec(text); m !== null; m = NAME_ADDRESS.exec(text)) {
-    const end = m.index + m[0].length;
-    const postal = NAME_POSTAL.exec(text.slice(end));
-    spans.push({ from: m.index, to: end + (postal?.[0].length ?? 0), kind: 'text' });
-  }
-  // A phone number written with separators: seven to fifteen digits in one run of digits,
-  // spaces and separators.
-  const inRegion = (c: string): boolean => isDigit(c) || ' ()._-/+'.includes(c);
-  i = 0;
-  while (i < text.length) {
-    if (!isDigit(text.charAt(i))) {
-      i++;
-      continue;
-    }
-    let j = i;
-    let last = i;
-    let digits = 0;
-    while (j < text.length && inRegion(text.charAt(j))) {
-      if (isDigit(text.charAt(j))) {
-        digits++;
-        last = j;
-      }
-      j++;
-    }
-    let from = i;
-    while (from > 0 && '(+'.includes(text.charAt(from - 1))) from--;
-    const separated = last + 1 - i > digits;
-    const region = text.slice(i, last + 1);
-    // A date with separators is a date (NAME_DATES), not a phone number.
-    const dated = DATE_SHAPES[0]?.test(region) === true || DATE_SHAPES[1]?.test(region) === true;
-    if (separated && digits >= 7 && !dated) spans.push({ from, to: last + 1, kind: 'phone' });
-    i = last + 1;
-  }
-  // A run of letters and digits: one that holds five or more digits in a row (a date when
-  // it is eight digits of one), and one that is encoded text.
-  const inToken = (c: string): boolean => isAscii(c) || isDigit(c) || c === '+' || c === '/';
-  i = 0;
-  while (i < text.length) {
-    if (!inToken(text.charAt(i))) {
-      i++;
-      continue;
-    }
-    let j = i + 1;
-    while (j < text.length && inToken(text.charAt(j))) j++;
-    let padEnd = j;
-    while (padEnd < text.length && padEnd - j < 2 && text.charAt(padEnd) === '=') padEnd++;
-    const token = text.slice(i, j);
-    if (looksEncoded(token, padEnd > j)) spans.push({ from: i, to: padEnd, kind: 'text' });
-    // Within it, each run of letters and digits alone.
-    let a = i;
-    while (a < j) {
-      if (text.charAt(a) === '+' || text.charAt(a) === '/') {
-        a++;
-        continue;
-      }
-      let b = a + 1;
-      while (b < j && text.charAt(b) !== '+' && text.charAt(b) !== '/') b++;
-      const word = text.slice(a, b);
-      if (/\d{5}/.test(word)) {
-        const date = DATE_SHAPES[2]?.test(word) === true;
-        spans.push({ from: a, to: b, kind: date ? 'date' : 'number' });
-      }
-      a = b;
-    }
-    i = j;
-  }
-  return spans;
-}
-
-/** Sorted, and joined where two overlap or touch. */
-function joined(spans: Span[]): Span[] {
-  spans.sort((a, b) => a.from - b.from || a.to - b.to);
-  const out: Span[] = [];
-  for (const span of spans) {
-    const last = out[out.length - 1];
-    if (last !== undefined && span.from <= last.to) {
-      if (span.kind !== last.kind) last.kind = 'text';
-      last.to = Math.max(last.to, span.to);
-    } else out.push({ ...span });
-  }
-  return out;
-}
-
 function nameRuns(text: string, clock: Clock): Span[] {
   // A disguised digit or an invisible character is not read by the shapes below.
   const strict = text.length > NAME_MAX || PASTED.test(text) || holdsDisguise(text);
@@ -685,6 +535,48 @@ function codeLiteralKind(body: string, clock: Clock): HiddenKind | undefined {
   return literalKind(plain, clock);
 }
 
+/** A comment: position 2 of the code view shows it when nothing in it always stays hidden. */
+function commentKind(body: string, clock: Clock, comments: boolean): HiddenKind | undefined {
+  const kind = literalKind(body, clock);
+  return kind !== undefined && comments && openShown(body, true, clock.ask, true)
+    ? undefined
+    : kind;
+}
+
+/** What a literal of code stands for, the usual escapes read. Undefined: another escape. */
+function literalText(body: string): string | undefined {
+  let plain = '';
+  for (let i = 0; i < body.length; i++) {
+    const c = body.charAt(i);
+    if (c !== '\\') {
+      plain += c;
+      continue;
+    }
+    const next = body.charAt(++i);
+    if (next === 'n' || next === 'r') plain += '\n';
+    else if (next === 't') plain += '\t';
+    else if (next !== '' && '\\\'"/`'.includes(next)) plain += next;
+    else return undefined;
+  }
+  return plain;
+}
+
+/** The same for a regular expression: a class such as \d is a space; \x, \u and \c are not read. */
+function expressionText(body: string): string | undefined {
+  let plain = '';
+  for (let i = 0; i < body.length; i++) {
+    const c = body.charAt(i);
+    if (c !== '\\') {
+      plain += c;
+      continue;
+    }
+    const next = body.charAt(++i);
+    if (next === '' || 'xuckpP'.includes(next) || isDigit(next)) return undefined;
+    plain += isAlpha(next) ? ' ' : next;
+  }
+  return plain;
+}
+
 /** Words after which a name, a literal or a number may follow on the same line. */
 const KEYWORDS = new Set(
   (
@@ -720,7 +612,9 @@ function identifierKind(name: string): HiddenKind | undefined {
 }
 
 /** Script or template code. */
-function filterCode(text: string, out: Out, clock: Clock): void {
+function filterCode(text: string, out: Out, clock: Clock, view: CodeView = 'closed'): void {
+  const open = view !== 'closed';
+  const comments = view === 'code_and_comments';
   let i = 0;
   /** Whether the last token ends a value: then `/` divides and `<` compares. */
   let afterValue = false;
@@ -736,18 +630,24 @@ function filterCode(text: string, out: Out, clock: Clock): void {
     lineValues = [];
     notCode = true;
   };
-  const value = (raw: string, kind?: HiddenKind, open = '', close = ''): void => {
+  /** `opened`: shown by the open view alone; hidden again, it keeps its quotes as a hidden one. */
+  const value = (raw: string, kind?: HiddenKind, start = '', end = '', opened = false): void => {
     if (adjacent !== NONE && !notCode) taint(); // Two values side by side is not code.
     if (notCode) {
-      out.hide(open + raw + close, 'text');
+      out.hide(start + raw + end, 'text');
       adjacent = HIDDEN;
     } else if (kind !== undefined) {
-      out.keep(open);
+      out.keep(start);
       out.hide(raw, kind);
-      out.keep(close);
+      out.keep(end);
       adjacent = HIDDEN;
+    } else if (opened) {
+      out.keep(start);
+      adjacent = out.keep(raw);
+      out.keep(end);
+      lineValues.push(adjacent);
     } else {
-      adjacent = out.keep(open + raw + close);
+      adjacent = out.keep(start + raw + end);
       lineValues.push(adjacent);
     }
     afterValue = true;
@@ -774,7 +674,7 @@ function filterCode(text: string, out: Out, clock: Clock): void {
       let j = text.indexOf('\n', i);
       if (j < 0) j = text.length;
       const body = text.slice(i + 2, j);
-      const kind = literalKind(body, clock);
+      const kind = commentKind(body, clock, comments);
       out.keep('//');
       if (kind === undefined) out.keep(body);
       else out.hide(body, kind);
@@ -783,7 +683,7 @@ function filterCode(text: string, out: Out, clock: Clock): void {
       const found = text.indexOf('*/', i + 2);
       const j = found < 0 ? text.length : found;
       const body = text.slice(i + 2, j);
-      const kind = literalKind(body, clock);
+      const kind = commentKind(body, clock, comments && found >= 0);
       out.keep('/*');
       if (kind === undefined) out.keep(body);
       else out.hide(body, kind);
@@ -807,7 +707,17 @@ function filterCode(text: string, out: Out, clock: Clock): void {
         break;
       }
       const body = text.slice(i + 1, j);
-      value(body, codeLiteralKind(body, clock), c, c);
+      let kind = codeLiteralKind(body, clock);
+      const closedKind = kind;
+      if (open && kind !== undefined && !isJsonValue(text, i)) {
+        const plain = literalText(body);
+        if (
+          plain !== undefined &&
+          openShown(joinedLiterals(text, i, j + 1, plain), comments, clock.ask, true)
+        )
+          kind = undefined;
+      }
+      value(body, kind, c, c, kind !== closedKind);
       i = j + 1;
     } else if (c === '/' && !afterValue && !notCode) {
       // A regular expression, when it ends on its line; else a division sign.
@@ -851,7 +761,13 @@ function filterCode(text: string, out: Out, clock: Clock): void {
       j++;
       const flagsFrom = j;
       while (j < text.length && isAscii(text.charAt(j))) j++;
-      value(body, literalKind(plain, clock), '/', `/${text.slice(flagsFrom, j)}`);
+      let kind = literalKind(plain, clock);
+      const closedKind = kind;
+      if (open && kind !== undefined) {
+        const read = expressionText(body);
+        if (read !== undefined && openShown(read, comments, clock.ask, true)) kind = undefined;
+      }
+      value(body, kind, '/', `/${text.slice(flagsFrom, j)}`, kind !== closedKind);
       i = j;
     } else if (
       c === '<' &&
@@ -859,7 +775,7 @@ function filterCode(text: string, out: Out, clock: Clock): void {
       (isNameStart(next) || next === '>' || next === '!' || next === '?')
     ) {
       // An XML literal (E4X).
-      const end = filterXml(text, i, out, clock, true);
+      const end = filterXml(text, i, out, clock, true, view);
       if (end < 0) {
         rest(-end - 1);
         break;
@@ -877,7 +793,14 @@ function filterCode(text: string, out: Out, clock: Clock): void {
       const number = text.slice(i, j);
       let foreign = false;
       for (const d of number) foreign ||= d > '\u007f';
-      value(number, digits >= 4 || foreign ? 'number' : undefined);
+      // An open view: a plain number of four to six digits that is no date and no part of a longer
+      // one cut by signs.
+      const shown =
+        open &&
+        /^\d{4,6}$/.test(number) &&
+        !(digits === 6 && sixDigitDate(number)) &&
+        digitsAround(text, i, j) < 7;
+      value(number, (digits >= 4 || foreign) && !shown ? 'number' : undefined);
       i = j;
     } else if (isNameStart(c)) {
       let j = i + 1;
@@ -962,7 +885,15 @@ const XML_NAMED = new Set(
  * XML from `start` to the end of its first element (or, for a definition, of the text).
  * Returns where it ended; when the XML does not close, minus the place it stopped, minus one.
  */
-function filterXml(text: string, start: number, out: Out, clock: Clock, e4x: boolean): number {
+function filterXml(
+  text: string,
+  start: number,
+  out: Out,
+  clock: Clock,
+  e4x: boolean,
+  /** For the code in an E4X literal alone: its own texts are values and stay as they are. */
+  view: CodeView = 'closed',
+): number {
   const stack: string[] = [];
   let i = start;
   const failed = (at: number): number => -at - 1;
@@ -1096,7 +1027,7 @@ function filterXml(text: string, start: number, out: Out, clock: Clock, e4x: boo
             const end = text.indexOf('}', k + 2);
             if (end < 0) return failed(i);
             out.keep('{');
-            filterCode(text.slice(k + 2, end), out, clock);
+            filterCode(text.slice(k + 2, end), out, clock, view);
             out.keep('}');
             j = end + 1;
           } else return failed(i);
@@ -1119,7 +1050,7 @@ function filterXml(text: string, start: number, out: Out, clock: Clock, e4x: boo
         if (close < 0) return failed(i);
         textNode(raw.slice(0, brace));
         out.keep('{');
-        filterCode(text.slice(i + brace + 1, close), out, clock);
+        filterCode(text.slice(i + brace + 1, close), out, clock, view);
         out.keep('}');
         i = close + 1;
       } else {
@@ -1167,9 +1098,16 @@ function referenceEnd(text: string, at: number): number {
 }
 
 /** `${name}`: its inside is code, so a name is shown and a literal in it is filtered. */
-function filterReference(text: string, from: number, to: number, out: Out, clock: Clock): void {
+function filterReference(
+  text: string,
+  from: number,
+  to: number,
+  out: Out,
+  clock: Clock,
+  view: CodeView = 'closed',
+): void {
   out.keep('${');
-  filterCode(text.slice(from + 2, to - 1), out, clock);
+  filterCode(text.slice(from + 2, to - 1), out, clock, view);
   out.keep('}');
 }
 
@@ -1330,7 +1268,7 @@ function markupKind(text: string, clock: Clock): HiddenKind | undefined {
   return kind ?? (/\d/.test(text) ? 'number' : undefined);
 }
 
-function filterAttribute(name: string, body: string, out: Out, clock: Clock): void {
+function filterAttribute(name: string, body: string, out: Out, clock: Clock, view: CodeView): void {
   const lower = name.toLowerCase();
   if (CSS_ATTRIBUTES.has(lower)) return filterCss(body, out, clock);
   if ((lower === 'type' || lower === 'charset') && wholeValueShown(body, 'setting')) {
@@ -1338,10 +1276,12 @@ function filterAttribute(name: string, body: string, out: Out, clock: Clock): vo
     return;
   }
   // The parts between the references, each shown whole or not at all.
+  const shownOpen = view !== 'closed' && openShown(body, view === 'code_and_comments', clock.ask);
   let from = 0;
   const part = (to: number): void => {
     const raw = body.slice(from, to);
-    const kind = markupKind(raw, clock);
+    // The whole value is read, so that a reference in it cuts nothing in harmless parts.
+    const kind = shownOpen ? undefined : markupKind(raw, clock);
     if (kind === undefined) out.keep(raw);
     else out.hide(raw, kind);
   };
@@ -1350,7 +1290,7 @@ function filterAttribute(name: string, body: string, out: Out, clock: Clock): vo
     const end = referenceEnd(body, i);
     if (end === 0) continue;
     part(i);
-    filterReference(body, i, end, out, clock);
+    filterReference(body, i, end, out, clock, view);
     from = end;
     i = end - 1;
   }
@@ -1370,6 +1310,56 @@ const isMarkup = (text: string, at: number): boolean => {
   const next = text.charAt(at + 1);
   return isNameStart(next) || next === '/' || next === '!' || next === '?';
 };
+
+/** Tags that stand inside a line of text: two words cut by one are still one text. */
+const INLINE_TAG =
+  /^<\/?(?:a|b|i|u|s|em|strong|small|big|sub|sup|font|span|label)(?![A-Za-z0-9-])/i;
+
+/**
+ * Whether every element of a template is one of HTML. The text of any other element is a value
+ * of an XML document, not a word of the template.
+ */
+function onlyHtml(text: string): boolean {
+  for (const [, name = ''] of text.matchAll(/<\/?([A-Za-z_][A-Za-z0-9_:.-]{0,63})/g))
+    if (!HTML_TAGS.has(name.toLowerCase())) return false;
+  return true;
+}
+
+/**
+ * A template as the text a reader sees, of the same length: tags are spaces (a line end for one
+ * that starts a new place), references letters, signs a space. What always stays hidden is
+ * looked for in it, so that a tag cuts no number and no name in harmless parts.
+ */
+function flatSpans(text: string, clock: Clock): Span[] | undefined {
+  clock.ask();
+  if (text.length > OPEN_LIMITS.maxFlat || !onlyHtml(text)) return undefined;
+  let flat = '';
+  let i = 0;
+  while (i < text.length) {
+    let end = referenceEnd(text, i);
+    let as = 'x';
+    if (end === 0) {
+      const entity = signEntityAt(text, i);
+      if (entity > 0) {
+        end = i + entity;
+        as = ' ';
+      } else if (isMarkup(text, i)) {
+        const comment = text.startsWith('<!--', i);
+        const close = text.indexOf(comment ? '-->' : '>', i);
+        end = close < 0 ? text.length : close + (comment ? 3 : 1);
+        as = INLINE_TAG.test(text.slice(i, i + 12)) ? ' ' : '\n';
+      }
+    }
+    if (end === 0) flat += text.charAt(i++);
+    else {
+      flat += as.repeat(end - i);
+      i = end;
+    }
+  }
+  const plain = readable(flat);
+  clock.ask();
+  return plain === undefined ? undefined : openSpans(plain, 'text');
+}
 
 const XML_DECLARATION = /^xml version="1\.[01]"(?: encoding="[Uu][Tt][Ff]-(?:8|16)")? ?\?$/;
 
@@ -1393,7 +1383,14 @@ function filterMarkupText(text: string, out: Out, clock: Clock): void {
  * shown, and the words of the list; every other text, comment, attribute value, embedded
  * image and number is one marker. One pass. Markup that does not close hides all that is left.
  */
-function filterMarkup(text: string, out: Out, clock: Clock): void {
+function filterMarkup(text: string, out: Out, clock: Clock, view: CodeView = 'closed'): void {
+  // An open view: the places where something hidden is cut by tags. Without them (a template
+  // over the limit, or one that cannot be read) its text stays as with a closed view.
+  const cutByTags = view === 'closed' ? undefined : flatSpans(text, clock);
+  const openText = (from: number, to: number): boolean =>
+    cutByTags !== undefined &&
+    !cutByTags.some((span) => span.from < to && span.to > from) &&
+    openShown(text.slice(from, to), false, clock.ask);
   const rest = (from: number): void => out.hide(text.slice(from), 'unchecked');
   const shown = (word: string, known?: ReadonlySet<string>): void => {
     if (known?.has(word.toLowerCase()) === true) {
@@ -1401,7 +1398,8 @@ function filterMarkup(text: string, out: Out, clock: Clock): void {
       return;
     }
     const kind = markupKind(word, clock);
-    if (kind === undefined) out.keep(word);
+    const name = view !== 'closed' && /^[A-Za-z_][A-Za-z0-9_:.-]{0,63}$/.test(word);
+    if (kind === undefined || (name && openShown(word, false, clock.ask))) out.keep(word);
     else out.hide(word, kind);
   };
   let i = 0;
@@ -1410,7 +1408,7 @@ function filterMarkup(text: string, out: Out, clock: Clock): void {
     const reference = referenceEnd(text, i);
     const entity = signEntityAt(text, i);
     if (reference > 0) {
-      filterReference(text, i, reference, out, clock);
+      filterReference(text, i, reference, out, clock, view);
       i = reference;
     } else if (entity > 0) {
       out.keep(text.slice(i, i + entity));
@@ -1424,13 +1422,16 @@ function filterMarkup(text: string, out: Out, clock: Clock): void {
         signEntityAt(text, j) === 0
       )
         j++;
-      filterMarkupText(text.slice(i, j), out, clock);
+      if (openText(i, j)) out.keep(text.slice(i, j));
+      else filterMarkupText(text.slice(i, j), out, clock);
       i = j;
     } else if (text.startsWith('<!--', i)) {
       const end = text.indexOf('-->', i + 4);
       if (end < 0) return rest(i);
       out.keep('<!--');
-      shown(text.slice(i + 4, end));
+      const comment = text.slice(i + 4, end);
+      if (view === 'code_and_comments' && openShown(comment, true, clock.ask)) out.keep(comment);
+      else shown(comment);
       out.keep('-->');
       i = end + 3;
     } else if (text.startsWith('<![CDATA[', i)) {
@@ -1487,12 +1488,12 @@ function filterMarkup(text: string, out: Out, clock: Clock): void {
           const end = text.indexOf(quote, j + 1);
           if (end < 0) return rest(j);
           out.keep(quote);
-          filterAttribute(attribute, text.slice(j + 1, end), out, clock);
+          filterAttribute(attribute, text.slice(j + 1, end), out, clock, view);
           out.keep(quote);
           j = end + 1;
         } else {
           while (k < text.length && !isSpace(text.charAt(k)) && text.charAt(k) !== '>') k++;
-          filterAttribute(attribute, text.slice(j, k), out, clock);
+          filterAttribute(attribute, text.slice(j, k), out, clock, view);
           j = k;
         }
       }
@@ -1505,30 +1506,46 @@ function filterMarkup(text: string, out: Out, clock: Clock): void {
         if (end === undefined) return rest(i);
         const body = text.slice(i, end);
         if (lower === 'style') filterCss(body, out, clock);
-        else filterCode(body, out, clock);
+        else filterCode(body, out, clock, view);
         i = end;
       }
     }
   }
 }
 
+/** Every text goes through here: the one place where a view counts, and it is closed until released. */
 function piecesOf(
   value: string,
   kind: Exclude<SafeKind, 'fixed' | 'opaque'>,
   now: () => number,
+  asked: CodeView = 'closed',
 ): Piece[] {
+  const view = heldCodeView(asked);
   if (value.length > SAFE_VIEW_LIMITS.maxChars) throw new Error('too large');
   const out = new Out();
   const clock = new Clock(now);
-  if (kind === 'code') filterCode(value, out, clock);
+  const comments = view === 'code_and_comments';
+  if (kind === 'code') filterCode(value, out, clock, view);
   else if (kind === 'definition') {
     if (filterXml(value, 0, out, clock, false) < 0) throw new Error('not a definition');
   } else if (kind === 'name') filterName(value, out, clock);
+  else if (
+    view !== 'closed' &&
+    (kind === 'folder' || kind === 'label' || kind === 'setting_name') &&
+    openShown(value, false, clock.ask)
+  )
+    out.keep(value);
   else if (kind === 'text' || kind === 'label' || kind === 'host')
     filterText(value, kind, out, clock);
   else if (kind === 'folder') filterText(value, 'host', out, clock);
-  else if (kind === 'sql') filterText(value, 'label', out, clock);
-  else if (kind === 'template' || kind === 'html') filterMarkup(value, out, clock);
+  else if (kind === 'sql') {
+    const hidden = hiddenRuns(value, 'label', clock);
+    emit(
+      value,
+      view === 'closed' ? hidden : without(hidden, openSql(value, comments, clock.ask)),
+      out,
+    );
+  } else if (kind === 'template' || kind === 'html') filterMarkup(value, out, clock, view);
   else if (wholeValueShown(value, kind)) out.keep(value);
   else filterText(value, 'label', out, clock);
   return out.pieces;
@@ -1542,12 +1559,20 @@ export interface SafeText {
   failed: boolean;
 }
 
-/** One field as an agent may see it. Never throws: a failure hides the field. */
-export function safeText(value: string, kind: SafeKind, now: () => number = Date.now): SafeText {
+/**
+ * One field as an agent may see it. Never throws: a failure hides the field. `view` is the
+ * agent's code view, for a field that view opens (CODE_VIEW_OPENED); left out, it is closed.
+ */
+export function safeText(
+  value: string,
+  kind: SafeKind,
+  now: () => number = Date.now,
+  view: CodeView = 'closed',
+): SafeText {
   if (kind === 'fixed' || value === '') return { text: value, hidden: 0, failed: false };
   if (kind === 'opaque') return { text: hiddenMark('text'), hidden: 1, failed: false };
   try {
-    const pieces = piecesOf(value, kind, now);
+    const pieces = piecesOf(value, kind, now, view);
     const out = new Out();
     out.pieces.push(...pieces);
     return {
@@ -1580,18 +1605,20 @@ function places(parts: readonly string[], marks: readonly string[]): string[] {
  * An agent's new text with the engine's current text put back at every marker. `current` is
  * the text the read filtered (so, the secret-masked view). A marker is restored only when
  * its line is exactly as the read showed it and that place is not ambiguous; otherwise, or
- * when a marker is broken, the answer is undefined and nothing may be written.
+ * when a marker is broken, the answer is undefined and nothing may be written. `view` is the
+ * code view the read was made in.
  */
 export function restoreHidden(
   edited: string,
   current: string,
   kind: 'code' | 'text' | 'name' | 'label' | 'host',
   now: () => number = Date.now,
+  view: CodeView = 'closed',
 ): string | undefined {
   if (!holdsHiddenMark(edited)) return edited;
   let pieces: Piece[];
   try {
-    pieces = piecesOf(current, kind, now);
+    pieces = piecesOf(current, kind, now, view);
   } catch {
     // The read showed the whole field as one marker: only the unchanged field goes back.
     return edited === hiddenMark('unchecked') ? current : undefined;
@@ -1630,3 +1657,17 @@ export function restoreHidden(
   });
   return holdsHiddenMark(text) ? undefined : text;
 }
+
+/**
+ * The filter as the engine connector takes it for a save (its HiddenText; it does not import
+ * this module), in the code view the agent's read was made in.
+ */
+export const hiddenTextIn = (view: CodeView) => ({
+  restore: (
+    edited: string,
+    current: string,
+    kind: 'code' | 'text' | 'name' | 'label',
+  ): string | undefined => restoreHidden(edited, current, kind, Date.now, view),
+  show: (text: string, kind: 'code' | 'text' | 'name' | 'label'): string =>
+    safeText(text, kind, Date.now, view).text,
+});

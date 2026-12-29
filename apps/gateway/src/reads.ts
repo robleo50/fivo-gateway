@@ -20,6 +20,7 @@ import {
   AGENT_CONTROL_LEVELS,
   CONTENT_LIMITS,
   CONTENT_READS,
+  codeViewOf,
   PERSON_VIEW_READS,
   DEFINITION_READ_LIMITS,
   ENGINE_DATABASE_READ,
@@ -36,6 +37,7 @@ import {
 import type {
   EngineConfig,
   LineageRefusalReason,
+  OpenCodeView,
   Payload,
   ReadCommand,
   ReadFailureCode,
@@ -43,6 +45,8 @@ import type {
   ReadRefusalReason,
   RefusalReason,
 } from '@fivo/protocol';
+import { randomBytes } from 'node:crypto';
+import { agentDigest } from './agent-digests';
 import type { Logger } from './log';
 import { messageTraceRead, messageViewRead } from './safe-view-reads';
 import type { SafeViewTable, ViewGrant } from './safe-view-reads';
@@ -77,6 +81,8 @@ export interface ReadRunnerDeps {
   standIns?: SafeViewTable;
   /** M30 L4a: opens the engine's content calls while a Safe view read runs, and only then. */
   viewGrant?: ViewGrant;
+  /** M38 C1b: the key of an agent's digests (agent-digests.ts). Without one it lives here. */
+  digestKey?: () => Buffer;
   /** Tests only (safe-view-reads.ts). */
   contentSeen?: (content: object) => void;
 }
@@ -98,9 +104,22 @@ export function agentControlLevel(engine: EngineConfig): string {
 
 export class ReadRunner {
   readonly #deps: ReadRunnerDeps;
+  #digestKey: Buffer | undefined;
 
   constructor(deps: ReadRunnerDeps) {
     this.#deps = deps;
+  }
+
+  /** The digest of a read as an agent gets it, for the read and for the write that names it. */
+  agentDigest(
+    command: ReadCommand,
+    engineId: string,
+    args: Record<string, unknown>,
+    digest: string,
+  ): string {
+    this.#digestKey ??= this.#deps.digestKey?.() ?? randomBytes(32);
+    const place = [args.channel_id ?? '', args.meta_data_id ?? ''].map(String);
+    return agentDigest(this.#digestKey, [command, engineId, ...place], digest);
   }
 
   /** Undefined when the read may run. */
@@ -157,6 +176,8 @@ export class ReadRunner {
      * through the agent data filter before it leaves this gateway.
      */
     issuedBy?: string,
+    /** M38 C1b: the agent's code view as the signed command names it. Absent: closed. */
+    codeView?: OpenCodeView,
   ): Promise<Outcome> {
     // M30 L3: the one read that does not go to the engine's web service. The agent control
     // level, the strict arguments, the self-test, the strict answer and the agent data
@@ -230,8 +251,13 @@ export class ReadRunner {
     if (issuedBy !== undefined) {
       // M30 L1: the filter. It never throws; a field it cannot check is hidden whole. The log
       // line holds counts only, never a path's value.
-      const safe = safeReadResult(command, data);
+      const view = issuedBy === 'agent' ? codeViewOf(codeView) : 'closed';
+      const safe = safeReadResult(command, data, undefined, view);
       data = safe.value;
+      if (typeof data.digest === 'string') {
+        const digest = this.agentDigest(command, engineId, parsed.data, data.digest);
+        data = { ...data, digest };
+      }
       if (safe.unlisted.length > 0) {
         this.#deps.log.warn('read.unlisted_fields', {
           read: command,

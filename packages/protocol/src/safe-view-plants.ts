@@ -132,9 +132,12 @@ export function needles(): string[] {
   return [...all];
 }
 
-/** How many needles a text holds. The text is searched whole, in lower case. */
+/**
+ * How many needles a text holds. The text is searched whole, in lower case, but for the SHA-256
+ * digests in it: random letters and digits (M38 C1b) that hold a short number now and then.
+ */
 export function leaksIn(text: string, list: readonly string[] = needles()): string[] {
-  const hay = text.toLowerCase();
+  const hay = text.toLowerCase().replace(/(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])/g, '');
   return list.filter((needle) => hay.includes(needle));
 }
 
