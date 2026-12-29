@@ -115,6 +115,7 @@ export {
   DEFINITION_READ_KEYS,
   fetchChannelDefinition,
   fetchDefinition,
+  fetchDefinitionTree,
 } from './reads/definition-read';
 export type {
   ChannelDefinitionRead,
@@ -144,7 +145,9 @@ export {
   DEFINITION_XML_MAX_DEPTH,
   DefinitionXmlError,
   definitionXmlToJson,
+  definitionXmlToTree,
 } from './reads/definition-xml';
+export type { XmlNode } from './reads/definition-xml';
 export {
   DEFINITION_MASK,
   DEFINITION_MASKED_PATHS,

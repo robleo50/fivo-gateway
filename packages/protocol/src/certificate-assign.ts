@@ -71,6 +71,12 @@ export const CertAssignArgsSchema = z.strictObject({
   change: CertAssignChangeSchema,
   /** The channel's revision the person's preview was computed at. */
   expected_revision: z.number().int().min(0).max(2_147_483_647),
+  /**
+   * M35 F2a: set only by a fix job, for the sender it paused itself (0171 lets no other
+   * command carry it). The gateway then accepts a paused channel that deploys started.
+   * Known to a gateway at the `cert_public_export` minimum; an older one refuses it.
+   */
+  paused_by_fix_job: z.literal(true).optional(),
   /** `ConnectorTls.digest` of the settings the person saw. */
   settings_digest: Fingerprint,
 });
@@ -220,6 +226,11 @@ export const CertAssignAnswerSchema = z
     presented_after: Presented,
     /** The channel's revision after the write, once it is known. */
     revision_after: z.number().int().min(0).nullable(),
+    /**
+     * M35 F2a: only after the roll back of a sender a fix job had paused. The channel was
+     * not redeployed: its definition is as before, and this is the state it was left in.
+     */
+    left: z.enum(['paused', 'stopped', 'not_deployed']).optional(),
   })
   .refine(
     (value) =>

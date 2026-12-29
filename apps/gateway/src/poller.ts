@@ -117,25 +117,39 @@ export function failureCode(error: unknown): string {
  * M27: the engine's lifetime counters, from the status answer the poll already read (no call
  * of its own). A status the engine gave no count for is null.
  */
-function lifetimeOf(status: DashboardStatus) {
-  const of = (name: string): number | null =>
-    status.lifetimeStatistics.find((entry) => entry.status === name)?.count ?? null;
+function lifetimeOf(status: Pick<DashboardStatus, 'lifetimeStatistics'>) {
   return {
-    lifetime_received: of('RECEIVED'),
-    lifetime_sent: of('SENT'),
-    lifetime_error: of('ERROR'),
-    lifetime_filtered: of('FILTERED'),
+    lifetime_received: countIn(status.lifetimeStatistics, 'RECEIVED'),
+    lifetime_sent: countIn(status.lifetimeStatistics, 'SENT'),
+    lifetime_error: countIn(status.lifetimeStatistics, 'ERROR'),
+    lifetime_filtered: countIn(status.lifetimeStatistics, 'FILTERED'),
+  };
+}
+
+const countIn = (map: DashboardStatus['statistics'], name: string): number | null =>
+  map.find((entry) => entry.status === name)?.count ?? null;
+
+/** M35 F3a: what the engine counted for one connector, from the same answer. */
+function countsOfConnector(connector: DashboardStatus['connectors'][number]) {
+  return {
+    received: countIn(connector.statistics, 'RECEIVED'),
+    sent: countIn(connector.statistics, 'SENT'),
+    error: countIn(connector.statistics, 'ERROR'),
+    filtered: countIn(connector.statistics, 'FILTERED'),
+    ...lifetimeOf(connector),
   };
 }
 
 /**
  * `lifetime`: only for an engine whose signed config says `lifetime_counters`. Without it the
- * state is what it was before M27, key for key.
+ * state is what it was before M27, key for key. `perConnector`: the same for the counts of each
+ * connector and the switch `connector_counters` (M35 F3a).
  */
 export function toChannelState(
   status: DashboardStatus,
   stats?: ChannelStatistics,
   lifetime = false,
+  perConnector = false,
 ): ChannelState {
   return {
     channel_id: status.channelId,
@@ -152,6 +166,7 @@ export function toChannelState(
       name: connector.name,
       state: connector.state,
       queued: connector.queued,
+      ...(perConnector ? countsOfConnector(connector) : {}),
     })),
   };
 }
@@ -307,6 +322,7 @@ export class Poller {
             status,
             byId.get(status.channelId),
             state.config.lifetime_counters === true,
+            state.config.connector_counters === true,
           ),
         ]),
       );

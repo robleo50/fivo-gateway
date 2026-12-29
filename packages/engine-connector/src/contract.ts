@@ -59,6 +59,10 @@ const statusFields = {
 /** The status of one connector (source or destination) inside a channel status. */
 export const connectorStatusSchema = z.object({
   ...statusFields,
+  // M35 F3a: the counts of a connector, in the form of the channel's (recorded on Mirth 4.5.2).
+  // Any other form reads as no counts, never as 0, and never refuses the status answer.
+  statistics: statisticsMapSchema.catch([]),
+  lifetimeStatistics: statisticsMapSchema.catch([]),
   metaDataId: z.number().int(),
 });
 

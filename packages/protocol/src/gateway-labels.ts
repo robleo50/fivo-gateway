@@ -191,18 +191,40 @@ export const GATEWAY_FEATURE_MINIMUMS = [
    * gateway-v0.1.55, the release the M38 gate of C0 publishes. Below it the hub refuses both reads as `gateway_too_old` and sends nothing.
    */
   { feature: 'connector_settings', version: '0.1.55' },
+  /**
+   * M35 F2a (topology-secure-connection): answers `certificate.export_public` for a
+   * certificate of the engine's local store, by alias and fingerprint: gateway-v0.1.56, the
+   * release gate B of M35 publishes (the M38 gate of C0 publishes 0.1.55 without it). Below it
+   * the hub never sends that form of the command (`gateway_outdated`), and the form of M15 goes
+   * to every gateway as before.
+   */
+  { feature: 'cert_public_export', version: '0.1.56' },
+  /**
+   * M35 F3a (topology-renew-safe-order): knows the config switch `connector_counters` and sends
+   * the counts of each connector with a channel state: gateway-v0.1.56, as `cert_public_export`. Below it the hub leaves the switch out of the config, whose
+   * strict schema would refuse it, and a renewal asks a person as before.
+   */
+  { feature: 'connector_counters', version: '0.1.56' },
+  /**
+   * M35 O2 (topology-script-reader): knows the config switch `code_uses` and sends the
+   * `code_uses` frame. A version no gateway has: gateway-v0.1.56 carries a reader that was found
+   * wrong and is redesigned (D-279), so it must never be asked. The release that carries the
+   * redesigned reader sets the number.
+   */
+  { feature: 'code_uses', version: '999.0.0' },
 ] as const satisfies readonly { feature: string; version: string }[];
 
 /**
  * Features whose minimum is a placeholder until their release is published. They are in
  * the list above, so the hub can ask for them by name, but they are kept out of the
  * `below_minimum` label: a version no gateway has would label every linked gateway.
- * Empty today: the M29 gate of C3c and C4 gave `cert_alias_facts` and `cert_by_hand` their
+ * Today only `code_uses` (D-279): the M29 gate of C3c and C4 gave `cert_alias_facts` and `cert_by_hand` their
  * number, the M30 gate of L3 and L4a gave `engine_database` and `safe_view` theirs, the M32
  * gate gave `engine_plugin` its number, and the M34 gate of T2 to T4 gave
- * `connection_security_facts` its number, and the M38 gate of C0 gave `connector_settings` its number.
+ * `connection_security_facts` its number, the M38 gate of C0 gave `connector_settings` its number, and gate B of M35 gave
+ * `cert_public_export` and `connector_counters` theirs.
  */
-export const GATEWAY_FEATURES_NOT_RELEASED: readonly string[] = [];
+export const GATEWAY_FEATURES_NOT_RELEASED: readonly string[] = ['code_uses'];
 
 /** The minimums the `below_minimum` label is computed from: the released features. */
 export const GATEWAY_LABEL_MINIMUMS: readonly { feature: string; version: string }[] =

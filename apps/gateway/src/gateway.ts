@@ -7,6 +7,7 @@ import {
   ACCESS_REJECTED,
   PLUGIN_REJECTED,
   CERTIFICATES_REJECTED,
+  CODE_USES_REFUSED,
   FACTS_REJECTED,
   configBodySchema,
   makeEnvelope,
@@ -46,6 +47,7 @@ import {
   resolvesToThisHost,
   scanKeystores,
 } from './keystore-scan';
+import { CodeUsesSync } from './code-uses';
 import { InventorySync } from './inventory';
 import { DeploymentFacts } from './deployments';
 import {
@@ -71,7 +73,12 @@ import { RenewalStore } from './renewal-store';
 import { RequestKeys } from './request-keys';
 import { AssignBackups } from './assign-backups';
 import { CertInstaller } from './cert-install';
-import { probeFingerprint, readInstallChannelFacts, readPluginVersion } from './cert-install-reads';
+import {
+  probeFingerprint,
+  probeHandshake,
+  readInstallChannelFacts,
+  readPluginVersion,
+} from './cert-install-reads';
 import { InstallJournals } from './install-journal';
 import { StoreBackups } from './store-backups';
 
@@ -135,6 +142,7 @@ export class Gateway {
   readonly link: Link;
   readonly poller: Poller;
   /** M11 IS1: the facts pass of each engine. */
+  readonly codeUses: CodeUsesSync;
   readonly inventory: InventorySync;
   /** M13 CC3: the certificate pass, run with the inventory sync. */
   readonly certificates: CertificateSync;
@@ -288,6 +296,11 @@ export class Gateway {
       scan: (engineId) => this.#scan(engineId),
       handshake: (engineId) => this.tlsProbe.handshakeCertificates(engineId),
     });
+    this.codeUses = new CodeUsesSync({
+      send: (payload) => this.link.send('code_uses', payload),
+      now: () => this.link.hubNow(),
+      log,
+    });
     this.inventory = new InventorySync({
       session: (id) => this.pool.get(id),
       send: (payload) => this.link.send('facts', payload),
@@ -295,6 +308,7 @@ export class Gateway {
       log,
       certificates: (id, session, channels) => this.certificates.run(id, session, channels),
       tlsProbe: (id, changeKeys, details) => this.tlsProbe.run(id, changeKeys, details),
+      codeUses: (id, session, list) => this.codeUses.run(id, session, list),
     });
     this.deployments = new DeploymentFacts({
       state,
@@ -347,6 +361,7 @@ export class Gateway {
       },
       pluginVersion: readPluginVersion,
       probe: probeFingerprint,
+      handshake: probeHandshake,
       probeEnabled: () => readScanSettings(state, options.env ?? process.env).tlsProbe,
       now: () => this.link.hubNow(),
       log,
@@ -461,6 +476,7 @@ export class Gateway {
     clearInterval(this.#renewalSweep);
     this.poller.stop();
     this.inventory.stop();
+    this.codeUses.stop();
     this.access.stop();
     this.plugin.stop();
     this.database.stop();
@@ -643,6 +659,7 @@ export class Gateway {
     await this.poller.snapshotAll();
     // A new link: the hub may have missed a pass, so every channel is read and sent again.
     // After the snapshots, so the hub knows every channel row the facts refer to.
+    this.codeUses.linkUp();
     this.inventory.forget();
     void this.inventory.runAll();
     void this.access.runAll();
@@ -681,6 +698,9 @@ export class Gateway {
         if (envelope.payload.code === FACTS_REJECTED) {
           // The hub did not store a pass: the next one sends every channel again.
           return this.inventory.forget(envelope.payload.engine_id);
+        }
+        if (envelope.payload.code === CODE_USES_REFUSED) {
+          return this.codeUses.refused(envelope.payload.engine_id);
         }
         if (envelope.payload.code !== 'sequence_gap') return;
         if (envelope.payload.engine_id === undefined) return this.poller.snapshotAll();
@@ -748,6 +768,7 @@ export class Gateway {
     this.#recoverRenewals();
     this.poller.configure(config.engines);
     this.deployments.configure(config.engines);
+    this.codeUses.configure(config.engines);
     this.inventory.configure(config.engines);
     this.access.configure(config.engines);
     this.plugin.configure(config.engines);

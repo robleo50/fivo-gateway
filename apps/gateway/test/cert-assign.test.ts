@@ -5,7 +5,12 @@ import path from 'node:path';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { EngineSession, readConnectorTls } from '@fivo/engine-connector';
 import type { CertificateStoreWriter } from '@fivo/engine-connector';
-import { CERT_ASSIGN_TOOL, CertAssignAnswerSchema, fromBase64Url } from '@fivo/protocol';
+import {
+  CERT_ASSIGN_TOOL,
+  CertAssignAnswerSchema,
+  FIX_ANSWERS_NO_HANDSHAKE,
+  fromBase64Url,
+} from '@fivo/protocol';
 import type { CertAssignArgs, CertAssignChange, EngineConfig } from '@fivo/protocol';
 import {
   FakePluginEngine,
@@ -227,7 +232,8 @@ async function harness(options: Options = {}) {
   }
   /** What each listener presents: its assigned certificate at its last deploy. */
   const presented = new Map<string, string>();
-  const flags = { stuck: false, probe: true };
+  const flags = { stuck: false, probe: true, probeThrows: false };
+  const handshakes: { outcome: 'ok' | 'no_tls' | 'refused'; leaf: string | null }[] = [];
   const present = (channel: PluginChannel) => {
     if (flags.stuck) return;
     const held = fake.definitions.get(channel.id);
@@ -265,6 +271,14 @@ async function harness(options: Options = {}) {
         Promise.resolve(facts.get(id) ?? { initialState: 'STARTED', connectors: [] }),
       pluginVersion: () => Promise.resolve(fake.pluginVersion ?? null),
       probe: (_host, port) => Promise.resolve(presented.get(pluginChannelId(port)) ?? null),
+      // M35 F2a: one handshake with its outcome. A test may queue what the next ones find.
+      handshake: (_host, port) => {
+        if (flags.probeThrows) return Promise.reject(new Error('made-up fault'));
+        const print = presented.get(pluginChannelId(port)) ?? null;
+        return Promise.resolve(
+          handshakes.shift() ?? { outcome: print === null ? 'no_tls' : 'ok', leaf: print },
+        );
+      },
       probeEnabled: () => flags.probe,
       now: () => Date.now(),
       sleep: () => new Promise((resolve) => setTimeout(resolve, 1)),
@@ -350,6 +364,7 @@ async function harness(options: Options = {}) {
     facts,
     presented,
     flags,
+    handshakes,
     installer,
     dyingAt,
     held,
@@ -903,5 +918,147 @@ describe('the checks of the command, before anything is read', () => {
     await installer.assign(ENGINE, running, args as unknown as CertAssignArgs);
     expect(check()).toBe('renewal_running');
     expect(h.fake.requests.filter((one) => one.method !== 'GET')).toEqual([]);
+  });
+});
+
+// M35 F2a, fix round 1 (b): a fix job that paused a sender's channel itself says so in the
+// assignment's arguments. For that command alone a paused channel that deploys started is
+// accepted; every other caller is refused as before.
+describe('certificate.assign of a channel a fix job paused (paused_by_fix_job)', () => {
+  const paused = { state: 'PAUSED', initialState: 'STARTED' } as const;
+  const change = (): CertAssignChange => ({
+    server_certificate: { alias: 'new-one', fingerprint: printOf(fresh.cert) },
+  });
+  const run = (h: Awaited<ReturnType<typeof harness>>, over: Partial<CertAssignArgs> = {}) =>
+    h.installer().assign(ENGINE, h.command(), h.args(change(), over));
+
+  it('without the argument a paused channel that deploys started is refused as before, and nothing is sent', async () => {
+    const h = await harness({ channel: paused });
+    const answer = await run(h);
+    expect(answer).toMatchObject({ status: 'failed', reason: 'channel_would_start' });
+    expect((answer.data as Json)['status']).toBe('failed');
+    expect(h.definitionPuts()).toEqual([]);
+    expect(h.controls()).toEqual([]);
+    expect(h.stateOf()).toBe('PAUSED');
+  });
+
+  it('with it the assignment runs; the redeploy starts the channel and it is left running', async () => {
+    const h = await harness({ channel: paused });
+    const answer = await run(h, { paused_by_fix_job: true });
+    expect(answer.status).toBe('ok');
+    expect(CertAssignAnswerSchema.parse(answer.data)).toMatchObject({ status: 'assigned' });
+    expect((answer.data as Json)['left']).toBeUndefined();
+    expect(h.stateOf()).toBe('STARTED');
+    expect(h.controls().filter((one) => one.endsWith('_pause'))).toEqual([]);
+    expect(h.journaled.some((one) => one.assign?.paused_by_job === true)).toBe(true);
+  });
+
+  it('it lifts nothing else: a stopped channel that deploys started, and a paused one that deploys stopped, are refused', async () => {
+    for (const channel of [
+      { state: 'STOPPED', initialState: 'STARTED' },
+      { state: 'PAUSED', initialState: 'STOPPED' },
+    ] as const) {
+      const h = await harness({ channel });
+      const answer = await run(h, { paused_by_fix_job: true });
+      expect(answer).toMatchObject({ status: 'failed', reason: 'channel_would_start' });
+      expect(h.definitionPuts()).toEqual([]);
+      expect(h.controls()).toEqual([]);
+    }
+  });
+
+  it('a channel that runs is assigned as always, with or without it', async () => {
+    const h = await harness();
+    const answer = await run(h, { paused_by_fix_job: true });
+    expect(CertAssignAnswerSchema.parse(answer.data)).toMatchObject({ status: 'assigned' });
+    expect(h.journaled.every((one) => one.assign?.paused_by_job === undefined)).toBe(true);
+    expect(h.stateOf()).toBe('STARTED');
+  });
+
+  it('a failed check after the redeploy: the definition is put back, the channel is paused and NOT redeployed, and the answer says how it was left', async () => {
+    const h = await harness({ channel: paused });
+    // Equal apart from the engine's own marks of a save (its revision and save time).
+    const plain = (value: DefinitionJson): DefinitionJson => {
+      const copy = comparable(value);
+      copy.channel.revision = 0;
+      return copy;
+    };
+    const before = plain(h.held());
+    const present = h.fake.onDeploy;
+    h.fake.onDeploy = (channel) => {
+      present?.(channel);
+      // The connector reports an error once it runs the new settings.
+      // It keeps counting, so the watch sees it whenever it took its first reading.
+      timers.push(
+        setInterval(() => {
+          for (const one of channel.connectors) one.error += 1;
+        }, 3),
+      );
+    };
+    const timers: NodeJS.Timeout[] = [];
+    const answer = await run(h, { paused_by_fix_job: true }).finally(() =>
+      timers.forEach((one) => clearInterval(one)),
+    );
+    expect(answer.status).toBe('failed');
+    expect(CertAssignAnswerSchema.parse(answer.data)).toMatchObject({
+      status: 'rolled_back',
+      left: 'paused',
+    });
+    expect(plain(h.held())).toEqual(before);
+    expect(h.stateOf()).toBe('PAUSED');
+    // One deploy (the forward one) and never a second: the old settings are not live.
+    expect(h.controls().filter((one) => one.endsWith('_deploy'))).toHaveLength(1);
+    expect(h.controls().at(-1)).toMatch(/_pause$/);
+  });
+});
+
+// M35 F2a, fix round 1 (d): `certificate.listener_handshake`.
+describe('certificate.listener_handshake: one handshake now with one listener', () => {
+  it('answers the outcome and the leaf fingerprint, no certificate, and sends the engine nothing but reads', async () => {
+    const h = await harness();
+    const answer = await h.installer().handshake(ENGINE, { channel_id: CH, meta_data_id: 0 });
+    expect(answer.status).toBe('ok');
+    expect(answer.data).toEqual({
+      outcome: 'ok',
+      leaf_fingerprint_sha256: printOf(old.cert),
+      attempts: 1,
+    });
+    expect(JSON.stringify(answer)).not.toContain('BEGIN');
+    expect(h.fake.requests.filter((one) => one.method !== 'GET')).toEqual([]);
+    expect(h.journaled).toEqual([]);
+  });
+
+  it('a listener that is still starting is asked again within the command; a plain one answers no_tls', async () => {
+    const h = await harness();
+    h.handshakes.push({ outcome: 'refused', leaf: null }, { outcome: 'refused', leaf: null });
+    const answer = await h.installer().handshake(ENGINE, { channel_id: CH, meta_data_id: 0 });
+    expect(answer.data).toMatchObject({ outcome: 'ok', attempts: 3 });
+    const plain = await harness({ source: null });
+    const none = await plain.installer().handshake(ENGINE, { channel_id: CH, meta_data_id: 0 });
+    expect(none.data).toEqual({ outcome: 'no_tls', leaf_fingerprint_sha256: null, attempts: 1 });
+  });
+
+  // Third gate run of M35: the probe itself breaks. Nobody knows what the listener did.
+  it('a probe that throws answers a code that does not prove "no handshake was made", and no outcome', async () => {
+    const h = await harness();
+    h.flags.probeThrows = true;
+    const answer = await h.installer().handshake(ENGINE, { channel_id: CH, meta_data_id: 0 });
+    expect(answer).toEqual({ status: 'failed', reason: 'probe_failed' });
+    expect(FIX_ANSWERS_NO_HANDSHAKE).not.toContain('probe_failed');
+    expect(FIX_ANSWERS_NO_HANDSHAKE).toContain('probe_off');
+  });
+
+  it('a listener that never takes the connection ends with that outcome; a sender and a switched-off probe are refused with their own code', async () => {
+    const h = await harness();
+    for (let n = 0; n < 400; n += 1) h.handshakes.push({ outcome: 'refused', leaf: null });
+    const answer = await h.installer().handshake(ENGINE, { channel_id: CH, meta_data_id: 0 });
+    expect(answer.status).toBe('ok');
+    expect((answer.data as Json)['outcome']).toBe('refused');
+    expect(
+      await h.installer().handshake(ENGINE, { channel_id: CH, meta_data_id: 1 }),
+    ).toMatchObject({ status: 'failed', reason: 'not_a_listener' });
+    h.flags.probe = false;
+    expect(
+      await h.installer().handshake(ENGINE, { channel_id: CH, meta_data_id: 0 }),
+    ).toMatchObject({ status: 'failed', reason: 'probe_off' });
   });
 });

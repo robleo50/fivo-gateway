@@ -15,6 +15,7 @@ import {
   TopologyMapResponseSchema,
   TopologyMapSchema,
   TopologyTrustSetSchema,
+  TopologyUseSchema,
   topologyCertificateNotFound,
   topologyLayersOf,
   topologyPatientDataExposure,
@@ -90,6 +91,35 @@ describe('topology contract', () => {
     }
     const groupIds = new Set(groups.map((g) => g.id));
     for (const ch of channels) if (ch.group !== null) expect(groupIds.has(ch.group)).toBe(true);
+  });
+
+  it('M35 O1: every use names a channel and an object of the example, and nothing is lost', () => {
+    const { channels, connections, objects, uses } = TOPOLOGY_EXAMPLE.map;
+    const ids = new Set([...channels, ...objects].map((o) => o.id));
+    expect(ids.size).toBe(channels.length + objects.length);
+    for (const u of uses) expect([ids.has(u.object), ids.has(u.channel)]).toEqual([true, true]);
+    for (const c of connections) {
+      expect(
+        uses.some((u) => u.connections.includes(c.id)),
+        c.id,
+      ).toBe(true);
+      if (c.through !== undefined) expect(ids.has(c.through)).toBe(true);
+    }
+    for (const o of objects) {
+      const of = uses.filter((u) => u.object === o.id);
+      expect([o.channelCount, o.connectorCount], o.id).toEqual([
+        new Set(of.map((u) => u.channel)).size,
+        of.length,
+      ]);
+    }
+    // A use found in code (M35 O2) fits the contract and needs no connector.
+    const code = { ...uses[0]!, source: 'code', connectorId: null, metaDataId: null };
+    expect(TopologyUseSchema.safeParse(code).success).toBe(true);
+    // Its tables, at most 50; absent is "not known", and the example claims none.
+    expect(uses.some((u) => 'tables' in u)).toBe(false);
+    const tables = (n: number) => Array.from({ length: n }, (_, i) => `made_up_${i}`);
+    expect(TopologyUseSchema.safeParse({ ...code, tables: tables(50) }).success).toBe(true);
+    expect(TopologyUseSchema.safeParse({ ...code, tables: tables(51) }).success).toBe(false);
   });
 
   it('the summary of the example follows the one rule of exposure', () => {
@@ -320,7 +350,14 @@ describe('topology contract', () => {
 
   it('what was cut is said with fixed reasons', () => {
     const cut = map();
-    cut.cut = { reasons: ['depth', 'answer_size'], channels: 2, connections: 5, places: 1 };
+    cut.cut = {
+      reasons: ['depth', 'answer_size'],
+      channels: 2,
+      connections: 5,
+      places: 1,
+      objects: 3,
+      uses: 4,
+    };
     cut.start = { object: cut.channels[0]!.id, depth: 1 };
     expect(TopologyMapSchema.safeParse(cut).success).toBe(true);
     (cut.cut.reasons as string[]).push('because');

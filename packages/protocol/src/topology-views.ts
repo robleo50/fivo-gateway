@@ -29,12 +29,12 @@ const Id = z
   .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, 'must be a UUID');
 
 /**
- * The id of an object as a view may keep it: `channel:` or `place:` with a row id, or
- * `group:` with the group's id on the engine. Letters, digits and hyphens only: no dot, no
+ * The id of an object as a view may keep it: `channel:` or `place:` with a row id,
+ * `object:` with the hash of an object (M35 O1), or `group:` with the group's id on the engine. Letters, digits and hyphens only: no dot, no
  * slash and no space, so that no host name, address or sentence fits.
  */
 export const TOPOLOGY_VIEW_OBJECT =
-  /^(?:(?:channel|place):[0-9a-f-]{36}|group:[A-Za-z0-9-]{1,64})$/;
+  /^(?:(?:channel|place):[0-9a-f-]{36}|object:[0-9a-f]{32}|group:[A-Za-z0-9-]{1,64})$/;
 const ViewObject = z.string().regex(TOPOLOGY_VIEW_OBJECT);
 
 /** A whole number of the drawing: far more room than any map needs. */
@@ -48,6 +48,10 @@ export const TopologyViewNameSchema = z
   // eslint-disable-next-line no-control-regex
   .regex(/^[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$/, 'must be one line of plain text')
   .refine((name) => name === name.trim(), 'must not start or end with a space');
+
+/** The two views of the map (M35 O1): channels only, or with every source and destination. */
+export const TOPOLOGY_SHOWS = ['channels', 'objects'] as const;
+export type TopologyShow = (typeof TOPOLOGY_SHOWS)[number];
 
 /** The map as a view keeps it. */
 export const TopologyViewContentSchema = z
@@ -73,6 +77,13 @@ export const TopologyViewContentSchema = z
         y: z.number().min(-100_000_000).max(100_000_000),
       })
       .nullable(),
+    /**
+     * M35 O1: which of the two views of the map it is. Absent: saved before the map had two
+     * views; it opens as Sources and destinations (`objects`).
+     */
+    show: z.enum(TOPOLOGY_SHOWS).optional(),
+    /** The switched-off parts are hidden; absent: they are drawn. */
+    off: z.literal('hidden').optional(),
   })
   .refine(
     (view) => JSON.stringify(view).length <= TOPOLOGY_VIEW_LIMITS.maxBytes,

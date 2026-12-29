@@ -547,12 +547,19 @@ suite(
                 pg_total_relation_size('d_ma${n}')::text AS attachment_bytes`,
         );
         const row = sizes.rows[0] as Record<string, string>;
-        expect(storage.channels.find((c) => c.channel_id === channelUuid(n))).toEqual({
-          channel_id: channelUuid(n),
-          message_bytes: Number(row.message_bytes),
-          content_bytes: Number(row.content_bytes),
-          attachment_bytes: Number(row.attachment_bytes),
-        });
+        const found = storage.channels.find((c) => c.channel_id === channelUuid(n));
+        expect(Object.keys(found ?? {}).sort()).toEqual([
+          'attachment_bytes',
+          'channel_id',
+          'content_bytes',
+          'message_bytes',
+        ]);
+        // The server's own upkeep adds a few pages (8 kB each) to a table between the two readings.
+        for (const name of ['message_bytes', 'content_bytes', 'attachment_bytes'] as const) {
+          const [answered, counted] = [Number(found?.[name]), Number(row[name])];
+          expect(answered, name).toBeGreaterThan(0);
+          expect(Math.abs(answered - counted), name).toBeLessThanOrEqual(16 * 8192);
+        }
         expect(Number(row.content_bytes)).toBeGreaterThan(0);
       }
 

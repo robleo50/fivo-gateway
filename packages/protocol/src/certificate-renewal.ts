@@ -134,6 +134,10 @@ export const CERT_RENEWAL_REASON_CODES = [
   'alias_changed',
   /** A person cancelled it. */
   'cancelled_by_person',
+  /** M35 F3a: the fix job it was made for was put back before the install. */
+  'fix_job_put_back',
+  /** M35 F3a: the fix job it was made for ended before the install (declined, lapsed). */
+  'fix_job_ended',
   /** R5: the gateway made no key after every try; the worker cancelled the renewal. */
   'prepare_failed',
   /** R5: the pending pair reached its `keep_until` on the gateway without being installed. */
@@ -405,11 +409,31 @@ export type CertInstallRenewalArgs = z.infer<typeof CertInstallRenewalArgsSchema
 export const CertDiscardRenewalArgsSchema = z.strictObject({ renewal_id: Id });
 export type CertDiscardRenewalArgs = z.infer<typeof CertDiscardRenewalArgsSchema>;
 
-export const CertExportPublicArgsSchema = z.strictObject({
+/** The new certificate of a prepared renewal (M15). */
+export const CertExportRenewalArgsSchema = z.strictObject({
   renewal_id: Id,
   new_fingerprint: Fingerprint,
 });
+/**
+ * M35 F2a: a certificate the engine's local store holds, by its alias and its fingerprint.
+ * The gateway answers it only when the entry under the alias is that certificate. Sent only
+ * to a gateway at or above CERT_PUBLIC_EXPORT_GATEWAY_MINIMUM: an older one knows the first
+ * form alone and would refuse this one as `bad_args`.
+ */
+export const CertExportStoredArgsSchema = z.strictObject({
+  alias: Alias,
+  fingerprint: Fingerprint,
+});
+/** Either form, each strict: no field of one fits the other. The answer is the same. */
+export const CertExportPublicArgsSchema = z.union([
+  CertExportRenewalArgsSchema,
+  CertExportStoredArgsSchema,
+]);
 export type CertExportPublicArgs = z.infer<typeof CertExportPublicArgsSchema>;
+
+/** The first gateway release that exports a stored certificate by alias and fingerprint. */
+export const CERT_PUBLIC_EXPORT_GATEWAY_MINIMUM: string =
+  gatewayFeatureMinimum('cert_public_export');
 
 export const CertRollbackRenewalArgsSchema = z.strictObject({
   renewal_id: Id,
@@ -585,6 +609,8 @@ export const CERT_ROLLBACK_REFUSALS = [
   'rollback_running',
   /** An update of the engine's gateway is open: it restarts the gateway. */
   'gateway_updating',
+  /** M35 F3a: the fix job of this renewal took the old certificate off its senders. */
+  'senders_dropped_old',
 ] as const;
 export type CertRollbackRefusal = (typeof CERT_ROLLBACK_REFUSALS)[number];
 

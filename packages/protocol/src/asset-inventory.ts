@@ -10,6 +10,7 @@
  * proposal's rationale; the route answers for people carry both.
  */
 import { z } from 'zod';
+import { LINKS_MARK_NOTE, SCRIPTS_NOT_READ_YET } from './code-uses';
 import {
   CONNECTION_ENCRYPTION_BASES,
   CONNECTION_ENCRYPTION_STATES,
@@ -71,8 +72,40 @@ export const FLOW_MAP_LIMITS = {
 export const FLOW_MAP_CODE_ROUTING_NOTE =
   'This map is built from stored connector settings only. Routing done in channel code ' +
   '(for example a router call in a JavaScript step) is not in the stored inventory and is ' +
-  'not shown; channels with a JavaScript Writer, a JavaScript Reader or a JavaScript step ' +
-  'are flagged codeRouting and may send to channels or systems this map does not list.';
+  'not shown. On this map codeRouting marks a script only: such a channel may send to channels ' +
+  'or systems this map does not list. An address or a target that is not known is shown as such. ' +
+  LINKS_MARK_NOTE;
+
+/** How many channels of the engines asked about had their code read. */
+export interface CodeReadCounts {
+  channels: number;
+  read: number;
+  partlyRead: number;
+  notRead: number;
+}
+const codeReadWords = ({ channels, read, partlyRead, notRead }: CodeReadCounts): string =>
+  `Fivo read the code of ${read} of ${channels} channels` +
+  (partlyRead + notRead === 0
+    ? ''
+    : ` (${partlyRead} ${partlyRead === 1 ? 'was' : 'were'} read in part, ${notRead} not)`) +
+  '; the global scripts of the engine are not read yet.';
+
+/**
+ * The sentence of the flow map and of the links: what was read and what was not. Without
+ * counts (the reader is off, or no gateway reads code) it is FLOW_MAP_CODE_ROUTING_NOTE and that
+ * scripts are not read yet.
+ */
+export function flowMapCodeNote(counts: CodeReadCounts | undefined, of: 'map' | 'links'): string {
+  if (counts === undefined) return `${FLOW_MAP_CODE_ROUTING_NOTE} ${SCRIPTS_NOT_READ_YET}`;
+  return of === 'map'
+    ? `This map is built from stored connector settings only. ${codeReadWords(counts)} What code ` +
+        'reads, writes and hands over is in the links between channels, not on this map; channels ' +
+        'with a JavaScript Writer, a JavaScript Reader or a JavaScript step are flagged ' +
+        'codeRouting and may send to channels or systems this map does not list.'
+    : 'These links are built from stored connector settings and from what channel code uses ' +
+        `(rules table and route). ${codeReadWords(counts)} A use in code may not run for every ` +
+        'message. What was not read or is not known is listed as unknown.';
+}
 
 export const FLOW_NODE_KINDS = ['channel', 'endpoint', 'unresolved', 'variable'] as const;
 export type FlowNodeKind = (typeof FLOW_NODE_KINDS)[number];
@@ -106,7 +139,7 @@ export const FlowNodeSchema = z.strictObject({
   criticality: z.enum(ASSET_CRITICALITIES).nullable(),
   /** The owner's member (user) id; never a name. */
   ownerId: Id.nullable(),
-  /** True: the channel has a JavaScript connector or step, so code may route beyond the map. */
+  /** True: a JavaScript connector, or a step that is or may hold a script. False: not marked only. */
   codeRouting: z.boolean().nullable(),
   direction: z.enum(['inbound', 'outbound']).nullable(),
   endpointKind: z.enum(FLOW_ENDPOINT_KINDS).nullable(),

@@ -71,6 +71,9 @@ import type {
   CertAssignAnswer,
   CertAssignAnswerCode,
   CertAssignArgs,
+  CertListenerHandshakeAnswer,
+  CertListenerHandshakeArgs,
+  TlsProbeOutcome,
   CertAssignChange,
   CertAssignStepCode,
   CertCreateAnswer,
@@ -189,6 +192,14 @@ export interface CertInstallerDeps {
   pluginVersion: (session: EngineSession) => Promise<string | null>;
   /** One handshake, no application byte: the fingerprint presented, or null. */
   probe: (host: string, port: number) => Promise<string | null>;
+  /**
+   * M35 F2a: one handshake with its outcome (the existing probe code: no byte is sent).
+   * Without it `certificate.listener_handshake` answers `probe_off`.
+   */
+  handshake?: (
+    host: string,
+    port: number,
+  ) => Promise<{ outcome: TlsProbeOutcome; leaf: string | null }>;
   /** This gateway's tlsProbe switch. Off: no handshake is made, everything is watched. */
   probeEnabled: () => boolean;
   /** Hub time. */
@@ -352,6 +363,7 @@ interface AssignFacts {
   before: string;
   after: string;
   revisionAfter: number | null;
+  left?: 'paused' | 'stopped' | 'not_deployed';
 }
 
 const STATE_WORD = {
@@ -529,6 +541,12 @@ interface Run {
   journal: InstallJournal | undefined;
   /** True once this run may have changed the engine: a PUT that left, or a control. */
   sent: boolean;
+  /**
+   * M35 F2a: the roll back of an assignment to a sender that a fix job had paused does not
+   * redeploy (the channel would start with its old plain settings against a receiver that
+   * is encrypted already). The state the channel was left in.
+   */
+  left?: 'paused' | 'stopped' | 'not_deployed';
 }
 
 type RollBackEnd = { code: AnyCode; wrote: boolean } | 'retry' | undefined;
@@ -1824,7 +1842,12 @@ export class CertInstaller {
       // 1. Pre-check: nothing is written.
       const version = await this.#deps.pluginVersion(session).catch(() => null);
       if (version === null) throw new Stop('plugin_missing', 'precheck');
-      const at = await this.#assignState(session, channelId, 'precheck');
+      // M35 F2a: a fix job that paused this sender itself says so. For that command alone a
+      // paused channel that deploys started is accepted: the redeploy may start it, because
+      // the receiver is encrypted already and the new settings are the ones that go live.
+      const byJob = args.paused_by_fix_job === true;
+      const at = await this.#assignState(session, channelId, 'precheck', byJob);
+      const lifted = byJob && at.state === 'PAUSED' && at.facts.initialState === 'STARTED';
       facts.state = at.state;
       const connector = at.facts.connectors.find((one) => one.metaDataId === args.meta_data_id);
       const first = await this.#definition(session, channelId, 'precheck');
@@ -1926,6 +1949,7 @@ export class CertInstaller {
           state: at.state,
           presented_before: facts.before,
           assigned,
+          ...(lifted ? { paused_by_job: true as const } : {}),
         },
         step: 'channel_put',
         trusted_changed: false,
@@ -2005,7 +2029,9 @@ export class CertInstaller {
       // above the deployed one; another saved change must not go live with it.
       await this.#journal(run, 'redeploy');
       this.#timeLeft(command.deadline, FORWARD_STOP_MS, 'redeploy_failed', 'redeploy');
-      const plain = { channelId, state: at.state, facts: at.facts };
+      // A sender the job paused comes up as the channel deploys (started) and stays so.
+      const comesUp: Deployed = lifted ? 'STARTED' : (at.state as Deployed);
+      const plain = { channelId, state: comesUp, facts: at.facts };
       const done = await this.#redeploy(
         run,
         plain,
@@ -2040,7 +2066,7 @@ export class CertInstaller {
       } else {
         const one = {
           channelId,
-          state: at.state,
+          state: comesUp,
           facts: {
             initialState: at.facts.initialState,
             // Watched, never probed: the connector as a sender, whatever it is.
@@ -2079,6 +2105,7 @@ export class CertInstaller {
         return this.#answerAssign('failed', stop.code, steps, facts);
       }
       const back = await this.#rollBackAssign(run, backup, { mode: 'automatic', unsettled });
+      if (run.left !== undefined) facts.left = run.left;
       if (back !== undefined && back !== 'retry') {
         this.#hold(args.assignment_id, true, true);
         return this.#answerAssign('rollback_failed', back.code, steps, facts);
@@ -2091,6 +2118,65 @@ export class CertInstaller {
       check: facts.check,
     });
     return this.#answerAssign('assigned', null, steps, facts);
+  }
+
+  /**
+   * M35 F2a, `certificate.listener_handshake`: ONE handshake now with the listener of one
+   * connector, with the probe's own code (no byte is sent, nothing is written). A listener
+   * that does not take the connection yet (it is still starting) is asked again for a short
+   * time. The answer: the outcome and the fingerprint of the leaf, never a certificate.
+   */
+  async handshake(engineId: string, args: CertListenerHandshakeArgs): Promise<Outcome> {
+    const session = this.#deps.session(engineId);
+    if (session === undefined) return { status: 'failed', reason: 'engine_unreachable' };
+    const shake = this.#deps.handshake;
+    if (shake === undefined || !this.#deps.probeEnabled()) {
+      return { status: 'failed', reason: 'probe_off' };
+    }
+    let facts: InstallChannelFacts;
+    try {
+      facts = await this.#deps.channelFacts(session, args.channel_id);
+    } catch {
+      return { status: 'failed', reason: 'engine_unreachable' };
+    }
+    const one = facts.connectors.find((c) => c.metaDataId === args.meta_data_id);
+    if (one === undefined || one.kind !== 'listener') {
+      return { status: 'failed', reason: 'not_a_listener' };
+    }
+    if (one.host === null || one.port === null) {
+      return { status: 'failed', reason: 'listener_address_unknown' };
+    }
+    const until = Date.now() + this.#timing.listenerMs;
+    const waits: readonly string[] = ['refused', 'timeout', 'unreachable'];
+    let attempts = 0;
+    let seen: { outcome: TlsProbeOutcome; leaf: string | null };
+    for (;;) {
+      attempts += 1;
+      try {
+        seen = await shake(one.host, one.port);
+      } catch {
+        // The probe itself broke: nobody knows what the listener did. No outcome, and a code
+        // that does not prove "no handshake was made", so the hub puts nothing back.
+        this.#deps.log.warn('certificate.listener_handshake_failed', {
+          engine_id: engineId,
+          channel_id: args.channel_id,
+        });
+        return { status: 'failed', reason: 'probe_failed' };
+      }
+      if (!waits.includes(seen.outcome) || Date.now() >= until || attempts >= 200) break;
+      await this.#sleep(this.#timing.pollMs);
+    }
+    const data: CertListenerHandshakeAnswer = {
+      outcome: seen.outcome,
+      leaf_fingerprint_sha256: seen.outcome === 'ok' ? seen.leaf : null,
+      attempts,
+    };
+    this.#deps.log.info('certificate.listener_handshake', {
+      engine_id: engineId,
+      channel_id: args.channel_id,
+      outcome: seen.outcome,
+    });
+    return { status: 'ok', data };
   }
 
   /** At start: the unfinished assignment of one engine is rolled back and answered. */
@@ -2117,6 +2203,7 @@ export class CertInstaller {
       failed = { code: backup === 'missing' ? 'backup_missing' : 'backup_unreadable', wrote: true };
     } else {
       failed = await this.#rollBackAssign(run, backup, { mode: 'recovery' });
+      if (run.left !== undefined) facts.left = run.left;
     }
     if (failed === 'retry') {
       this.#running.delete(engineId);
@@ -2164,6 +2251,7 @@ export class CertInstaller {
       presented_before: facts.before,
       presented_after: facts.after,
       revision_after: facts.revisionAfter,
+      ...(facts.left === undefined ? {} : { left: facts.left }),
     };
     return (status === 'assigned' || status === 'saved_not_deployed') && reason === null
       ? { status: 'ok', data }
@@ -2225,6 +2313,7 @@ export class CertInstaller {
     session: EngineSession,
     channelId: string,
     step: AnyStep,
+    pausedByJob = false,
   ): Promise<{ state: Deployed | 'UNDEPLOYED'; facts: InstallChannelFacts }> {
     let status = await session.channelStatus(channelId);
     const until = Date.now() + this.#timing.transitionMs;
@@ -2249,7 +2338,9 @@ export class CertInstaller {
     const stopped = status.connectors.filter((one) => one.state === 'STOPPED');
     const wouldStart =
       (state === 'STOPPED' && initial !== 'STOPPED') ||
-      (state === 'PAUSED' && initial !== 'PAUSED') ||
+      // M35 F2a: lifted only for the assignment of a sender a fix job paused itself, and
+      // only for a channel that deploys started. Every other caller is refused as before.
+      (state === 'PAUSED' && initial !== 'PAUSED' && !(pausedByJob && initial === 'STARTED')) ||
       (state === 'STARTED' && stopped.length > 0) ||
       (state === 'PAUSED' && stopped.some((one) => one.metaDataId !== 0));
     if (wouldStart) throw new Stop('channel_would_start', step);
@@ -2345,7 +2436,19 @@ export class CertInstaller {
       // The channel is redeployed only when the forward part had begun to: otherwise the
       // deployed channel never ran the new settings.
       const begun = (at?.channels ?? []).find((one) => one.redeploy_begun);
-      if (begun !== undefined) {
+      if (at?.assign?.paused_by_job === true) {
+        // M35 F2a: a sender a fix job paused. Its definition is as before now, and it must
+        // not run with those plain settings against a receiver that is encrypted already,
+        // not even for a second: no redeploy. A channel the forward part had started is
+        // paused (it runs the new settings until then); the answer says how it was left.
+        let seen = (await read(() => session.channelStatus(channelId)))?.state ?? 'UNDEPLOYED';
+        if (seen !== 'PAUSED' && seen !== 'STOPPED' && seen !== 'UNDEPLOYED') {
+          const paused = await this.#control(run, 'pause', channelId, (s) => s === 'PAUSED');
+          if (!paused) throw new Stop('rollback_failed', 'rollback');
+          seen = 'PAUSED';
+        }
+        run.left = seen === 'PAUSED' ? 'paused' : seen === 'STOPPED' ? 'stopped' : 'not_deployed';
+      } else if (begun !== undefined) {
         const plan = { channelId, state: begun.state };
         const done = await this.#redeploy(run, plan, 'rollback_failed', 'rollback', false, read, 2);
         if (done === 'changes') throw new Stop('changes_not_deployed', 'rollback');

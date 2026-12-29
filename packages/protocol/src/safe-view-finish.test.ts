@@ -362,7 +362,7 @@ const GROUPS: readonly (readonly [string, RegExp, readonly string[]])[] = [
   ['tags and the environment', /tags\[\]$|environment(Name)?$/, ['production', 'lab', 'Test']],
   [
     'rows of the evidence pack and places',
-    /list\.rows\[\]\.(ruleName|source|target)$|unknown\[\]\.target$|nodes\[\]\.target$|(from|to)\.target$/,
+    /list\.rows\[\]\.(ruleName|source|target)$|unknown\[\]\.target$|nodes\[\]\.target$|(from|to)\.target$|objects\[\]\.variable$/,
     ['Access is reviewed', 'engine', '${lisHost}'],
   ],
 ];

@@ -1206,6 +1206,11 @@ export class CommandRunner {
     if (tool === 'channel.redeploy' && before === UNDEPLOYED) {
       return { status: 'failed', reason: 'not_deployed', final_state: before };
     }
+    // M35 F2a: a fix job pauses a sender only when it runs. A channel a person paused,
+    // stopped or left undeployed is not touched, and the answer says so: nothing was sent.
+    if (tool === 'channel.pause' && command.args.only_if_started === true && before !== 'STARTED') {
+      return { status: 'ok', reason: 'not_started', final_state: before };
+    }
     if (this.#cancelled.has(command.id)) return { status: 'cancelled', final_state: before };
     // Commands that change an engine never run late.
     if (command.deadline <= hubNow()) return { status: 'refused', reason: 'deadline_passed' };

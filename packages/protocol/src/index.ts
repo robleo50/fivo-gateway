@@ -36,9 +36,16 @@ export * from './inventory';
 export * from './connection-security';
 // M13 CC3: certificate metadata and the `certificates` frame.
 export * from './certificates';
+export * from './code-reader-release';
+export * from './code-uses';
 // M15: the renewal of an own, self-signed certificate (record, codes, schedule, commands).
 export * from './certificate-renewal';
 export * from './certificate-assign';
+// M35 F2a: the fix job, a fix from the map that needs more than one command.
+export * from './fix-jobs';
+export * from './plan-fix';
+// M35 F2a: what the preview of "secure a connection" answers.
+export * from './secure-connection-preview';
 export * from './certificate-assign-person';
 export * from './certificate-by-hand';
 export * from './certificate-create';
@@ -83,6 +90,8 @@ export * from './channel-changes';
 export * from './address-changes';
 // M34 T3: the answer of the Topology map, and a made-up example of it for tests.
 export * from './topology';
+// M35 O2: what one channel reads and writes (openspec change topology-script-reader).
+export * from './channel-uses';
 export * from './topology-example';
 export * from './connection-list';
 export * from './topology-views';
@@ -1355,6 +1364,7 @@ export const ALERT_KINDS = [
   'agent_engine_added',
   'cert_renewal_failed',
   'cert_presented_mismatch',
+  'fix_put_back_failed',
 ] as const;
 export const AlertKindSchema = z.enum(ALERT_KINDS);
 
@@ -1505,6 +1515,12 @@ export const AlertRuleParamsSchemas = {
    * One alert per engine and alias.
    */
   cert_renewal_failed: z.strictObject({}),
+  /**
+   * M35 F2a (0171, D-275): a fix job ended `put_back_failed`: a side could not be put back.
+   * Always critical. No numbers: the stored job decides. One alert per job, on the engine
+   * of the step that could not be put back; closed when a person settles the job.
+   */
+  fix_put_back_failed: z.strictObject({}),
   /**
    * M29 C3c (0143): a listener presents another certificate than the one assigned to its
    * connector. No numbers: the stored assignment, certificate and handshake decide. One

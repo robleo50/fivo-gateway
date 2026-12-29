@@ -128,12 +128,13 @@ const samples = {
     outcome: 'failed',
     code: 'connect_failed',
   },
+  code_uses: { engine_id: 'eng-1', items: [{ any: 1 }] },
 } as const;
 
 describe('gateway link messages', () => {
-  it('has exactly the eleven message types of the design note the facts frame (M11), the certificates, tls_probes and access frames (M13) the deployments frame (M17 F1), the engine_database frame (M30 L3) and the three plugin frames (M32 R1)', () => {
+  it('has exactly the eleven message types of the design note the facts frame (M11), the certificates, tls_probes and access frames (M13) the deployments frame (M17 F1), the engine_database frame (M30 L3), the three plugin frames (M32 R1) and the code_uses frame (M35 O2)', () => {
     expect([...MESSAGE_TYPES].sort()).toEqual(Object.keys(payloadSchemas).sort());
-    expect(MESSAGE_TYPES).toHaveLength(20);
+    expect(MESSAGE_TYPES).toHaveLength(21);
   });
 
   it.each(MESSAGE_TYPES)('round-trips a %s envelope', (type) => {

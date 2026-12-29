@@ -12,13 +12,26 @@
  *     unknown sender (a listener nobody Fivo knows sends to), an end the caller cannot read
  *     (out of reach: it carries nothing else at all) or a target Fivo cannot resolve.
  *   - A host is a host name or an IP address only, and null for a reader who is not shown
- *     connector addresses (D-266). No id in the answer is made from a host.
+ *     connector addresses (D-266). The id of an object (M35 O1) is made from its address only
+ *     for a reader who is shown the address; no other id in the answer is made from a host.
  *   - Nothing here is message content, channel code, a password or a private key.
  */
 import { z } from 'zod';
 import { ASSET_CLASSIFICATIONS } from './asset-inventory';
 import { CHANNEL_CHANGE_WHO_KINDS } from './channel-changes';
+import { CHANNEL_LINK_LIMITS, ScriptPlaceSchema } from './channel-links';
+import {
+  CODE_NOT_KNOWN_REASONS,
+  CODE_NOT_READ_REASONS,
+  CODE_OPERATIONS,
+  CODE_STATE_REASONS,
+  LINKS_MARK_NOTE,
+  SCRIPTS_NOT_READ_YET,
+  CODE_STATES,
+  CODE_SURE,
+} from './code-uses';
 import { CONNECTION_SETTING_WORDS } from './connection-security';
+import type { FixJobKind, FixJobState } from './fix-jobs';
 
 /** Any UUID-shaped id, as the tools' schemas take them. */
 const Id = z
@@ -28,8 +41,8 @@ const IsoTime = z.iso.datetime();
 const Count = z.number().int().nonnegative();
 const Name = z.string().max(255);
 /**
- * The id of an object of the map: `channel:<row id>`, `place:<row id>` or `group:<the group's
- * id on the engine>`.
+ * The id of an object of the map: `channel:<row id>`, `place:<row id>`, `object:<hash>` or
+ * `group:<the group's id on the engine>`.
  */
 const ObjectId = z.string().min(1).max(300);
 
@@ -126,6 +139,53 @@ export const TOPOLOGY_CERTAINTIES = ['certain', 'likely'] as const;
 export const TOPOLOGY_PLACE_KINDS = ['network', 'database', 'file', 'javascript', 'other'] as const;
 export type TopologyPlaceKind = (typeof TOPOLOGY_PLACE_KINDS)[number];
 
+/**
+ * M35 O1 (openspec/changes/topology-objects): the kinds of a source or destination, each with
+ * its own icon. `not_found`: a target that is not on the engine or not known, and a connector
+ * of a type Fivo does not know (`typeName` says which).
+ */
+export const TOPOLOGY_OBJECT_KINDS = [
+  'network',
+  'folder',
+  'database',
+  'web',
+  'mail',
+  'pdf',
+  'channel',
+  'script',
+  'not_found',
+] as const;
+export type TopologyObjectKind = (typeof TOPOLOGY_OBJECT_KINDS)[number];
+
+/**
+ * What Fivo knows of an object's address. Only a `known` one is ever shared by connectors of
+ * two channels (and a channel id that is `not_on_engine`).
+ *   known             the address is in the settings;
+ *   sender_not_known  a listener that no sender Fivo knows points at;
+ *   variable          the address is held in a variable (`variable`: its name), never resolved;
+ *   not_on_engine     a Channel Writer names a channel the engine does not list;
+ *   none              the connector is set to use no address: no target is chosen, or a
+ *                     document that is only attached to the message;
+ *   not_known         the stored settings do not say, or what they say cannot be read for sure.
+ */
+export const TOPOLOGY_OBJECT_STATES = [
+  'known',
+  'sender_not_known',
+  'variable',
+  'not_on_engine',
+  'none',
+  'not_known',
+] as const;
+export type TopologyObjectState = (typeof TOPOLOGY_OBJECT_STATES)[number];
+
+/** What a channel does with an object. */
+export const TOPOLOGY_USE_DIRECTIONS = ['reads', 'writes', 'sends', 'receives'] as const;
+export type TopologyUseDirection = (typeof TOPOLOGY_USE_DIRECTIONS)[number];
+
+/** How Fivo knows a use. What code uses is in `map.code` until the page draws it (M35 O2). */
+export const TOPOLOGY_USE_SOURCES = ['settings', 'code'] as const;
+export type TopologyUseSource = (typeof TOPOLOGY_USE_SOURCES)[number];
+
 /** Why Fivo cannot say where a connection ends. */
 export const TOPOLOGY_UNRESOLVED_REASONS = [
   'no_target',
@@ -135,11 +195,25 @@ export const TOPOLOGY_UNRESOLVED_REASONS = [
 ] as const;
 export type TopologyUnresolvedReason = (typeof TOPOLOGY_UNRESOLVED_REASONS)[number];
 
-/** Said once wherever a channel is marked `linksMayBeIncomplete`. */
+/** Said once wherever channels are shown: what the mark `linksMayBeIncomplete` covers. */
 export const TOPOLOGY_CODE_ROUTING_NOTE =
-  'The map is built from stored connector settings only. A channel with a JavaScript ' +
-  'connector or step may send to channels or systems the map does not show: its links may ' +
-  'be incomplete.';
+  'The map is built from stored connector settings only. A marked channel may send to channels ' +
+  'or systems the map does not show: its links may be incomplete. ' +
+  `${LINKS_MARK_NOTE} ${SCRIPTS_NOT_READ_YET}`;
+
+/** The same where the code of channels was read: what `code` holds and what it cannot. */
+export const TOPOLOGY_CODE_READ_NOTE =
+  'The connections are built from stored connector settings. What the code of the channels ' +
+  'uses is apart, under code: found by reading the scripts, and a line of code may not run ' +
+  'for every message. A channel is marked when a script was not read, or when a use in code ' +
+  'that could lead to another channel is not known or was not compared: its links may then ' +
+  'be incomplete. The global scripts are not read yet.';
+export const topologyCodeNote = (
+  code: Pick<TopologyCode, 'state' | 'uses' | 'cut'> | undefined,
+): string =>
+  code === undefined || (code.state === 'not_read' && code.uses.length + code.cut.uses === 0)
+    ? TOPOLOGY_CODE_ROUTING_NOTE
+    : TOPOLOGY_CODE_READ_NOTE;
 
 /** Said once wherever a connection is `likely`. */
 export const TOPOLOGY_LIKELY_NOTE =
@@ -433,7 +507,7 @@ export const TopologyChannelSchema = z.strictObject({
   group: ObjectId.nullable(),
   /** The last state the gateway reported; null: none yet. */
   state: z.string().max(64).nullable(),
-  /** True: routes may be in code, so the connections listed may not be all (see the note). */
+  /** True: marked. False: not marked, which never says that its links are all here (LINKS_MARK_NOTE). */
   linksMayBeIncomplete: z.boolean(),
   /** Steps from the start object; null without one. */
   depth: Count.nullable(),
@@ -466,6 +540,82 @@ export const TopologyPlaceSchema = z.strictObject({
   connectionCount: Count,
 });
 export type TopologyPlace = z.infer<typeof TopologyPlaceSchema>;
+
+/**
+ * M35 O1: a source or destination of channels, drawn once whichever channel, direction or
+ * connector uses it. Never a user name, a password, a query or a connection parameter.
+ */
+export const TopologyObjectSchema = z.strictObject({
+  /**
+   * `object:<hash>` for a reader who is shown the address: the same between two reads and on
+   * every engine that shares the resource. A hash of an address can be found by trying
+   * addresses, so where the address is hidden from the reader the id is `place:<row id>` of a
+   * connector that uses it. An object without an address has a hash of row ids.
+   */
+  id: ObjectId,
+  kind: z.enum(TOPOLOGY_OBJECT_KINDS),
+  state: z.enum(TOPOLOGY_OBJECT_STATES),
+  /** False: an address is stored and this reader is not shown it. */
+  addressShown: z.boolean(),
+  /** A host name or IP address only. */
+  host: Name.nullable(),
+  /** For a listener without a known sender: the port it listens on. */
+  port: z.number().int().min(0).max(65535).nullable(),
+  /** The scheme of a web address or file server; the product of a database (`postgresql`). */
+  scheme: z.string().max(32).optional(),
+  /** The folder as stored, tidied; the host of a file server is in `host`. */
+  folder: Name.optional(),
+  database: Name.optional(),
+  /** The named instance of a SQL Server: two instances are two databases. */
+  instance: Name.optional(),
+  /** The name of the variable that holds the address; absent: none, or it cannot be read. */
+  variable: z.string().max(64).optional(),
+  /** With `not_on_engine`: the id of the channel the settings name. */
+  target: Name.optional(),
+  /** With the kind `not_found`: the type of the connector as the engine names it. */
+  typeName: Name.optional(),
+  /** The channels and connectors of the engine that use it, whatever the answer was cut to. */
+  channelCount: Count,
+  connectorCount: Count,
+  /** Steps from the start object; null without one. */
+  depth: Count.nullable(),
+});
+export type TopologyObject = z.infer<typeof TopologyObjectSchema>;
+
+/** M35 O1: one connector's use of one object. Every source and destination has one. */
+export const TopologyUseSchema = z.strictObject({
+  /**
+   * An object of `objects`, or a channel (`channel:<row id>`): the channel a Channel Writer
+   * hands over to, or the one a Channel Reader receives from. A Channel Reader that no
+   * Channel Writer points at names its own channel.
+   */
+  object: ObjectId,
+  /** The channel that uses it: an object id. */
+  channel: ObjectId,
+  /** Null: a use that belongs to no one connector. */
+  connectorId: Id.nullable(),
+  /** The connector's number in the channel (0 is the source). */
+  metaDataId: Count.nullable(),
+  connectorName: Name.nullable(),
+  /** Whether the connector is on; null: not known. */
+  enabled: z.boolean().nullable(),
+  direction: z.enum(TOPOLOGY_USE_DIRECTIONS),
+  transport: Name.nullable(),
+  /** The kind of the connector's own type: of the source, the icon of how a channel receives. */
+  kind: z.enum(TOPOLOGY_OBJECT_KINDS),
+  source: z.enum(TOPOLOGY_USE_SOURCES),
+  /**
+   * The tables of a database this use reads or writes, by name. Absent: not known, never
+   * "none". The tables code and SQL name are in `map.code.uses`.
+   */
+  tables: z.array(Name).max(50).optional(),
+  /**
+   * The ids of the connections it belongs to: more than one when a folder or port leads to
+   * several channels. Empty: no connection of this answer.
+   */
+  connections: z.array(z.string().min(1).max(120)),
+});
+export type TopologyUse = z.infer<typeof TopologyUseSchema>;
 
 const ConnectorOfEnd = {
   /** Null: the connector of this end is not stored. */
@@ -507,6 +657,55 @@ export const TopologyEndSchema = z.discriminatedUnion('kind', [
 ]);
 export type TopologyEnd = z.infer<typeof TopologyEndSchema>;
 
+/** The states of a fix job that are open: a put-back that failed is, until a person settles it. */
+export const TOPOLOGY_OPEN_JOB_STATES = [
+  'proposed',
+  'running',
+  'waiting',
+  'needs_person',
+  'put_back_failed',
+] as const satisfies readonly FixJobState[];
+export type TopologyOpenJobState = (typeof TOPOLOGY_OPEN_JOB_STATES)[number];
+const OPEN_JOB_KINDS = [
+  'secure_connection',
+  'renew_certificate',
+  'message_limit',
+] as const satisfies readonly FixJobKind[];
+
+/** M35 F2a: the fix that is open on a connection. Ids, fixed words, numbers and times. */
+export const TopologyOpenJobSchema = z.strictObject({
+  state: z.enum(TOPOLOGY_OPEN_JOB_STATES),
+  /** Null: the caller does not read both engines of the connection. The state is all it gets. */
+  detail: z
+    .strictObject({
+      jobId: Id,
+      kind: z.enum(OPEN_JOB_KINDS),
+      /** Why it stands where it does, a fixed code (FIX_JOB_CODES); null: nothing to say. */
+      endCode: z
+        .string()
+        .regex(/^[a-z][a-z0-9_]{0,63}$/)
+        .nullable(),
+      /** The number of the step it is at; null: none (a proposal has no steps yet). */
+      step: z.number().int().min(1).nullable(),
+      /** How many steps it has, those of a put-back included. */
+      steps: Count,
+      /**
+       * Proposed: when it was proposed. Running: when a person last let it run. Ended: when it
+       * ended. Else: when it was last moved or looked at.
+       */
+      since: IsoTime,
+      /**
+       * The channel this job paused and has not let run again, and since when. `certain: false`:
+       * the result of the pause is not known, so the channel may be paused.
+       */
+      pausedByJob: z
+        .strictObject({ channelRowId: Id, since: IsoTime, certain: z.literal(false).optional() })
+        .nullable(),
+    })
+    .nullable(),
+});
+export type TopologyOpenJob = z.infer<typeof TopologyOpenJobSchema>;
+
 /** A sender and a receiver. A layer that was not asked for has no key in `facts`. */
 export const TopologyConnectionSchema = z.strictObject({
   /** Stable while the connectors are: made from their row ids. */
@@ -536,6 +735,16 @@ export const TopologyConnectionSchema = z.strictObject({
    * data only. Absent in an answer of before this field.
    */
   plainPatientDataEnds: z.array(z.enum(TOPOLOGY_END_SIDES)).max(2).optional(),
+  /**
+   * M35 O1: the object a connection between two channels goes through: the folder or address
+   * its sender uses. Absent: the channels are linked directly, or an end is no channel.
+   */
+  through: ObjectId.optional(),
+  /**
+   * M35 F2a: the open fix on exactly this connection, whatever the layers asked for. Absent:
+   * none, or an answer of before this field. The map of an evidence pack never has it.
+   */
+  openJob: TopologyOpenJobSchema.optional(),
   facts: z.strictObject({
     encryption: TopologyEncryptionFactSchema.optional(),
     patientData: TopologyPatientDataFactSchema.optional(),
@@ -635,7 +844,7 @@ export const TopologySummarySchema = z.strictObject({
     /** With or without patient data: left out of `layers.encryption.notKnown`. */
     encryptionNotKnown: Count,
   }),
-  /** Channels whose links may be incomplete (routes in code, or a target held in a variable). */
+  /** The marked channels. The others are not marked, never complete (LINKS_MARK_NOTE). */
   linksMayBeIncomplete: z.strictObject({
     count: Count,
     channels: z
@@ -645,9 +854,129 @@ export const TopologySummarySchema = z.strictObject({
 });
 export type TopologySummary = z.infer<typeof TopologySummarySchema>;
 
+/**
+ * M35 O2: one use of an object that was found in the code of a channel (`code`) or in the SQL
+ * of a database connector (`statement`). It may not run for every message.
+ */
+export const TopologyCodeUseSchema = z.strictObject({
+  /** An object of `code.objects`, or the channel code hands a message to. */
+  object: ObjectId,
+  channel: ObjectId,
+  origin: z.enum(['statement', 'code']),
+  /** Null: a script of the channel, not of a connector. */
+  connectorId: Id.nullable(),
+  metaDataId: Count.nullable(),
+  connectorName: Name.nullable(),
+  /** Where it stands; `on` false: that part is switched off. */
+  script: ScriptPlaceSchema,
+  kind: z.enum(TOPOLOGY_OBJECT_KINDS),
+  operation: z.enum(CODE_OPERATIONS),
+  sure: z.enum(CODE_SURE),
+  /** With `sure` not_known: why. */
+  reason: z.enum(CODE_NOT_KNOWN_REASONS).optional(),
+  /** The script can use any one of several addresses, and this is one of them. */
+  oneOf: z.literal(true).optional(),
+  tables: z.array(z.string().max(512)).max(50).optional(),
+  /** Tables whose name is made when the code runs. */
+  tablesNotKnown: Count.optional(),
+  /**
+   * `encrypted` only when the address says so (https, sftp, ftps): a setting, never proof.
+   * Never `not_encrypted`: what code does with a connection is not read.
+   */
+  encryption: z.enum(['encrypted', 'not_known', 'not_applicable']),
+});
+export type TopologyCodeUse = z.infer<typeof TopologyCodeUseSchema>;
+
+const CodeLinkEnd = z.strictObject({
+  object: ObjectId,
+  connectorId: Id.nullable(),
+  metaDataId: Count.nullable(),
+  script: ScriptPlaceSchema.optional(),
+});
+/** A link of the rules `table` and `route` (channel-links.ts), by the ids of the map. */
+export const TopologyCodeLinkSchema = z.strictObject({
+  rule: z.enum(['table', 'route']),
+  certainty: z.literal('likely'),
+  from: CodeLinkEnd,
+  to: CodeLinkEnd,
+  /** The database of a `table` link. */
+  through: ObjectId.optional(),
+  tables: z.array(z.string().max(512)).max(CHANNEL_LINK_LIMITS.maxLinkTables).optional(),
+  tableCount: Count.optional(),
+  oneOf: z.literal(true).optional(),
+  active: z.boolean(),
+});
+export type TopologyCodeLink = z.infer<typeof TopologyCodeLinkSchema>;
+
+/**
+ * M35 O2: what the code of the channels uses, apart from the connections: nothing here is in
+ * `connections`, in the summary or in a layer's counts, and no finding rests on it.
+ */
+export const TopologyCodeSchema = z.strictObject({
+  state: z.enum(CODE_STATES),
+  reason: z.enum(CODE_STATE_REASONS).nullable(),
+  /** The own uses of the engine's global scripts are not read yet. */
+  globalScripts: z.literal('not_read'),
+  /**
+   * The channels whose code was not read to its end. A channel that is not here was read, or,
+   * when the engine's state is `not_read`, has the state and the reason of the engine.
+   */
+  channels: z.array(
+    z.strictObject({
+      channel: ObjectId,
+      state: z.enum(CODE_STATES),
+      reason: z.enum(CODE_STATE_REASONS).nullable(),
+      /** The scripts that run and were not read; at most TOPOLOGY_LIMITS.maxPerObject. */
+      scriptsNotRead: z
+        .array(
+          z.strictObject({
+            metaDataId: Count.nullable(),
+            script: ScriptPlaceSchema,
+            reason: z.enum(CODE_NOT_READ_REASONS),
+          }),
+        )
+        .max(TOPOLOGY_LIMITS.maxPerObject),
+      scriptsNotReadCount: Count,
+      /** True: uses of an earlier read of this channel are listed. */
+      earlierUses: z.boolean(),
+    }),
+  ),
+  /**
+   * Every object a use names. One that a connector uses as well has the id it has in
+   * `objects`; its numbers count the channels and connectors of both.
+   */
+  objects: z.array(TopologyObjectSchema),
+  uses: z.array(TopologyCodeUseSchema),
+  links: z.array(TopologyCodeLinkSchema),
+  /**
+   * The connectors that are a script, switched on or off, whose script was read and uses nothing.
+   * Without this list "uses nothing" and "not read" would look the same on the map.
+   */
+  scriptsWithoutUse: z.array(z.strictObject({ channel: ObjectId, metaDataId: Count })),
+  /** Uses over the whole engine that are switched on and whose encryption is not known. */
+  encryptionNotKnown: Count,
+  /**
+   * Of the channels that count as carrying patient data (`countsAsPatientData`: true unless a
+   * person said they do not) and are not switched off, over the whole engine. The summary's
+   * numbers hold connections only, so whoever says one of them says these beside it.
+   */
+  patientData: z.strictObject({
+    /**
+     * Uses that are switched on and whose encryption is not known. The SQL of a connector that
+     * has a connection is not among them: the summary counts that connection.
+     */
+    encryptionNotKnown: Count,
+    /** Channels with a script that was not read, or not to its end: they may use more. */
+    channelsNotRead: Count,
+  }),
+  /** Left out of each list. */
+  cut: z.strictObject({ objects: Count, uses: Count, links: Count }),
+});
+export type TopologyCode = z.infer<typeof TopologyCodeSchema>;
+
 /** Why the lists are not the whole engine. */
 export const TOPOLOGY_CUT_REASONS = [
-  /** More channels or connections than the cap of the answer. */
+  /** More channels than the cap of the answer; more connections or uses than theirs. */
   'channel_cap',
   'connection_cap',
   /** Objects further from the start object than `depth`. */
@@ -660,12 +989,14 @@ export const TOPOLOGY_CUT_REASONS = [
 export type TopologyCutReason = (typeof TOPOLOGY_CUT_REASONS)[number];
 
 export const TopologyCutSchema = z.strictObject({
-  /** Empty: `channels`, `connections` and `places` are the whole engine. */
+  /** Empty: every list is the whole engine. */
   reasons: z.array(z.enum(TOPOLOGY_CUT_REASONS)).max(TOPOLOGY_CUT_REASONS.length),
   /** Left out of each list. */
   channels: Count,
   connections: Count,
   places: Count,
+  objects: Count,
+  uses: Count,
 });
 export type TopologyCut = z.infer<typeof TopologyCutSchema>;
 
@@ -677,7 +1008,10 @@ export const TopologyMapSchema = z.strictObject({
   asOf: IsoTime.nullable(),
   /** True: `asOf` is older than TOPOLOGY_LIMITS.stalePasses inventory passes, or null. */
   stale: z.boolean(),
-  /** The object the answer starts from and how far it goes; null: the whole engine. */
+  /**
+   * What the answer starts from, as it was asked, and how far it goes; null: the whole engine.
+   * The objects it opened have depth 0.
+   */
   start: z.strictObject({ object: ObjectId, depth: Count }).nullable(),
   /** One entry per layer asked for. */
   layers: z.strictObject({
@@ -693,6 +1027,15 @@ export const TopologyMapSchema = z.strictObject({
   channels: z.array(TopologyChannelSchema),
   places: z.array(TopologyPlaceSchema),
   connections: z.array(TopologyConnectionSchema),
+  /**
+   * M35 O1: every source and destination once, and which connector uses which. A use names
+   * only channels and objects of this answer; `cut` counts what was left out. The summary
+   * counts connections and places, as before the map had objects.
+   */
+  objects: z.array(TopologyObjectSchema),
+  uses: z.array(TopologyUseSchema),
+  /** What channel code uses. Absent: no gateway that reads code serves the engine. */
+  code: TopologyCodeSchema.optional(),
   summary: TopologySummarySchema,
   cut: TopologyCutSchema,
 });
@@ -700,7 +1043,10 @@ export type TopologyMap = z.infer<typeof TopologyMapSchema>;
 
 /** What both readers may ask: GET /orgs/:orgId/topology/engines/:engineId. */
 export const TopologyMapQuerySchema = z.strictObject({
-  /** An object id of the map (`channel:…`, `group:…`, `place:…`); none: the whole engine. */
+  /**
+   * An object id of the map (`channel:…`, `group:…`, `object:…`, `place:…`); none: the whole
+   * engine. `place:<row id of a connector>` opens the object that connector uses.
+   */
   start: ObjectId.optional(),
   depth: z.coerce.number().int().min(0).max(TOPOLOGY_LIMITS.maxDepth).optional(),
   /** Layer names with commas between; none: all of them. */
@@ -716,7 +1062,7 @@ export const TopologyMapParamsSchema = z.strictObject({ orgId: Id, engineId: Id 
 
 export const TopologyMapResponseSchema = z.strictObject({
   serverTime: IsoTime,
-  /** TOPOLOGY_CODE_ROUTING_NOTE and TOPOLOGY_LIKELY_NOTE. */
+  /** topologyCodeNote and TOPOLOGY_LIKELY_NOTE. */
   note: z.string(),
   likelyNote: z.string(),
   map: TopologyMapSchema,

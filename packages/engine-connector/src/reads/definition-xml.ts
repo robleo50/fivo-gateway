@@ -117,21 +117,28 @@ function primitive(text: string): string {
   return quoted(text);
 }
 
-interface Frame {
+interface Frame<T> {
   name: string;
   attributes: [string, string][];
-  /** Each child name, in the order first seen, with every value written under it. */
-  children: Map<string, string[]>;
+  /** Each child with its name, in the order of the document. */
+  children: [string, T][];
   /** The text so far, when no child element has started. */
   text: string | undefined;
 }
 
-function close(frame: Frame): string {
-  if (frame.attributes.length === 0 && frame.children.size === 0) {
+function jsonOf(frame: Frame<string>): string {
+  if (frame.attributes.length === 0 && frame.children.length === 0) {
     return frame.text === undefined ? 'null' : primitive(frame.text);
   }
+  // Each child name, in the order first seen, with every value written under it.
+  const children = new Map<string, string[]>();
+  for (const [name, value] of frame.children) {
+    const values = children.get(name);
+    if (values === undefined) children.set(name, [value]);
+    else values.push(value);
+  }
   const fields = frame.attributes.map(([name, value]) => `"@${name}":${quoted(value)}`);
-  for (const [name, values] of frame.children) {
+  for (const [name, values] of children) {
     fields.push(`"${name}":${values.length > 1 ? `[${values.join(',')}]` : (values[0] ?? 'null')}`);
   }
   if (frame.text !== undefined) fields.push(`"$":${primitive(frame.text)}`);
@@ -144,11 +151,64 @@ const encoder = new TextEncoder();
 const byteLength = (text: string): number => encoder.encode(text).byteLength;
 
 /**
+ * One element of a definition, with its children in the order of the document. The JSON form
+ * groups the children of a list by their class, so the order of a filter's rules or a
+ * transformer's steps is lost there; the engine runs them in this order (M35 O2).
+ */
+export interface XmlNode {
+  name: string;
+  attributes: Readonly<Record<string, string>>;
+  children: readonly XmlNode[];
+  /** The text of an element without a child, as it is written: '' when there is none. */
+  text: string;
+}
+
+/**
  * Converts one definition. `xml` is the engine's answer: text, or its bytes (which must be
  * UTF-8). `maxBytes` bounds the bytes of the XML and, again, of the JSON text returned.
  * Throws DefinitionXmlError.
  */
 export function definitionXmlToJson(xml: string | Uint8Array, maxBytes: number): string {
+  const root = atOnce(parsing(xml, maxBytes, jsonOf));
+  const json = `{"${root.name}":${root.value}}`;
+  if (byteLength(json) > maxBytes) throw new DefinitionXmlError('too_large');
+  return json;
+}
+
+/** The same definition as a tree in the order of the document. Throws DefinitionXmlError. */
+export function definitionXmlToTree(xml: string | Uint8Array, maxBytes: number): XmlNode {
+  return atOnce(definitionTreeInPieces(xml, maxBytes));
+}
+
+/**
+ * The same in pieces: at each `yield` the caller can give the event loop back. A definition of
+ * the full size takes a third of a second.
+ */
+export function* definitionTreeInPieces(
+  xml: string | Uint8Array,
+  maxBytes: number,
+): Generator<void, XmlNode> {
+  const root = yield* parsing<XmlNode>(xml, maxBytes, (frame) => ({
+    name: frame.name,
+    attributes: Object.fromEntries(frame.attributes),
+    children: frame.children.map(([, child]) => child),
+    text: frame.children.length === 0 ? (frame.text ?? '') : '',
+  }));
+  return root.value;
+}
+
+function atOnce<T>(work: Generator<void, T>): T {
+  for (;;) {
+    const step = work.next();
+    if (step.done === true) return step.value;
+  }
+}
+
+function* parsing<T>(
+  xml: string | Uint8Array,
+  maxBytes: number,
+  close: (frame: Frame<T>) => T,
+): Generator<void, { name: string; value: T }> {
   let text: string;
   if (typeof xml === 'string') {
     if (byteLength(xml) > maxBytes) throw new DefinitionXmlError('too_large');
@@ -166,8 +226,8 @@ export function definitionXmlToJson(xml: string | Uint8Array, maxBytes: number):
   // serializer writes every `<` of a value as `&lt;`, so this never refuses a real one.
   if (/<!(?:DOCTYPE|ENTITY|ELEMENT|ATTLIST|NOTATION)/i.test(text)) bad();
 
-  const stack: Frame[] = [];
-  let root: { name: string; value: string } | undefined;
+  const stack: Frame<T>[] = [];
+  let root: { name: string; value: T } | undefined;
   const parser = new SaxesParser({ xmlns: false, position: false });
   parser.on('error', bad);
   parser.on('doctype', bad);
@@ -184,7 +244,7 @@ export function definitionXmlToJson(xml: string | Uint8Array, maxBytes: number):
       if (parent.text !== undefined && !JAVA_WHITESPACE.test(parent.text)) bad();
       parent.text = undefined;
     }
-    stack.push({ name: tag.name, attributes: [], children: new Map(), text: undefined });
+    stack.push({ name: tag.name, attributes: [], children: [], text: undefined });
   });
   parser.on('attribute', (attribute) => {
     if (attribute.name.includes(':') || attribute.name === 'xmlns') bad();
@@ -195,7 +255,7 @@ export function definitionXmlToJson(xml: string | Uint8Array, maxBytes: number):
     // Outside the root element only whitespace can come, and the parser has checked it.
     if (frame === undefined) return;
     // JsonXmlUtil.NormalizeJsonStreamWriter.writeData (lines 468-498).
-    if (frame.children.size === 0) frame.text = (frame.text ?? '') + value;
+    if (frame.children.length === 0) frame.text = (frame.text ?? '') + value;
     else if (!JAVA_WHITESPACE.test(value)) bad();
   };
   parser.on('text', data);
@@ -209,9 +269,7 @@ export function definitionXmlToJson(xml: string | Uint8Array, maxBytes: number):
       root = { name: frame.name, value };
       return;
     }
-    const values = parent.children.get(frame.name);
-    if (values === undefined) parent.children.set(frame.name, [value]);
-    else values.push(value);
+    parent.children.push([frame.name, value]);
   });
 
   try {
@@ -223,6 +281,7 @@ export function definitionXmlToJson(xml: string | Uint8Array, maxBytes: number):
       if (end < text.length && last >= 0xd800 && last <= 0xdbff) end += 1;
       parser.write(text.slice(at, end));
       at = end;
+      yield;
     }
     parser.close();
   } catch {
@@ -230,7 +289,5 @@ export function definitionXmlToJson(xml: string | Uint8Array, maxBytes: number):
     return bad();
   }
   if (root === undefined || stack.length !== 0) return bad();
-  const json = `{"${root.name}":${root.value}}`;
-  if (byteLength(json) > maxBytes) throw new DefinitionXmlError('too_large');
-  return json;
+  return root;
 }

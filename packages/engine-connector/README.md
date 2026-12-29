@@ -131,3 +131,13 @@ through them. The tests run on recorded shapes, never on a live engine.
   the empty-engine form and for comparison.
 
 See the README in each folder.
+
+## Reading channel code
+
+`@fivo/engine-connector/code` (M35 O2, `openspec/changes/topology-script-reader`) holds the token reader that the hub's change
+check uses, and `readCodeUses`: a channel's scripts, steps, templates and global scripts in, the databases, tables, web
+addresses, files, mail servers, sockets and channels they use out. It is pure and has no Node module. Every result goes
+through `checkedResult` (`src/code/result.ts`), the one place that says which strings may leave;
+`test/code-leak.test.ts` lists them per fixture.
+A script is "no use" only when all its classes and methods are known; `src/code/classes.ts` lists those
+that reach nothing. Add a class there only when none of its methods can send, read or open anything.

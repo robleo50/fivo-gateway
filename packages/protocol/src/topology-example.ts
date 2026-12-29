@@ -9,8 +9,10 @@ import type {
   TopologyEndSecurity,
   TopologyFindingsFact,
   TopologyMapResponse,
+  TopologyObject,
   TopologyPatientDataFact,
   TopologyPeopleFact,
+  TopologyUse,
 } from './topology';
 import { TOPOLOGY_CODE_ROUTING_NOTE, TOPOLOGY_LIKELY_NOTE } from './topology';
 
@@ -62,6 +64,45 @@ const noAddressChange: TopologyChangesFact['addresses'] = {
   newCount: 0,
   lastAt: null,
 };
+
+const objectId = (end: string): string => `object:${end.padStart(32, '0')}`;
+const object = (end: string, kind: TopologyObject['kind']): TopologyObject => ({
+  id: objectId(end),
+  kind,
+  state: 'known',
+  addressShown: true,
+  host: null,
+  port: null,
+  channelCount: 1,
+  connectorCount: 1,
+  depth: null,
+});
+const KINDS: Record<string, TopologyUse['kind']> = {
+  'Channel Reader': 'channel',
+  'Channel Writer': 'channel',
+  'HTTP Sender': 'web',
+};
+const use = (
+  of: number,
+  connector: number,
+  metaDataId: number,
+  connectorName: string,
+  transport: string,
+  used: string,
+  connections: string[],
+): TopologyUse => ({
+  object: used,
+  channel: channel(of),
+  connectorId: id(connector),
+  metaDataId,
+  connectorName,
+  enabled: connector !== 14,
+  direction: metaDataId === 0 ? 'receives' : 'sends',
+  transport,
+  kind: KINDS[transport] ?? 'network',
+  source: 'settings',
+  connections,
+});
 
 export const TOPOLOGY_EXAMPLE: TopologyMapResponse = {
   serverTime: AT,
@@ -380,6 +421,7 @@ export const TOPOLOGY_EXAMPLE: TopologyMapResponse = {
           connectorEnabled: true,
         },
         rule: 'port',
+        through: objectId('a1'),
         certainty: 'likely',
         transport: 'TCP Sender',
         active: true,
@@ -611,6 +653,47 @@ export const TOPOLOGY_EXAMPLE: TopologyMapResponse = {
         },
       },
     ],
+    // M35 O1: every source and destination once. Channel-2 sends to the port channel-1 listens
+    // on: that connection goes through the engine's own address, which both use.
+    objects: [
+      {
+        ...object('a1', 'network'),
+        host: 'localhost',
+        port: 6661,
+        channelCount: 2,
+        connectorCount: 2,
+      },
+      { ...object('a2', 'network'), host: '203.0.113.10', port: 6661 },
+      { ...object('a3', 'network'), host: 'south.example.invalid', port: 7771 },
+      // An end out of reach: nothing is said of its address either.
+      { ...object('a4', 'network'), state: 'not_known' },
+      { ...object('a5', 'not_found'), state: 'variable', variable: 'routeTo' },
+      { ...object('a7', 'network'), state: 'sender_not_known', port: 6661 },
+      // The reader is not shown this address: its id is a row id.
+      {
+        ...object('a6', 'web'),
+        id: `place:${id(13)}`,
+        addressShown: false,
+        port: 443,
+        scheme: 'https',
+      },
+    ],
+    uses: [
+      use(1, 10, 0, 'Source', 'TCP Listener', objectId('a1'), [`c:${id(21)}:${id(10)}`]),
+      use(1, 10, 0, 'Source', 'TCP Listener', objectId('a7'), [`c:${id(10)}`]),
+      use(1, 11, 1, 'To channel-2', 'Channel Writer', channel(2), [`c:${id(11)}:${id(20)}`]),
+      use(1, 14, 2, 'Copy to channel-2', 'Channel Writer', channel(2), [`c:${id(14)}:${id(20)}`]),
+      use(2, 20, 0, 'Source', 'Channel Reader', channel(1), [
+        `c:${id(11)}:${id(20)}`,
+        `c:${id(14)}:${id(20)}`,
+      ]),
+      use(2, 21, 1, 'Back to channel-1', 'TCP Sender', objectId('a1'), [`c:${id(21)}:${id(10)}`]),
+      use(2, 12, 2, 'To the lab', 'TCP Sender', objectId('a2'), [`c:${id(12)}`]),
+      use(3, 13, 1, 'To the portal', 'HTTP Sender', `place:${id(13)}`, [`c:${id(13)}`]),
+      use(3, 15, 2, 'To engine-south', 'TCP Sender', objectId('a3'), [`c:${id(15)}:${id(90)}`]),
+      use(3, 16, 3, 'To another facility', 'TCP Sender', objectId('a4'), [`c:${id(16)}`]),
+      use(3, 17, 4, 'Route by variable', 'Channel Writer', objectId('a5'), [`c:${id(17)}`]),
+    ],
     summary: {
       channels: 4,
       connections: 9,
@@ -653,6 +736,6 @@ export const TOPOLOGY_EXAMPLE: TopologyMapResponse = {
         ],
       },
     },
-    cut: { reasons: [], channels: 0, connections: 0, places: 0 },
+    cut: { reasons: [], channels: 0, connections: 0, places: 0, objects: 0, uses: 0 },
   },
 };

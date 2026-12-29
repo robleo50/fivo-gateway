@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./code": "./src/code/index.ts",
     "./definition-text": "./src/definition-text.ts"
   },
   "scripts": {

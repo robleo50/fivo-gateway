@@ -6,6 +6,7 @@ import {
 import { ChannelActivitySchema } from './channel-activity';
 import { ADDRESS_CHANGE_LIMITS, AddressChangeSchema } from './address-changes';
 import { ChannelSavedChangeSchema } from './channel-changes';
+import { ChannelUsesSchema } from './channel-uses';
 import { TOPOLOGY_LAYERS, TOPOLOGY_LIMITS, TopologyMapSchema } from './topology';
 import {
   AgentChannelContextSchema,
@@ -30,6 +31,7 @@ import {
   CHANNEL_LINK_INCLUDES,
   ChannelLinkCountsSchema,
   ChannelLinkSchema,
+  ChannelLinksCodeSchema,
   ChannelLinkUnknownSchema,
   ChannelRelatedGroupSchema,
   ChannelWithoutIdColumnSchema,
@@ -148,6 +150,8 @@ export const AGENT_TOOL_NAMES = [
   'fivo_list_address_changes',
   // M34 T3: the Topology map of one engine (openspec change topology-map, D-268).
   'fivo_topology_map',
+  // M35 O2: what one channel reads and writes (openspec change topology-script-reader).
+  'fivo_channel_uses',
   // M32 R1c: what the engine plugin recorded (openspec change engine-plugin-watch).
   'fivo_engine_changes',
   // M15 R4: certificate renewals (openspec change m15-self-signed-cert-renewal).
@@ -253,8 +257,9 @@ not try other tool names.
   channels: fivo_plan_action, fivo_execute_plan (hard), fivo_run_status, fivo_abort_run.
 - Back up (tier 2, no confirmation): fivo_backup_channel, fivo_backup_code_template,
   fivo_list_backups, fivo_compare_backups.
-- Propose (tier 2, no confirmation): fivo_plan_cert_renewal, fivo_plan_certificate
-  (renewal, new certificate; a person approves).
+- Propose (tier 2, no confirmation): fivo_plan_cert_renewal, fivo_plan_certificate,
+  fivo_plan_fix (renewal, new certificate, fix from the map, renewal with its senders;
+  a person approves).
 - Change (tiers 3 and 4, hard confirmation and a reason): fivo_set_channel_enabled,
   fivo_set_initial_state, fivo_update_channel, fivo_update_code_template,
   fivo_update_global_scripts, fivo_update_configuration_map,
@@ -467,6 +472,7 @@ const AlertKind = z.enum([
   'agent_engine_added',
   'cert_renewal_failed',
   'cert_presented_mismatch',
+  'fix_put_back_failed',
 ]);
 const AlertSeverity = z.enum(['warning', 'critical']);
 const AlertStatus = z.enum(['pending', 'firing', 'acknowledged', 'resolved']);
@@ -772,7 +778,7 @@ export const AgentToolInputSchemas = {
   /**
    * The Topology map of one engine: channels, connections, outside places and groups with the
    * facts of the layers asked for. `start` is an object id of an earlier answer
-   * (`channel:…`, `group:…`, `place:…`); without it the answer is the whole engine, as far as
+   * (`channel:…`, `group:…`, `object:…`, `place:…`); without it the answer is the whole engine, as far as
    * one answer holds it.
    */
   fivo_topology_map: z.strictObject({
@@ -784,6 +790,8 @@ export const AgentToolInputSchemas = {
     /** All six unless given. */
     layers: z.array(z.enum(TOPOLOGY_LAYERS)).min(1).max(TOPOLOGY_LAYERS.length).optional(),
   }),
+  /** What one channel reads and writes. `channelRowId` is Fivo's id of the channel. */
+  fivo_channel_uses: z.strictObject({ organizationId, channelRowId: Id }),
   /**
    * The engine plugin's records of one engine, newest stored first. `from` and `to` are about
    * when Fivo stored a record. outsideFivo: only saves and deploys Fivo did not make.
@@ -1376,6 +1384,8 @@ export const AgentToolOutputSchemas = {
     noIdColumn: z.array(ChannelWithoutIdColumnSchema).max(AGENT_READ_LIMITS.maxPageSize),
     /** True: a cap was reached while the links were worked out, so a list is not complete. */
     truncated: z.boolean(),
+    /** How much of the channel code was read. Absent: no gateway that reads code. */
+    code: ChannelLinksCodeSchema.optional(),
     nextCursor: NextCursor,
   }),
   /**
@@ -1419,6 +1429,11 @@ export const AgentToolOutputSchemas = {
     likelyNote: z.string().max(1024),
     map: TopologyMapSchema,
   }),
+  /**
+   * What one channel reads and writes (M35 O2, channel-uses.ts): the same answer as the
+   * channel page's. A host the agent is not shown is null.
+   */
+  fivo_channel_uses: z.strictObject({ asOf: Time, uses: ChannelUsesSchema }),
   /**
    * What the engine plugin recorded on one engine (M32 R1c). Ids, numbers, fixed codes and
    * times: never a raw line of the record, a host or a hash. A person is the engine's own

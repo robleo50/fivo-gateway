@@ -13,6 +13,7 @@ import {
   TLS_PROBE_LISTENER_TRANSPORTS,
   TLS_PROBE_SENDER_TRANSPORTS,
 } from '@fivo/protocol';
+import type { TlsProbeOutcome } from '@fivo/protocol';
 import type { InstallChannelFacts } from './cert-install';
 import { probeEndpoint, targetsOf } from './tls-probe';
 import type { ProbeConnector } from './tls-probe';
@@ -86,6 +87,19 @@ export async function readPluginVersion(session: EngineSession): Promise<string 
 }
 
 /** The SHA-256 of the certificate an endpoint presents, lower-case hex, or null. */
+/**
+ * M35 F2a: one handshake with its outcome and the leaf's fingerprint, for
+ * `certificate.listener_handshake`. The probe's own code: no byte is sent.
+ */
+export async function probeHandshake(
+  host: string,
+  port: number,
+): Promise<{ outcome: TlsProbeOutcome; leaf: string | null }> {
+  const seen = await probeEndpoint(host, port);
+  const hex = (seen.leaf?.fingerprint_sha256 ?? '').replace(/:/g, '').toLowerCase();
+  return { outcome: seen.outcome, leaf: /^[0-9a-f]{64}$/.test(hex) ? hex : null };
+}
+
 export async function probeFingerprint(host: string, port: number): Promise<string | null> {
   const print = (await probeEndpoint(host, port)).leaf?.fingerprint_sha256;
   if (typeof print !== 'string') return null;

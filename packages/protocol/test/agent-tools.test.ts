@@ -46,6 +46,7 @@ describe('agent tools', () => {
       'fivo_list_channel_changes',
       'fivo_list_address_changes',
       'fivo_topology_map',
+      'fivo_channel_uses',
       'fivo_engine_changes',
       'fivo_get_cert_renewal',
       'fivo_certificate_overview',
@@ -213,6 +214,7 @@ describe('agent tools', () => {
       fivo_list_channel_changes: { engineId: ID },
       fivo_engine_changes: { engineId: ID },
       fivo_topology_map: { engineId: ID },
+      fivo_channel_uses: { channelRowId: ID },
       fivo_list_channel_contexts: { engineId: ID },
     };
     for (const name of AGENT_TOOL_NAMES) {

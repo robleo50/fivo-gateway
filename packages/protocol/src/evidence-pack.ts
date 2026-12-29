@@ -22,6 +22,9 @@ import {
   FLOW_ENDPOINT_KINDS,
   FLOW_NODE_KINDS,
 } from './asset-inventory';
+import { LINKS_MARK_NOTE, SCRIPTS_NOT_READ_YET, linksMarkCount } from './code-uses';
+import { TOPOLOGY_END_SIDES, TOPOLOGY_LAYERS } from './topology';
+import type { TopologyLayer } from './topology';
 
 const Uuid = z.uuid();
 const Id = z
@@ -48,11 +51,13 @@ export const EVIDENCE_PACK_TYPE = 'fivo.evidence_pack.v1';
  * or 2 has no such section and is read by its own version in the same way. 4 (M32 R1g, D-266):
  * one more section, `addressChanges`, the recorded changes of the addresses channels send to
  * in the pack's period. A stored pack of version 1, 2 or 3 has no such section and is read by
- * its own version in the same way.
+ * its own version in the same way. 5 (M35 F5): one more section, `topologyMap`, the Topology map
+ * of each engine as of creation. A stored pack of version 1 to 4 has no such section and is
+ * read by its own version in the same way.
  */
-export const EVIDENCE_PACK_FORMAT_VERSION = 4;
+export const EVIDENCE_PACK_FORMAT_VERSION = 5;
 /** Every version this build reads. */
-export const EVIDENCE_PACK_FORMAT_VERSIONS = [1, 2, 3, 4] as const;
+export const EVIDENCE_PACK_FORMAT_VERSIONS = [1, 2, 3, 4, 5] as const;
 
 /** The statement every pack carries, inside the hashed document and in every export. */
 export const EVIDENCE_STATEMENT_VERSION = 1;
@@ -78,6 +83,19 @@ export const EVIDENCE_HASH_NOTE_DRAFT =
 
 /** Changing the bytes a renderer writes for the same pack needs a new version. */
 export const EVIDENCE_PDF_RENDERER_VERSION = 1;
+/**
+ * M35 F5: the renderer of a pack that holds the section Topology (format version 5 and
+ * later): it draws the map. A pack without that section is still written by renderer 1,
+ * byte for byte as before, so an export made earlier and one made now are the same file.
+ */
+export const EVIDENCE_PDF_RENDERER_VERSION_WITH_MAP = 2;
+/** The PDF renderer version of one document. */
+export const evidencePdfRendererVersionOf = (content: {
+  sections: Record<string, unknown>;
+}): number =>
+  'topologyMap' in content.sections
+    ? EVIDENCE_PDF_RENDERER_VERSION_WITH_MAP
+    : EVIDENCE_PDF_RENDERER_VERSION;
 export const EVIDENCE_CSV_RENDERER_VERSION = 1;
 
 export const EVIDENCE_PACK_LIMITS = {
@@ -101,6 +119,11 @@ export const EVIDENCE_PACK_LIMITS = {
   channelChanges: 5000,
   /** Address changes a pack lists, newest first. Its counts are of every change of the period. */
   addressChanges: 5000,
+  /** M35 F5: the objects of the Topology section, over all engines of the pack. */
+  topologyGroups: 5000,
+  topologyChannels: 5000,
+  topologyPlaces: 10_000,
+  topologyConnections: 20_000,
   /** UTF-8 bytes of the canonical text; a larger pack is refused (`pack_too_large`). */
   contentBytesMax: 16 * 1024 * 1024,
   /** Packs one list page holds. */
@@ -125,10 +148,16 @@ export const EVIDENCE_SECTIONS = {
    * channel's configuration, as `channelChanges` is: 164.312(b) and nothing more.
    */
   addressChanges: { title: 'Address changes', hipaa: ['164.312(b)'] },
+  /**
+   * M35 F5: in a pack of format version 5 or later only. The Topology map: where the data
+   * goes and how each connection is protected, as the flow map and the encryption section are.
+   */
+  topologyMap: { title: 'Topology', hipaa: ['164.310(d)(1)', '164.312(e)'] },
 } as const;
 /**
  * Every section a pack can hold, in the order they are shown. `channelChanges` is in a pack
- * of format version 3 or later only and `addressChanges` of 4 or later: read a document's own
+ * of format version 3 or later only, `addressChanges` of 4 or later and `topologyMap` of 5 or
+ * later: read a document's own
  * sections with
  * `evidenceSectionNamesOf`, never with this list.
  */
@@ -142,6 +171,7 @@ export const EVIDENCE_SECTION_NAMES = [
   'retention',
   'channelChanges',
   'addressChanges',
+  'topologyMap',
 ] as const;
 export type EvidenceSectionName = (typeof EVIDENCE_SECTION_NAMES)[number];
 
@@ -202,6 +232,87 @@ export const EVIDENCE_ADDRESS_CHANGES_NOTE =
   'port, never a path, a query, a user name or a password. Fivo reads the settings of ' +
   'channels and not network traffic. What an engine had when recording began is not a ' +
   'change. An address changed and changed back between two readings is not seen.';
+
+// ---------------------------------------------------------------------------------------
+// M35 F5: the section Topology
+// ---------------------------------------------------------------------------------------
+
+/**
+ * Layers of the map a pack does not repeat in its section Topology. Findings and changes are
+ * sections of their own, for the period; People and agents names people, and a pack names a
+ * person only where the creator may read the name.
+ */
+export const EVIDENCE_TOPOLOGY_LAYERS_ELSEWHERE = ['findings', 'changes', 'people'] as const;
+export type EvidenceTopologyLayer = Exclude<
+  TopologyLayer,
+  (typeof EVIDENCE_TOPOLOGY_LAYERS_ELSEWHERE)[number]
+>;
+/**
+ * The layers the section holds, read from TOPOLOGY_LAYERS: a layer the map gains later is one
+ * more row of the section, never a new format version.
+ */
+export const evidenceTopologyLayers = (): EvidenceTopologyLayer[] =>
+  TOPOLOGY_LAYERS.filter(
+    (layer): layer is EvidenceTopologyLayer =>
+      !(EVIDENCE_TOPOLOGY_LAYERS_ELSEWHERE as readonly string[]).includes(layer),
+  );
+/** The words for a layer on a page. A layer without an entry is shown by its own name. */
+export const EVIDENCE_TOPOLOGY_LAYER_TITLES: Record<string, string> = {
+  encryption: 'Encryption',
+  patient_data: 'Patient data',
+  certificates: 'Certificates',
+  backups: 'Backups',
+};
+/**
+ * Layers of the approved design that this version of Fivo does not collect yet. A pack names
+ * each as not collected, so nobody reads its absence as "nothing to report". The entry goes
+ * when the layer is in TOPOLOGY_LAYERS.
+ */
+export const EVIDENCE_TOPOLOGY_LAYERS_NOT_COLLECTED = ['Storage and pruning'] as const;
+
+/** The one fixed text of the section Topology: what the map is and what it cannot show. */
+export const EVIDENCE_TOPOLOGY_NOTE =
+  'This section is the Topology map of each engine as Fivo held it when the pack was made: ' +
+  'the channels, the connections between them and to outside systems, and what Fivo knows ' +
+  'of each. Fivo reads the stored settings of channels, the result of its own connection ' +
+  'tests and the certificate list of the engine. It does not read messages or network ' +
+  'traffic. "Encrypted by test" means a connection test completed an encrypted (TLS) ' +
+  'session. "Encrypted by setting" means the stored settings ask for encryption and no ' +
+  'test confirmed it: a setting is not proof. "Not known" means Fivo cannot say; it is ' +
+  'counted apart and never counts as encrypted. A connection that is switched off is not ' +
+  'in the two patient data counts; its numbers are given apart. The two patient data ' +
+  'counts hold connections only: what a script of a channel does by itself is not in them, ' +
+  `and it is counted nowhere. ${SCRIPTS_NOT_READ_YET} The mark of a channel is "links may ` +
+  `be incomplete". ${LINKS_MARK_NOTE} Nothing here ` +
+  'states that a connection or an engine meets any rule.';
+
+/** The note of one pack: the fixed text and the number of marked channels. */
+export const evidenceTopologyNote = (
+  engines: readonly { channels: number; linksMayBeIncomplete: number }[],
+): string => {
+  const sum = (pick: (engine: (typeof engines)[number]) => number): number =>
+    engines.reduce((n, engine) => n + pick(engine), 0);
+  const marked = sum((engine) => engine.linksMayBeIncomplete);
+  return `${EVIDENCE_TOPOLOGY_NOTE} Marked: ${linksMarkCount(
+    marked,
+    sum((engine) => engine.channels),
+  )}.`;
+};
+
+/**
+ * The channels of the flow map marked codeRouting, of how many: beside the list and its total
+ * wherever a person reads it, so that a list without rows is never a bare 0.
+ */
+export const flowCodeRoutingCount = (flowMap: {
+  engines: readonly { channelCount: number }[];
+  codeRoutingChannels: { total: number };
+}): { marked: number; channels: number } => ({
+  marked: flowMap.codeRoutingChannels.total,
+  channels: flowMap.engines.reduce((n, engine) => n + engine.channelCount, 0),
+});
+
+/** The word a cut carries when the pack's own cap, not the map's, left objects out. */
+export const EVIDENCE_TOPOLOGY_PACK_CAP = 'pack_cap';
 
 /**
  * What stands for the host of one side of an address change. `ok`: the host is given.
@@ -577,6 +688,118 @@ function shapes(agent: boolean) {
     channels: Count.nullable(),
   };
 
+  // ---- M35 F5: the Topology map -------------------------------------------------------
+  const MapObject = z.string().min(1).max(300);
+  /**
+   * One value of a layer fact's detail: a word of Fivo's own, a number, yes or no. Never a
+   * text a person typed: a name has a field of its own (`certificates[].alias`), so the agent
+   * data filter treats it as the name it is.
+   */
+  const MapValue = z.union([Code, z.number().int(), z.boolean(), z.null()]);
+  /** A certificate an end presents, by its stored facts. Never a key. */
+  const MapCertificate = z.strictObject({
+    end: z.enum(TOPOLOGY_END_SIDES),
+    /** The alias a person gave it on the engine. */
+    alias: Name.nullable(),
+    fingerprintSha256: Code.nullable(),
+    notAfter: Time.nullable(),
+  });
+  /**
+   * What one layer says of one object, in one form for every layer, so a layer the map gains
+   * is one more key and not a new format. `state` is the layer's own word; `not_known` is the
+   * same word in every layer. `restsOn` is given by Encryption only (`probe`, `setting`,
+   * `nothing`); `at`: when what the fact rests on was read, where the layer has such a time.
+   * Patient data of a connection is that of the channel that holds it; its `detail` gives the
+   * state of the channel at each end too (`senderChannel`, `receiverChannel`; null: that end
+   * has no channel in this pack), so a row says what `plainPatientDataEnds` rests on.
+   */
+  const MapFact = z.strictObject({
+    state: Code,
+    restsOn: Code.nullable(),
+    at: Time.nullable(),
+    detail: z.record(z.string().max(64), MapValue),
+    /** Certificates only: what each end presents, where that is known. */
+    certificates: z.array(MapCertificate).max(128).optional(),
+  });
+  const MapFacts = z.record(z.string().max(64), MapFact);
+  const MapGroupRow = z.strictObject({
+    engineId: Id,
+    /** `group:<the group's id on the engine>`. */
+    id: MapObject,
+    name: Name.nullable(),
+    channelCount: Count,
+  });
+  const MapChannelRow = z.strictObject({
+    engineId: Id,
+    /** `channel:<channelRowId>`: what a connection's end names. */
+    id: MapObject,
+    channelRowId: Id,
+    name: Name,
+    enabled: z.boolean().nullable(),
+    /** The id of its group; null: in no group. */
+    group: MapObject.nullable(),
+    /** True: marked. False: not marked, which never says that its links are all here. */
+    linksMayBeIncomplete: z.boolean(),
+    connectionCount: Count,
+    /** By layer name. */
+    facts: MapFacts,
+  });
+  const MapPlaceRow = z.strictObject({
+    engineId: Id,
+    /** `place:<row id>`: never made from the address. */
+    id: MapObject,
+    kind: Code,
+    scheme: z.string().max(32).nullable(),
+    /** Null: no address is stored, or the reader the pack was built for is not shown it. */
+    host: Name.nullable(),
+    port: z.number().int().min(0).max(65535).nullable(),
+    /** False: an address is stored and is not shown. */
+    hostShown: z.boolean(),
+    connectionCount: Count,
+  });
+  /**
+   * One end of a connection. `kind`: `channel` (of this engine; `object` names it),
+   * `other_engine` (a channel of another engine of the organization), `place` (an outside
+   * place; `object` names it), `unknown_sender`, `out_of_reach` or `unresolved` (`reason`
+   * says why, `target` holds the variable as stored).
+   */
+  const MapEnd = z.strictObject({
+    kind: Code,
+    object: MapObject.nullable(),
+    /** The channel's name, for `channel` and `other_engine`. */
+    name: Name.nullable(),
+    /** The other engine's name, for `other_engine`. */
+    engineName: Name.nullable(),
+    /** The connector's number in the channel (0 is the source) and its name. */
+    connector: Count.nullable(),
+    connectorName: Name.nullable(),
+    reason: Code.nullable(),
+    target: Name.nullable(),
+  });
+  const MapConnectionRow = z.strictObject({
+    engineId: Id,
+    id: z.string().min(1).max(120),
+    from: MapEnd,
+    to: MapEnd,
+    /** How Fivo knows the connection (TOPOLOGY_CONNECTION_RULES). */
+    rule: Code,
+    /** `likely`: the settings of both ends point at the same place; no message was seen. */
+    certainty: Code,
+    transport: Name.nullable(),
+    /** False: no end Fivo knows is on. Null: not known. The map's own `active`. */
+    active: z.boolean().nullable(),
+    /** The one end that is switched off while the other is on (the map's `offEnd`). */
+    offEnd: z.enum(TOPOLOGY_END_SIDES).nullable(),
+    /**
+     * The ends that are on, say "not encrypted" and are on a channel that counts as patient
+     * data (the map's `plainPatientDataEnds`): what the map's count of patient data without
+     * encryption is decided by.
+     */
+    plainPatientDataEnds: z.array(z.enum(TOPOLOGY_END_SIDES)).max(2),
+    /** By layer name. */
+    facts: MapFacts,
+  });
+
   const rows = {
     inventory_engines: EngineRow,
     inventory_channels: ChannelRow,
@@ -595,6 +818,10 @@ function shapes(agent: boolean) {
     retention_checkpoints: CheckpointRow,
     channel_changes: ChannelChangeRow,
     address_changes: AddressChangeRow,
+    topology_groups: MapGroupRow,
+    topology_channels: MapChannelRow,
+    topology_places: MapPlaceRow,
+    topology_connections: MapConnectionRow,
   };
 
   /** A capped list: `total` is the count before the cap. The tool's summary has no rows. */
@@ -832,15 +1059,122 @@ function shapes(agent: boolean) {
   });
   const sectionsWithAddresses = sectionsWithChanges.extend({ addressChanges });
 
+  /** M35 F5, format version 5: the Topology map of each engine, as of creation. */
+  const topologyMap = z.strictObject({
+    ...head,
+    asOf: Time,
+    /** evidenceTopologyNote: what the map is, what it cannot show and for how many channels. */
+    note: z.string().max(2048),
+    /** The layers the section holds, in the map's order. */
+    layers: z.array(z.strictObject({ layer: Code, title: z.string().max(128) })),
+    /** Layers this version of Fivo does not collect: named, never silently absent. */
+    layersNotCollected: z.array(z.strictObject({ title: z.string().max(128) })),
+    /** Every engine that is not retired, as the inventory section lists them. */
+    engines: z.array(
+      z.strictObject({
+        engineId: Id,
+        engineName: Name,
+        /** `not_collected`: no inventory is stored for the engine, so its map is empty. */
+        code: FactCode,
+        inventoryAsOf: Time.nullable(),
+        /** True: the inventory is older than two of its own readings, or was never read. */
+        stale: z.boolean(),
+        /**
+         * The map's own summary of the engine (`summary` of the Topology map at `asOf`):
+         * taken over, never counted again by the pack.
+         */
+        channels: Count,
+        connections: Count,
+        places: Count,
+        groups: Count,
+        /** Connections that count as carrying patient data and are known to have no encryption. */
+        patientDataNotEncrypted: Count,
+        /** Connections that count as carrying patient data whose encryption is not known. */
+        patientDataEncryptionNotKnown: Count,
+        /** Switched-off connections the two counts above and Encryption's not known leave out. */
+        switchedOff: z.strictObject({
+          patientDataNotEncrypted: Count,
+          patientDataEncryptionNotKnown: Count,
+          encryptionNotKnown: Count,
+        }),
+        /**
+         * What the two patient data counts above leave out: they hold connections only. Taken
+         * over from `code` of the Topology map, of channels that count as carrying patient data
+         * and are switched on.
+         */
+        scripts: z.strictObject({
+          /** `not_collected`: no script of the engine was read. Never read that as zero uses. */
+          code: FactCode,
+          /** `read`, `partly_read` or `not_read` (CODE_STATES), and why not (CODE_STATE_REASONS). */
+          state: Code,
+          /**
+           * `switched_off`: Fivo does not read scripts yet. Null: read, or no gateway that reads
+           * scripts serves the engine.
+           */
+          notReadReason: Code.nullable(),
+          /** Uses found in scripts whose encryption is not known; null: not known. */
+          patientDataUsesEncryptionNotKnown: Count.nullable(),
+          /** Channels whose scripts were not read, or not to their end; null: not known. */
+          patientDataChannelsNotRead: Count.nullable(),
+        }),
+        linksMayBeIncomplete: Count,
+        /**
+         * What the lists of this section leave out for the engine, by number. `reasons`: the
+         * map's own (TOPOLOGY_CUT_REASONS) and `pack_cap` for the pack's cap. Empty: nothing.
+         */
+        cut: z.strictObject({
+          reasons: z.array(Code).max(16),
+          channels: Count,
+          connections: Count,
+          places: Count,
+        }),
+      }),
+    ),
+    /** One row per engine and layer of `layers`: when it was last read, and its not known. */
+    engineLayers: z.array(
+      z.strictObject({
+        engineId: Id,
+        layer: Code,
+        asOf: Time.nullable(),
+        /** The seconds between two readings; null: not known. */
+        passSeconds: Count.nullable(),
+        /** True: older than two of its own readings, or never read. */
+        stale: z.boolean(),
+        /** Facts of the layer that say not known, over the whole engine. */
+        notKnown: Count,
+      }),
+    ),
+    /**
+     * For a layer that rests on more than one source (Encryption, Certificates): the time of
+     * each: `settings`, `connection_test`, `certificate_list` (TOPOLOGY_SOURCES).
+     */
+    layerSources: z.array(
+      z.strictObject({
+        engineId: Id,
+        layer: Code,
+        source: Code,
+        asOf: Time.nullable(),
+        passSeconds: Count.nullable(),
+        stale: z.boolean(),
+      }),
+    ),
+    groups: list(MapGroupRow),
+    channels: list(MapChannelRow),
+    places: list(MapPlaceRow),
+    connections: list(MapConnectionRow),
+  });
+  const sectionsWithMap = sectionsWithAddresses.extend({ topologyMap });
+
   /**
    * What a tool answer carries for a pack of any version: `checkRules` is there from version
-   * 2, `channelChanges` from version 3 and `addressChanges` from version 4. One object and no union, so a client reads one
+   * 2, `channelChanges` from version 3, `addressChanges` from version 4 and `topologyMap` from 5. One object and no union, so a client reads one
    * published schema. Never used for the stored document.
    */
   const sectionsOfEitherVersion = sections.extend({
     findings: sections.shape.findings.extend({ checkRules: list(CheckRuleRow).optional() }),
     channelChanges: channelChanges.optional(),
     addressChanges: addressChanges.optional(),
+    topologyMap: topologyMap.optional(),
   });
 
   return {
@@ -851,6 +1185,7 @@ function shapes(agent: boolean) {
     sectionsWithRules,
     sectionsWithChanges,
     sectionsWithAddresses,
+    sectionsWithMap,
     sectionsOfEitherVersion,
   };
 }
@@ -912,7 +1247,7 @@ const ContentV3 = z.strictObject({
   sections: full.sectionsWithChanges,
 });
 
-/** A document built now. */
+/** A document stored before the Topology map (M35 F5): it holds no such section. */
 const ContentV4 = z.strictObject({
   ...header,
   formatVersion: z.literal(4),
@@ -920,9 +1255,18 @@ const ContentV4 = z.strictObject({
   sections: full.sectionsWithAddresses,
 });
 
+/** A document built now. */
+const ContentV5 = z.strictObject({
+  ...header,
+  formatVersion: z.literal(5),
+  builtBy,
+  sections: full.sectionsWithMap,
+});
+
 /**
  * The stored document: version 1 without the rule mapping, version 2 with it, version 3 with
- * the channel changes too, version 4 with the address changes too, and nothing else. All are
+ * the channel changes too, version 4 with the address changes too, version 5 with the Topology
+ * map too, and nothing else. All are
  * strict, so a version 1 document with `checkRules`, a version 2 document with
  * `channelChanges`, a version 3 document with `addressChanges` and a version 4 document
  * without it fail. Parsing adds no key: a parsed document hashes as the stored one.
@@ -932,15 +1276,21 @@ export const EvidencePackContentSchema = z.discriminatedUnion('formatVersion', [
   ContentV2,
   ContentV3,
   ContentV4,
+  ContentV5,
 ]);
 export type EvidencePackContentV1 = z.infer<typeof ContentV1>;
 export type EvidencePackContentV2 = z.infer<typeof ContentV2>;
 export type EvidencePackContentV3 = z.infer<typeof ContentV3>;
 export type EvidencePackContentV4 = z.infer<typeof ContentV4>;
+export type EvidencePackContentV5 = z.infer<typeof ContentV5>;
 export type EvidencePackContent =
-  EvidencePackContentV1 | EvidencePackContentV2 | EvidencePackContentV3 | EvidencePackContentV4;
+  | EvidencePackContentV1
+  | EvidencePackContentV2
+  | EvidencePackContentV3
+  | EvidencePackContentV4
+  | EvidencePackContentV5;
 
-/** The sections one document holds, in order: seven up to format version 2, eight in 3, nine from 4. */
+/** The sections one document holds, in order: seven up to format version 2, eight in 3, nine in 4, ten from 5. */
 export const evidenceSectionNamesOf = (content: {
   sections: Record<string, unknown>;
 }): EvidenceSectionName[] => EVIDENCE_SECTION_NAMES.filter((name) => name in content.sections);
@@ -971,13 +1321,18 @@ export const EVIDENCE_LIST_NAMES = [
   'retention_checkpoints',
   'channel_changes',
   'address_changes',
+  'topology_groups',
+  'topology_channels',
+  'topology_places',
+  'topology_connections',
 ] as const;
 export type EvidenceListName = (typeof EVIDENCE_LIST_NAMES)[number];
 export type EvidenceRows = { [K in EvidenceListName]: z.infer<(typeof full.rows)[K]> };
 
 /**
  * Which section a list belongs to, and where it is in the document. `check_rules` is in a
- * document from format version 2, `channel_changes` from 3 and `address_changes` from 4: a reader must not assume
+ * document from format version 2, `channel_changes` from 3, `address_changes` from 4 and the
+ * four `topology_` lists from 5: a reader must not assume
  * that the key, or the section, is there.
  */
 export const EVIDENCE_LISTS: Record<
@@ -996,7 +1351,7 @@ export const EVIDENCE_LISTS: Record<
   flow_code_routing: {
     section: 'flowMap',
     key: 'codeRoutingChannels',
-    title: 'Channels whose code may route beyond the map',
+    title: 'Channels marked codeRouting',
   },
   encryption_probes: { section: 'encryption', key: 'probes', title: 'TLS probes' },
   encryption_unprobed: {
@@ -1024,6 +1379,18 @@ export const EVIDENCE_LISTS: Record<
     section: 'addressChanges',
     key: 'changes',
     title: 'Address changes in the period (newest first)',
+  },
+  topology_groups: { section: 'topologyMap', key: 'groups', title: 'Channel groups of the map' },
+  topology_channels: { section: 'topologyMap', key: 'channels', title: 'Channels of the map' },
+  topology_places: {
+    section: 'topologyMap',
+    key: 'places',
+    title: 'Outside places of the map (not visible to Fivo)',
+  },
+  topology_connections: {
+    section: 'topologyMap',
+    key: 'connections',
+    title: 'Connections of the map',
   },
 };
 
@@ -1098,6 +1465,14 @@ export const EvidencePackToolOutputSchema = z.strictObject({
       offset: Count,
       /** Null: no more rows. */
       nextOffset: Count.nullable(),
+      /**
+       * Only with a list that is filled from a mark (`flow_code_routing`,
+       * `topology_channels`): the pack's own note of the section, which says what the mark
+       * covers and that a channel without it may have more links too.
+       */
+      note: z.string().max(4096).optional(),
+      /** Only with `flow_code_routing`: `total` is the marked channels of this many. */
+      ofChannels: Count.optional(),
       rows: z.union(agentRowLists),
     })
     .nullable(),
@@ -1173,6 +1548,12 @@ const SectionSummary = z.strictObject({
       total: Count,
       listed: Count,
       truncated: z.boolean(),
+      /**
+       * Only for `flow_code_routing`: `total` is the marked channels of this many, and the
+       * pack's own note of the section says what the mark covers.
+       */
+      ofChannels: Count.optional(),
+      note: z.string().optional(),
     }),
   ),
   /** Paths in this section that carry a code instead of a value. */
@@ -1273,6 +1654,23 @@ export const EvidencePackResponseSchema = z.strictObject({
     })
     .nullable(),
   /**
+   * M35 F5. The head of the section Topology as the pack holds it: its fixed text, the layers
+   * it holds and those not collected, and per engine the map's own summary, the time of each
+   * layer and what was cut. Null: the pack holds no such section (format version 1 to 4), or
+   * `integrity` is not `ok`.
+   */
+  topologyMap: z
+    .strictObject({
+      note: z.string(),
+      asOf: Time,
+      layers: full.sectionsWithMap.shape.topologyMap.shape.layers,
+      layersNotCollected: full.sectionsWithMap.shape.topologyMap.shape.layersNotCollected,
+      engines: full.sectionsWithMap.shape.topologyMap.shape.engines,
+      engineLayers: full.sectionsWithMap.shape.topologyMap.shape.engineLayers,
+      layerSources: full.sectionsWithMap.shape.topologyMap.shape.layerSources,
+    })
+    .nullable(),
+  /**
    * The whole document, only when the read by id asks for it (`?content=1`) and `integrity`
    * is `ok`. The create and sign-off answers and a plain read leave it out (null): a screen
    * needs the summary, not megabytes of rows.
@@ -1294,8 +1692,8 @@ export const EVIDENCE_READINESS_STATES = ['ready', 'gaps', 'not_collected'] as c
 export type EvidenceReadinessState = (typeof EVIDENCE_READINESS_STATES)[number];
 
 /**
- * The rows of the readiness list: the sections of a pack created now (format version 4, so
- * the channel changes and the address changes are among them).
+ * The rows of the readiness list: the sections of a pack created now (format version 5, so
+ * the channel changes, the address changes and the Topology map are among them).
  */
 export const EVIDENCE_READINESS_SECTIONS = EVIDENCE_SECTION_NAMES;
 export type EvidenceReadinessSection = (typeof EVIDENCE_READINESS_SECTIONS)[number];
@@ -1334,6 +1732,9 @@ export const EVIDENCE_READINESS_CODES = [
   'address_changes_counted',
   'address_changes_new',
   'address_changes_outside_unencrypted',
+  // M35 F5: the Topology map. The readiness list does not build the map: it says how many
+  // engines have the stored inventory the map is made from. Information only.
+  'map_engines_stored',
   'chain_check_ok',
   'chain_check_missing',
   'chain_check_failed',

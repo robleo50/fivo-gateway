@@ -5,6 +5,7 @@
 import { z } from 'zod';
 import { AgentControlLevelSchema, CommandIssuerSchema } from './agent-control';
 import { certificatesPayloadSchema } from './certificates';
+import { codeUsesPayloadSchema } from './code-uses';
 import { factsPayloadSchema } from './inventory';
 import { tlsProbesPayloadSchema } from './tls-probes';
 import { accessPayloadSchema } from './access';
@@ -58,6 +59,9 @@ export const MESSAGE_TYPES = [
   // M30 L3: one pass over one engine's own database, gateway to hub. Sent only for an engine
   // whose signed config carries a `database` profile.
   'engine_database',
+  // M35 O2: what the code of an engine's channels reads and writes, gateway to hub. Sent only
+  // for an engine whose signed config says `code_uses`.
+  'code_uses',
 ] as const;
 export type MessageType = (typeof MESSAGE_TYPES)[number];
 
@@ -149,6 +153,19 @@ export const engineConfigSchema = z.strictObject({
    * gateway-labels.ts).
    */
   connection_security_facts: z.boolean().optional(),
+  /**
+   * M35 F3a (topology-renew-safe-order): each connector of a channel state carries what the
+   * engine counted for it (connectorStateSchema), read from the status answer the poller
+   * already has. Absent means off, as above: the hub sends it only to a gateway at the release
+   * that knows it (`connector_counters` in gateway-labels.ts).
+   */
+  connector_counters: z.boolean().optional(),
+  /**
+   * M35 O2 (topology-script-reader): the gateway reads what the code of this engine's channels
+   * uses (code-uses.ts). Absent means off, as above: the hub sends it only to a gateway at the
+   * release that knows it (`code_uses` in gateway-labels.ts).
+   */
+  code_uses: z.boolean().optional(),
   /**
    * M30 L3: the connection profile of the engine's own database (engine-database.ts). Absent
    * means none, as above: the hub sends it only to a gateway at the release that knows it
@@ -434,6 +451,18 @@ const connectorStateSchema = z.strictObject({
   name: z.string(),
   state: z.string(),
   queued: z.number().int(),
+  /**
+   * M35 F3a: what the engine counted for this connector, only from a gateway whose signed config
+   * says `connector_counters` for the engine. Absent: not reported. Null: the engine gave none.
+   */
+  received: z.number().int().nullable().optional(),
+  sent: z.number().int().nullable().optional(),
+  error: z.number().int().nullable().optional(),
+  filtered: z.number().int().nullable().optional(),
+  lifetime_received: z.number().int().nullable().optional(),
+  lifetime_sent: z.number().int().nullable().optional(),
+  lifetime_error: z.number().int().nullable().optional(),
+  lifetime_filtered: z.number().int().nullable().optional(),
 });
 
 /** One channel as the poller saw it. Names go to Fivo; they never go into gateway logs. */
@@ -541,6 +570,8 @@ export const payloadSchemas = {
   access: accessPayloadSchema,
   /** Gateway -> hub: deployments of one engine, a list or a change (deployments.ts). */
   deployments: deploymentsPayloadSchema,
+  /** Gateway -> hub (M35 O2): what channel code reads and writes (code-uses.ts). */
+  code_uses: codeUsesPayloadSchema,
   /** Gateway -> hub: one part of what the gateway read of an engine's plugin (engine-plugin.ts). */
   plugin: pluginPayloadSchema,
   /** Hub -> gateway: one signed rule set for one engine's plugin, passed on unread. */

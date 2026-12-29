@@ -50,6 +50,39 @@ describe('a config without the M17 F1 switches', () => {
       expect(Object.keys(engine)).not.toContain('keep_versions');
       // M27: nor the lifetime switch.
       expect(Object.keys(engine)).not.toContain('lifetime_counters');
+      // M35 F3a: nor the switch for the counts of each connector.
+      expect(Object.keys(engine)).not.toContain('connector_counters');
+    }
+  });
+
+  it('M35 F3a: a connector without counts is key for key what it was; with them each is a number or null, and nothing else', () => {
+    const on = configBodySchema.parse({
+      ...body,
+      engines: [{ ...body.engines[0], connector_counters: true }],
+    });
+    expect(on.engines[0]).toMatchObject({ connector_counters: true });
+    const connector = { meta_data_id: 1, name: 'Made-up destination', state: 'STARTED', queued: 0 };
+    const state = (more: object) => ({
+      channel_id: 'made-up-channel',
+      name: 'Made-up channel',
+      state: 'STARTED',
+      queued: 0,
+      received: 5,
+      sent: 4,
+      error: 1,
+      filtered: 0,
+      connectors: [{ ...connector, ...more }],
+    });
+    expect(canonicalJson(channelStateSchema.parse(state({})).connectors)).toBe(
+      '[{"meta_data_id":1,"name":"Made-up destination","queued":0,"state":"STARTED"}]',
+    );
+    const counts = { received: 5, sent: null, error: 0, filtered: 0, lifetime_error: 7 };
+    expect(channelStateSchema.parse(state(counts)).connectors[0]).toEqual({
+      ...connector,
+      ...counts,
+    });
+    for (const wrong of [{ sent: '4' }, { error: 1.5 }, { made_up: 1 }]) {
+      expect(channelStateSchema.safeParse(state(wrong)).success).toBe(false);
     }
   });
 

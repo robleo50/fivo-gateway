@@ -18,7 +18,8 @@
  */
 import { READ_CALLS } from '../read-calls';
 import type { ReadCallKey } from '../read-calls';
-import { DefinitionXmlError, definitionXmlToJson } from './definition-xml';
+import { DefinitionXmlError, definitionXmlToJson, definitionTreeInPieces } from './definition-xml';
+import type { XmlNode } from './definition-xml';
 import { ReadError } from './errors';
 import type { ReadTransport } from './run';
 
@@ -44,17 +45,13 @@ export type DefinitionRead =
   | { kind: 'ok'; json: string; value: unknown };
 export type ChannelDefinitionRead = DefinitionRead;
 
-/**
- * Reads one definition. Path values must already be checked (a UUID). Throws ReadError:
- * engine_error (any status but 200 and 404), answer_too_large (the engine's answer or the
- * converted text is over `maxBytes`), bad_answer (not UTF-8, or not a definition's XML).
- */
-export async function fetchDefinition(
+/** The engine's XML answer of one definition, checked for its status and its size. */
+async function fetchXml(
   transport: ReadTransport,
   key: DefinitionReadKey,
   params: Readonly<Record<string, string>>,
   maxBytes: number,
-): Promise<DefinitionRead> {
+): Promise<{ kind: 'not_found' } | { kind: 'empty' } | { kind: 'xml'; body: string }> {
   const call = READ_CALLS[key];
   const path = call.path.replace(/\{(\w+)\}/g, (_all, name: string) => {
     const value = params[name];
@@ -77,15 +74,34 @@ export async function fetchDefinition(
   if (response.malformedText === true) throw new ReadError('bad_answer');
   if (Buffer.byteLength(response.body, 'utf8') > maxBytes) throw new ReadError('answer_too_large');
   if (response.body.trim() === '') return { kind: 'empty' };
+  return { kind: 'xml', body: response.body };
+}
+
+const readError = (error: unknown): ReadError =>
+  new ReadError(
+    error instanceof DefinitionXmlError && error.code === 'too_large'
+      ? 'answer_too_large'
+      : 'bad_answer',
+  );
+
+/**
+ * Reads one definition. Path values must already be checked (a UUID). Throws ReadError:
+ * engine_error (any status but 200 and 404), answer_too_large (the engine's answer or the
+ * converted text is over `maxBytes`), bad_answer (not UTF-8, or not a definition's XML).
+ */
+export async function fetchDefinition(
+  transport: ReadTransport,
+  key: DefinitionReadKey,
+  params: Readonly<Record<string, string>>,
+  maxBytes: number,
+): Promise<DefinitionRead> {
+  const answer = await fetchXml(transport, key, params, maxBytes);
+  if (answer.kind !== 'xml') return answer;
   let json: string;
   try {
-    json = definitionXmlToJson(response.body, maxBytes);
+    json = definitionXmlToJson(answer.body, maxBytes);
   } catch (error) {
-    throw new ReadError(
-      error instanceof DefinitionXmlError && error.code === 'too_large'
-        ? 'answer_too_large'
-        : 'bad_answer',
-    );
+    throw readError(error);
   }
   let value: unknown;
   try {
@@ -94,6 +110,32 @@ export async function fetchDefinition(
     throw new ReadError('bad_answer');
   }
   return { kind: 'ok', json, value };
+}
+
+/**
+ * Reads one definition as a tree in the order of the document, unmasked (M35 O2: the pass that
+ * reads what channel code uses). Undefined when the engine has none. Throws as above.
+ */
+export async function fetchDefinitionTree(
+  transport: ReadTransport,
+  key: DefinitionReadKey,
+  params: Readonly<Record<string, string>>,
+  maxBytes: number,
+  /** Called between the pieces of the work, to give the event loop back. */
+  pause?: () => Promise<unknown>,
+): Promise<XmlNode | undefined> {
+  const answer = await fetchXml(transport, key, params, maxBytes);
+  if (answer.kind !== 'xml') return undefined;
+  try {
+    const work = definitionTreeInPieces(answer.body, maxBytes);
+    for (;;) {
+      const step = work.next();
+      if (step.done === true) return step.value;
+      await pause?.();
+    }
+  } catch (error) {
+    throw readError(error);
+  }
 }
 
 /** Reads one channel definition. `channelId` must already be a checked UUID. */

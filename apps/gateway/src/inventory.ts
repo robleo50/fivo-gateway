@@ -51,6 +51,7 @@ import type {
   FactValue,
   Payload,
 } from '@fivo/protocol';
+import type { CodePassList } from './code-uses';
 import type { Logger } from './log';
 import { failureCode } from './poller';
 import type { ProbeChannel } from './tls-probe';
@@ -232,6 +233,11 @@ export interface InventoryDeps {
     changeKeys: ReadonlyMap<string, string>,
     details: readonly ProbeChannel[],
   ) => Promise<void>;
+  /**
+   * M35 O2: the code pass (code-uses.ts), after a facts pass that was sent, so the hub knows the
+   * channels it names. It paces itself and is not waited for. This pass itself reads no script.
+   */
+  codeUses?: (engineId: string, session: EngineSession, list: CodePassList) => Promise<void>;
 }
 
 export class InventorySync {
@@ -534,6 +540,10 @@ export class InventorySync {
     });
     // Not waited for: a pass of many handshakes must not hold the next facts pass back.
     void this.#deps.tlsProbe?.(engineId, list.changeKeys, probeChannels).catch(() => undefined);
+    const { changeKeys, libraries, code_templates: templates } = list;
+    void this.#deps
+      .codeUses?.(engineId, session, { changeKeys, libraries, templates })
+      .catch(() => undefined);
     if (this.#deps.certificates !== undefined) {
       const named = list.channels.flatMap((channel) =>
         typeof channel.channel_id === 'string' && typeof channel.name === 'string'

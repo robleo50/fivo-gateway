@@ -84,6 +84,8 @@ const journalSchema = z.strictObject({
       presented_before: z.string().regex(PRESENTED),
       /** The fingerprint the listener is to present after it; null when none is assigned. */
       assigned: z.string().regex(FINGERPRINT).nullable(),
+      /** M35 F2a: a sender a fix job paused; its roll back does not redeploy it. */
+      paused_by_job: z.literal(true).optional(),
     })
     .optional(),
   step: z.enum(INSTALL_JOURNAL_STEPS),

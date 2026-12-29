@@ -42,6 +42,8 @@ import { KeyedStoreError, rawPluginStores, readKeyedStores } from '@fivo/engine-
 import type { EngineSession, KeyedStoreEntry } from '@fivo/engine-connector';
 import {
   CERT_ASSIGN_TOOL,
+  CERT_LISTENER_HANDSHAKE_TOOL,
+  CertListenerHandshakeArgsSchema,
   CERT_CREATE_TOOL,
   CERT_HAND_REQUEST_MAX_DAYS,
   CERT_HAND_TOOLS,
@@ -154,6 +156,14 @@ export class RenewalRunner {
       if (this.#deps.updateOpen?.() === true) return 'update_running';
       return undefined;
     }
+    // M35 F2a: one handshake with one listener. It changes nothing, so it runs beside other
+    // certificate work; a person's only (no issuer mark), strict arguments.
+    if (tool === CERT_LISTENER_HANDSHAKE_TOOL) {
+      if (this.#deps.installer === undefined || engine === undefined) return 'tool_not_allowed';
+      if (issuedBy !== undefined) return 'tool_not_allowed';
+      if (!CertListenerHandshakeArgsSchema.safeParse(args).success) return 'bad_args';
+      return undefined;
+    }
     // M29 C4: the commands by hand. A person's only (no issuer mark), strict arguments,
     // controls on. The install of a signed certificate writes the store, so it never runs
     // beside other certificate work or a gateway update; a request and its cancelling write
@@ -263,6 +273,13 @@ export class RenewalRunner {
         const parsed = CertAssignArgsSchema.safeParse(args);
         if (!parsed.success) return { status: 'refused', reason: 'bad_args' };
         return await installer.assign(engineId, command, parsed.data);
+      }
+      if (tool === CERT_LISTENER_HANDSHAKE_TOOL) {
+        const { installer } = this.#deps;
+        if (installer === undefined) return { status: 'refused', reason: 'tool_not_allowed' };
+        const parsed = CertListenerHandshakeArgsSchema.safeParse(args);
+        if (!parsed.success) return { status: 'refused', reason: 'bad_args' };
+        return await installer.handshake(engineId, parsed.data);
       }
       if (tool === CERT_HAND_TOOLS.request) return await this.#request(engineId, args);
       if (tool === CERT_HAND_TOOLS.cancelRequest) return await this.#cancelRequest(engineId, args);
@@ -522,6 +539,7 @@ export class RenewalRunner {
   async #export(engineId: string, raw: Record<string, unknown>): Promise<Outcome> {
     const parsed = CertExportPublicArgsSchema.safeParse(raw);
     if (!parsed.success) return { status: 'refused', reason: 'bad_args' };
+    if ('alias' in parsed.data) return this.#exportStored(engineId, parsed.data);
     const pair = await this.#deps.store.get(engineId, parsed.data.renewal_id);
     if (pair === 'missing') return { status: 'failed', reason: 'pending_missing' };
     if (pair === 'unreadable') return { status: 'failed', reason: 'pending_unreadable' };
@@ -544,6 +562,32 @@ export class RenewalRunner {
       renewal_id: parsed.data.renewal_id,
     });
     return { status: 'ok', data: { certificate_pem: toPem('CERTIFICATE', certificate.raw) } };
+  }
+
+  /**
+   * M35 F2a: the public part of a certificate the engine's local store holds. From the
+   * store itself: exactly one entry has the alias, and it is the certificate asked for by
+   * its fingerprint; another certificate under the alias is refused. The answer is that one
+   * certificate, encoded again from the parsed one: the entry's key, which this read holds
+   * in memory beside it, is never part of it.
+   */
+  async #exportStored(
+    engineId: string,
+    args: { alias: string; fingerprint: string },
+  ): Promise<Outcome> {
+    const session = this.#deps.session(engineId);
+    if (session === undefined) return { status: 'failed', reason: 'engine_not_ready' };
+    const stores = await readKeyedStores(() => rawPluginStores(session, READ_LIMITS));
+    const named = stores.local.filter((entry) => entry.alias === args.alias);
+    if (named.length === 0) return { status: 'failed', reason: 'alias_not_found' };
+    if (named.length > 1) return { status: 'failed', reason: 'alias_ambiguous' };
+    const first = firstCertificate((named[0] as KeyedStoreEntry).certificate);
+    if (first === undefined) return { status: 'failed', reason: 'certificate_unreadable' };
+    if (fingerprintOf(first.certificate) !== args.fingerprint) {
+      return { status: 'failed', reason: 'fingerprint_mismatch' };
+    }
+    this.#deps.log.info('certificate.public_exported', { engine_id: engineId });
+    return { status: 'ok', data: { certificate_pem: toPem('CERTIFICATE', first.certificate.raw) } };
   }
 
   #discard(raw: Record<string, unknown>): Outcome {
