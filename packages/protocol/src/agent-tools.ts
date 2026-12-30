@@ -3,6 +3,11 @@ import {
   EngineDatabaseToolInputShape,
   EngineDatabaseToolOutputSchema,
 } from './engine-database-api';
+import {
+  SupportingDatabasesToolInputShape,
+  SupportingDatabasesToolOutputSchema,
+} from './supporting-databases-api';
+import { SUPPORTING_DATABASES_NOT_RELEASED_SENTENCE } from './supporting-databases';
 import { ChannelActivitySchema } from './channel-activity';
 import { ADDRESS_CHANGE_LIMITS, AddressChangeSchema } from './address-changes';
 import { ChannelSavedChangeSchema } from './channel-changes';
@@ -127,6 +132,8 @@ export const AGENT_TOOL_NAMES = [
   'fivo_channel_history',
   // M30 L3: the stored facts of an engine's own database (0145).
   'fivo_engine_database',
+  // M30 L6: the databases beside an engine (0200).
+  'fivo_list_supporting_databases',
   'fivo_engine_history',
   // M12 A1: gateways and their labels (docs/design/m12-gateway-reconciliation.md, section A).
   'fivo_list_gateways',
@@ -201,6 +208,8 @@ export const AGENT_TOOL_ERRORS = {
     'a stored value does not fit the pack format, so no pack can be built; a Fivo administrator has to look at it',
   pack_timed_out:
     'a read for this pack ran out of time, so no pack was built; try again, or a shorter period',
+  /** M30 L6 is not released (supporting-databases-release.ts): the answer to every call. */
+  supporting_databases_not_released: SUPPORTING_DATABASES_NOT_RELEASED_SENTENCE,
 } as const;
 export type AgentToolErrorCode = keyof typeof AGENT_TOOL_ERRORS;
 
@@ -654,6 +663,7 @@ export const AgentToolInputSchemas = {
     cursor,
   }),
   fivo_engine_database: z.strictObject(EngineDatabaseToolInputShape),
+  fivo_list_supporting_databases: z.strictObject(SupportingDatabasesToolInputShape),
   fivo_engine_history: z.strictObject({
     organizationId,
     engineId: Id,
@@ -1046,6 +1056,7 @@ export const AgentToolOutputSchemas = {
     nextCursor: NextCursor,
   }),
   fivo_engine_database: EngineDatabaseToolOutputSchema,
+  fivo_list_supporting_databases: SupportingDatabasesToolOutputSchema,
   fivo_engine_history: z.strictObject({
     engine: z.strictObject({ id: Id, name: Text, gatewayId: Id }),
     from: Time,

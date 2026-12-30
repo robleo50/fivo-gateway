@@ -66,7 +66,7 @@ describe('gateway feature minimums', () => {
       version: '0.1.21',
     });
     expect(gatewayFeatureMinimum('channel_definition')).toBe('0.1.21');
-    expect(GATEWAY_FEATURE_MINIMUMS).toHaveLength(35);
+    expect(GATEWAY_FEATURE_MINIMUMS).toHaveLength(36);
     expect(GATEWAY_FEATURE_MINIMUMS[15]).toEqual({ feature: 'sealed_address', version: '0.1.28' });
     // Task 4.1 of m20-channel-definition-read: released, so both are in the label and a
     // linked gateway below 0.1.21 is labelled `below_minimum`. So is every feature since,
@@ -91,10 +91,21 @@ describe('gateway feature minimums', () => {
     }
     // The M38 gate of C0 gave `connector_settings` its number (gateway-v0.1.55).
     // D-279: the script reader is not released, so no gateway is asked, neither 0.1.56 nor 0.1.57.
-    expect(GATEWAY_FEATURES_NOT_RELEASED).toEqual(['code_uses']);
+    expect(GATEWAY_FEATURES_NOT_RELEASED).toEqual(['code_uses', 'supporting_databases']);
     expect(GATEWAY_FEATURE_MINIMUMS[32]).toEqual({ feature: 'code_uses', version: '999.0.0' });
     for (const version of ['0.1.56', '0.1.57']) {
       expect(gatewayVersionAtLeast(version, gatewayFeatureMinimum('code_uses'))).toBe(false);
+    }
+    // M30 L6 is switched off (supporting-databases-release.ts): no gateway is asked, 0.1.58,
+    // which carries the code, neither.
+    expect(GATEWAY_FEATURE_MINIMUMS[35]).toEqual({
+      feature: 'supporting_databases',
+      version: '999.0.0',
+    });
+    for (const version of ['0.1.57', '0.1.58']) {
+      expect(gatewayVersionAtLeast(version, gatewayFeatureMinimum('supporting_databases'))).toBe(
+        false,
+      );
     }
     expect(highestGatewayMinimum()).toBe('0.1.57');
     expect(GATEWAY_FEATURE_MINIMUMS[29]).toEqual({
@@ -152,9 +163,11 @@ describe('gateway feature minimums', () => {
       true,
     );
     // The M30 gate of L1 gave `agent_data_filter` its number.
-    // Every feature but the one that is not released: no gateway gets a label for that one.
+    // Every feature but the two that are not released: no gateway gets a label for those.
     expect(GATEWAY_LABEL_MINIMUMS).toEqual(
-      GATEWAY_FEATURE_MINIMUMS.filter(({ feature }) => feature !== 'code_uses'),
+      GATEWAY_FEATURE_MINIMUMS.filter(
+        ({ feature }) => feature !== 'code_uses' && feature !== 'supporting_databases',
+      ),
     );
     expect(highestGatewayMinimum()).toBe('0.1.57');
     expect(GATEWAY_FEATURE_MINIMUMS[21]).toEqual({

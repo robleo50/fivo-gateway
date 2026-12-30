@@ -33,6 +33,7 @@ describe('agent tools', () => {
       'fivo_alert_history',
       'fivo_channel_history',
       'fivo_engine_database',
+      'fivo_list_supporting_databases',
       'fivo_engine_history',
       'fivo_list_gateways',
       'fivo_certificate_inventory',
@@ -99,7 +100,11 @@ describe('agent tools', () => {
       pack_timed_out:
         'a read for this pack ran out of time, so no pack was built; try again, or a shorter period',
     });
-    expect(Object.keys(AGENT_TOOL_ERRORS)).toHaveLength(15);
+    // M30 L6: the supporting databases are switched off (supporting-databases-release.ts).
+    expect(AGENT_TOOL_ERRORS).toMatchObject({
+      supporting_databases_not_released: 'Supporting databases are not available yet.',
+    });
+    expect(Object.keys(AGENT_TOOL_ERRORS)).toHaveLength(16);
   });
 
   // M18 (openspec change mcp-instructions-name-action-tools): one text for every agent. The
@@ -209,6 +214,7 @@ describe('agent tools', () => {
       fivo_channel_history: { channelRowId: ID },
       fivo_engine_history: { engineId: ID },
       fivo_engine_database: { engineId: ID },
+      fivo_list_supporting_databases: { engineId: ID },
       fivo_engine_access_audit: { engineId: ID },
       fivo_list_channel_links: { engineId: ID },
       fivo_list_channel_changes: { engineId: ID },

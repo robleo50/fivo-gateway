@@ -380,6 +380,11 @@ export const READ_CATALOGUE = {
   'read.pruner_status': ['prunerStatus'],
   // M30 L3: reads the engine's own database, never its web service: no call at all.
   'read.engine_database': [],
+  // M30 L6: a database beside the engine, never the engine's web service: no call at all.
+  'read.database_test': [],
+  'read.database_structure': [],
+  'read.database_screen': [],
+  'read.database_count': [],
   'read.certificates': ['tlsLocal', 'tlsTrusted', 'idsAndNames'],
   'read.message_counts': ['messageCount'],
   'read.error_messages': ['errorMessages'],

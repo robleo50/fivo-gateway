@@ -159,7 +159,15 @@ export interface SessionOptions {
   trace?: (sql: string) => void;
   limits?: Partial<DatabaseLimits>;
   now?: () => number;
+  /** M30 L6: more session settings, as fixed `name=value` texts (never a caller's value). */
+  settings?: readonly string[];
 }
+
+/** What a session needs of a profile: an engine's own database, or a supporting one (M30 L6). */
+export type SessionProfile = Pick<
+  DatabaseProfile,
+  'system' | 'host' | 'port' | 'database' | 'schema' | 'tls'
+>;
 
 /** One open connection: read-only, time-limited, closed by the caller in a `finally`. */
 export class DatabaseSession {
@@ -185,7 +193,7 @@ export class DatabaseSession {
 
   /** Opens the one connection. Throws DatabaseFailure; nothing of the login is in it. */
   static async open(
-    profile: DatabaseProfile,
+    profile: SessionProfile,
     login: DatabaseLogin,
     options: SessionOptions = {},
   ): Promise<DatabaseSession> {
@@ -247,6 +255,7 @@ export class DatabaseSession {
         `-c statement_timeout=${limits.statementMs}`,
         `-c lock_timeout=${limits.lockMs}`,
         `-c idle_in_transaction_session_timeout=${limits.idleInTransactionMs}`,
+        ...(options.settings ?? []).map((setting) => `-c ${setting}`),
       ].join(' '),
     });
     // A socket error after connect must not crash the process; queries report it.

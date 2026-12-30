@@ -66,6 +66,13 @@ export * from './engine-database';
 export * from './engine-database-setup';
 // M30 L3 part 2: what Fivo answers about an engine's own database.
 export * from './engine-database-api';
+// M30 L6: the databases beside an engine.
+export * from './supporting-databases';
+export * from './supporting-databases-release';
+export * from './supporting-database-words';
+export * from './supporting-database-setup';
+// M30 L6 part C: what Fivo answers about them, to people and to agents.
+export * from './supporting-databases-api';
 // M17 F1: the `deployments` frame of the gateway.
 export * from './deployments';
 export * from './sealing';

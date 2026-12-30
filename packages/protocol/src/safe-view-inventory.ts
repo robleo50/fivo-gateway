@@ -14,6 +14,7 @@ import { z } from 'zod';
 import { codeViewOpens } from './code-view';
 import type { CodeView } from './code-view';
 import { ENGINE_DATABASE_READ_INVENTORY } from './engine-database';
+import { SUPPORTING_DATABASE_INVENTORY } from './supporting-databases';
 import type { ReadCommand } from './engine-reads';
 import { readResultSchemas } from './engine-reads';
 import type { SafeKind } from './safe-view';
@@ -21,6 +22,12 @@ import { safeAnswer, safeScope, stringLeaves } from './safe-view-answer';
 import type { Leaf, SafeAnswer, SafeScope } from './safe-view-answer';
 
 type Listed = Partial<Record<SafeKind, readonly string[]>>;
+
+/** The inventory of a read as its tool answers it, under `result`. */
+const prefixed = (listed: Readonly<Record<string, readonly string[]>>): Listed =>
+  Object.fromEntries(
+    Object.entries(listed).map(([kind, paths]) => [kind, paths.map((path) => `result.${path}`)]),
+  );
 
 const LISTED: Readonly<Record<string, Listed>> = {
   fivo_abort_run: {
@@ -252,6 +259,37 @@ const LISTED: Readonly<Record<string, Listed>> = {
       'pass.recipes.{}.data.{key}',
       'pass.recipes.{}.sqlstate',
       'pass.sqlstate',
+    ],
+  },
+  // M30 L6: the names are the ones an admin gave or confirmed; the words are those of confirmed
+  // code columns. No address and no login is in the answer.
+  fivo_list_supporting_databases: {
+    fixed: ['channelsNote', 'databases[].nextStep'],
+    name: [
+      'databases[].confirmedColumns[].column',
+      'databases[].confirmedColumns[].schema',
+      'databases[].confirmedColumns[].table',
+      'databases[].counts[].codeColumn',
+      'databases[].counts[].schema',
+      'databases[].counts[].table',
+      'databases[].counts[].timeColumn',
+      'databases[].counts[].words[]',
+      'databases[].name',
+    ],
+  },
+  fivo_check_database_structure: {
+    label: ['commandId', 'engineId'],
+    ...prefixed(SUPPORTING_DATABASE_INVENTORY['read.database_structure']),
+  },
+  fivo_count_database_rows: {
+    label: ['commandId', 'engineId'],
+    ...prefixed(SUPPORTING_DATABASE_INVENTORY['read.database_count']),
+    name: [
+      'counted.codeColumn',
+      'counted.schema',
+      'counted.table',
+      'counted.timeColumn',
+      'counted.words[]',
     ],
   },
   fivo_engine_history: {
@@ -1778,6 +1816,8 @@ const LISTED: Readonly<Record<string, Listed>> = {
   },
   // M30 L3: every string is an enum, a channel id or a SQLSTATE (engine-database.ts).
   'read.engine_database': ENGINE_DATABASE_READ_INVENTORY as Listed,
+  // M30 L6: confirmed names are `name`; what only an admin is answered is `opaque`.
+  ...(SUPPORTING_DATABASE_INVENTORY as Readonly<Record<string, Listed>>),
   'read.pruner_status': {
     state: ['current_state'],
     time: ['last_run', 'next_run'],

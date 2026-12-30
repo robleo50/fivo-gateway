@@ -10,11 +10,13 @@ import {
   CERTIFICATES_REJECTED,
   CODE_USES_REFUSED,
   FACTS_REJECTED,
+  SUPPORTING_DATABASES_RELEASED,
   configBodySchema,
   makeEnvelope,
   SealError,
   openCredentials,
   openDatabaseLogin,
+  openSupportingDatabaseLogin,
   sameEngineAddress,
   openImportedKey,
 } from '@fivo/protocol';
@@ -24,6 +26,7 @@ import type {
   DatabaseLogin,
   EngineCredentials,
   Envelope,
+  SupportingDatabase,
 } from '@fivo/protocol';
 import { importSigningPublicKey, openSigned } from '@fivo/protocol/signing';
 import { CommandRunner } from './commands';
@@ -40,6 +43,8 @@ import { AccessSync } from './access';
 import { PluginSync } from './plugin';
 import type { StoredRules } from './plugin';
 import { EngineDatabaseSync } from './engine-database-pass';
+import { secondLookOf } from './second-look/joint';
+import { SupportingDatabases } from './supporting-databases';
 import {
   defaultMirthHomes,
   noPropertiesLog,
@@ -155,6 +160,7 @@ export class Gateway {
   readonly plugin: PluginSync;
   /** M30 L3: the pass over an engine's own database; only for an engine with a profile. */
   readonly database: EngineDatabaseSync;
+  readonly supporting: SupportingDatabases;
   /** M17 F1: deployments and noticed saves; off unless the signed config says so. */
   readonly deployments: DeploymentFacts;
   readonly queue: DiskQueue;
@@ -288,6 +294,13 @@ export class Gateway {
       send: (payload) => this.link.send('engine_database', payload),
       now: () => this.link.hubNow(),
       log,
+    });
+    // M30 L6: the databases beside the engines. On demand only: no timer, no frame.
+    this.supporting = new SupportingDatabases({
+      login: (database) => this.#openSupportingLogin(database),
+      now: () => this.link.hubNow(),
+      log,
+      secondLook: secondLookOf(state.dir, log),
     });
     this.certificates = new CertificateSync({
       send: (payload) => this.link.send('certificates', payload),
@@ -423,6 +436,12 @@ export class Gateway {
           return outcome.status === 'ok'
             ? { status: 'ok', data: outcome.data as Record<string, unknown> }
             : outcome;
+        },
+        // M30 L6: on a linked engine, as the config stands now.
+        supporting: async (id, command, args, issuedBy) => {
+          const engine = this.#config?.engines.find((e) => e.engine_id === id);
+          if (engine === undefined) return { status: 'failed', reason: 'engine_not_ready' };
+          return this.supporting.read(engine, command, args, issuedBy);
         },
         // Opened at the first Safe view read, not at the start: a gateway that never
         // builds a view keeps no key and no table file.
@@ -724,7 +743,11 @@ export class Gateway {
       importSigningPublicKey(this.#identity.command_public_key),
     );
     if (opened === undefined) return refuse('bad_config_signature');
-    const parsed = configBodySchema.safeParse(opened.body);
+    // M30 L6 is not released: a `databases` part, whatever its form, is not looked at and not
+    // taken, and the rest of the config is.
+    const body = { ...(opened.body as Record<string, unknown>) };
+    if (!SUPPORTING_DATABASES_RELEASED) delete body.databases;
+    const parsed = configBodySchema.safeParse(body);
     if (!parsed.success) return refuse('malformed_config');
     const config = parsed.data;
     if (
@@ -777,6 +800,7 @@ export class Gateway {
     // A first turn now, not at the timer: an engine that just got the switch is looked at.
     for (const engine of config.engines) void this.plugin.tick(engine.engine_id);
     this.database.configure(config.engines);
+    this.supporting.configure(config.databases ?? []);
     log.info('config.applied', { seq: config.seq, engines: config.engines.length });
     if (fromHub) await this.poller.snapshotAll();
     else for (const engine of config.engines) void this.poller.poll(engine.engine_id);
@@ -795,6 +819,17 @@ export class Gateway {
       this.#options.state.sealingPrivateKey(),
       { orgId: config.org_id, gatewayId: config.gateway_id, engineId },
       profile.credentials,
+    );
+  }
+
+  /** M30 L6: opens the sealed login of a supporting database, in memory, for one read. */
+  async #openSupportingLogin(database: SupportingDatabase): Promise<DatabaseLogin | undefined> {
+    const config = this.#config;
+    if (config === undefined) return undefined;
+    return openSupportingDatabaseLogin(
+      this.#options.state.sealingPrivateKey(),
+      { orgId: config.org_id, gatewayId: config.gateway_id, databaseId: database.database_id },
+      database.credentials,
     );
   }
 

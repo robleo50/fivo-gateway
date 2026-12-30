@@ -12,6 +12,7 @@ import { factsPayloadSchema } from './inventory';
 import { tlsProbesPayloadSchema } from './tls-probes';
 import { accessPayloadSchema } from './access';
 import { databaseProfileSchema, engineDatabasePayloadSchema } from './engine-database';
+import { SUPPORTING_DATABASE_LIMITS, supportingDatabaseSchema } from './supporting-databases';
 import { deploymentsPayloadSchema } from './deployments';
 import {
   pluginAckPayloadSchema,
@@ -193,6 +194,15 @@ export const configBodySchema = z.strictObject({
   issued_at: time,
   heartbeat_interval_s: z.number().int().min(5).max(60).default(15),
   engines: z.array(engineConfigSchema).max(64),
+  /**
+   * M30 L6: the supporting databases of this gateway (supporting-databases.ts). Absent means
+   * none: the hub sends it only to a gateway at the release that knows it
+   * (`supporting_databases` in gateway-labels.ts), whose strict schema would refuse it before.
+   */
+  databases: z
+    .array(supportingDatabaseSchema)
+    .max(SUPPORTING_DATABASE_LIMITS.maxDatabases)
+    .optional(),
   /**
    * M13 CC2: the organization's switch for TLS handshakes to the endpoints of outbound
    * senders (decision 4). Absent means off: the hub leaves it out while it is off, so a

@@ -4,3 +4,5 @@ packages:
   - packages/engine-connector
 allowBuilds:
   esbuild: true
+  # Comes with onnxruntime-web and is not bundled; its script only prints a version notice.
+  protobufjs: false

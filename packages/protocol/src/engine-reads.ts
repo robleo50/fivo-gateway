@@ -15,6 +15,18 @@
  */
 import { z } from 'zod';
 import { engineDatabaseReadArgsSchema, engineDatabaseReadResultSchema } from './engine-database';
+import {
+  SUPPORTING_DATABASES_FEATURE,
+  SUPPORTING_DATABASES_NOT_RELEASED,
+  databaseCountArgsSchema,
+  databaseCountResultSchema,
+  databaseScreenArgsSchema,
+  databaseScreenResultSchema,
+  databaseStructureArgsSchema,
+  databaseStructureResultSchema,
+  databaseTestArgsSchema,
+  databaseTestResultSchema,
+} from './supporting-databases';
 import { serverSettingsReadSchema } from './server-settings';
 import { engineAlertReadSchema } from './engine-alerts';
 import { BACKUP_LIMITS } from './engine-backups';
@@ -62,6 +74,8 @@ export const READ_REFUSAL_REASONS = [
   'read_not_enabled',
   // M32 R1: `read.message_lineage` on an engine without the plugin, or without its lineage.
   ...LINEAGE_REFUSAL_REASONS,
+  // M30 L6 is not released (supporting-databases-release.ts): the answer to its four reads.
+  SUPPORTING_DATABASES_NOT_RELEASED,
 ] as const;
 export type ReadRefusalReason = (typeof READ_REFUSAL_REASONS)[number];
 
@@ -288,6 +302,11 @@ export const readArgsSchemas = {
   'read.pruner_status': z.strictObject({}),
   // M30 L3: one recipe of the engine's own database, by name, and nothing else.
   'read.engine_database': engineDatabaseReadArgsSchema,
+  // M30 L6: a database beside the engine (supporting-databases.ts).
+  'read.database_test': databaseTestArgsSchema,
+  'read.database_structure': databaseStructureArgsSchema,
+  'read.database_screen': databaseScreenArgsSchema,
+  'read.database_count': databaseCountArgsSchema,
   'read.certificates': z.strictObject({}),
   'read.message_counts': z
     .strictObject({
@@ -527,6 +546,21 @@ export const ENGINE_READS: readonly EngineReadEntry[] = [
     tier: 2,
     minGatewayFeature: CONNECTOR_SETTINGS_FEATURE,
   },
+  // M30 L6: the two questions an agent may ask a database beside the engine: names an admin
+  // confirmed (or whether names the caller has are there), and an approved count. Tier 0.
+  // People ask through the routes of the database, never through the general reads route.
+  {
+    tool: 'fivo_check_database_structure',
+    command: 'read.database_structure',
+    tier: 0,
+    minGatewayFeature: SUPPORTING_DATABASES_FEATURE,
+  },
+  {
+    tool: 'fivo_count_database_rows',
+    command: 'read.database_count',
+    tier: 0,
+    minGatewayFeature: SUPPORTING_DATABASES_FEATURE,
+  },
 ];
 
 /**
@@ -579,9 +613,24 @@ export const PLUGIN_READS: readonly ReadEntry[] = [
   { command: 'read.message_lineage', tier: 0, minGatewayFeature: 'engine_plugin' },
 ];
 
+/**
+ * M30 L6: the reads of a supporting database. People ask them through the routes of the
+ * database (/orgs/:orgId/supporting-databases), agents the structure and the count through two
+ * tools (ENGINE_READS). They travel on a linked engine and open the database, never the engine.
+ * Not released (supporting-databases-release.ts): the hub sends none and the gateway refuses all.
+ */
+export const SUPPORTING_DATABASE_READS: readonly ReadEntry[] = [
+  { command: 'read.database_test', tier: 0, minGatewayFeature: SUPPORTING_DATABASES_FEATURE },
+  { command: 'read.database_structure', tier: 0, minGatewayFeature: SUPPORTING_DATABASES_FEATURE },
+  { command: 'read.database_screen', tier: 2, minGatewayFeature: SUPPORTING_DATABASES_FEATURE },
+  { command: 'read.database_count', tier: 0, minGatewayFeature: SUPPORTING_DATABASES_FEATURE },
+];
+
 export const READ_COMMANDS = [
   ...new Set(
-    [...ENGINE_READS, ...PERSON_ONLY_READS, ...PLUGIN_READS].map((entry) => entry.command),
+    [...ENGINE_READS, ...PERSON_ONLY_READS, ...PLUGIN_READS, ...SUPPORTING_DATABASE_READS].map(
+      (entry) => entry.command,
+    ),
   ),
 ];
 export const isReadCommand = (tool: string): tool is ReadCommand =>
@@ -589,7 +638,8 @@ export const isReadCommand = (tool: string): tool is ReadCommand =>
 export const readEntry = (command: ReadCommand): ReadEntry =>
   (ENGINE_READS.find((entry) => entry.command === command) ??
     PERSON_ONLY_READS.find((entry) => entry.command === command) ??
-    PLUGIN_READS.find((entry) => entry.command === command)) as ReadEntry;
+    PLUGIN_READS.find((entry) => entry.command === command) ??
+    SUPPORTING_DATABASE_READS.find((entry) => entry.command === command)) as ReadEntry;
 
 /** True when `args` of `read.message_list` carry a content search field (M20 U7a). */
 export function hasContentSearch(args: Record<string, unknown>): boolean {
@@ -1326,6 +1376,10 @@ export const readResultSchemas = {
   'read.extensions': extensions,
   'read.pruner_status': prunerStatus,
   'read.engine_database': engineDatabaseReadResultSchema,
+  'read.database_test': databaseTestResultSchema,
+  'read.database_structure': databaseStructureResultSchema,
+  'read.database_screen': databaseScreenResultSchema,
+  'read.database_count': databaseCountResultSchema,
   'read.certificates': certificates,
   'read.message_counts': messageCounts,
   'read.error_messages': errorMessages,

@@ -29,6 +29,12 @@ import {
 } from './engine-reads';
 import { gatewayFeatureMinimum } from './gateway-labels';
 import { STAND_IN_PATTERN } from './stand-ins';
+import {
+  SUPPORTING_DATABASES_NOT_RELEASED_SENTENCE,
+  SUPPORTING_DATABASE_LIMITS,
+  databaseObjectName,
+} from './supporting-databases';
+import { CountedColumnsSchema } from './supporting-databases-api';
 import type { ReadCommand, SensitiveRead } from './engine-reads';
 
 /** The 21 tool names, in the order of the note's table. */
@@ -100,6 +106,17 @@ export const ENGINE_READ_ERRORS = {
   not_a_stand_in:
     'That is not a stand-in. Give a stand-in from a Safe view answer (three letters, a dash and ' +
     'eight characters), never a real number. Nothing of what you sent was kept.',
+  // M30 L6. One sentence for a database that does not exist, is another organization's or is
+  // not linked to the engine.
+  database_scope: 'No such database is linked to this engine.',
+  database_switch_off:
+    'AI agents may not ask this database. An admin switches that on on the engine’s Database tab.',
+  database_not_ready:
+    'This database cannot be asked now: it is switched off, or its login must be entered again. An admin does both on the engine’s Database tab.',
+  count_scope:
+    'No such approved count, or a column of it is no longer confirmed. fivo_list_supporting_databases lists the counts that run.',
+  // M30 L6 is not released (supporting-databases-release.ts): the answer to every call.
+  supporting_databases_not_released: SUPPORTING_DATABASES_NOT_RELEASED_SENTENCE,
   rate_limited: 'Too many Safe view reads in a short time. Wait a minute and call again.',
 } as const;
 export type EngineReadErrorCode = keyof typeof ENGINE_READ_ERRORS;
@@ -172,6 +189,24 @@ export const EngineReadToolInputSchemas: Record<string, z.ZodObject> = {
   }),
   // M30 L3: one recipe by name. No SQL, no table name, no other field.
   fivo_read_engine_database: z.strictObject({ ...base, recipe: z.enum(DATABASE_RECIPES) }),
+  // M30 L6: Fivo's ids, and names the caller already has. No SQL, no condition, no value.
+  fivo_check_database_structure: z.strictObject({
+    ...base,
+    databaseId: Id,
+    names: z
+      .array(
+        z.strictObject({
+          schema: databaseObjectName.optional(),
+          table: databaseObjectName,
+          column: databaseObjectName.optional(),
+          type: z.string().min(1).max(300).optional(),
+        }),
+      )
+      .min(1)
+      .max(SUPPORTING_DATABASE_LIMITS.maxNames)
+      .optional(),
+  }),
+  fivo_count_database_rows: z.strictObject({ ...base, databaseId: Id, countId: Id }),
   fivo_list_certificates: engineOnly,
   fivo_count_messages: z.strictObject({
     ...base,
@@ -266,6 +301,10 @@ export const EngineReadToolOutputSchemas: Record<string, z.ZodObject> = Object.f
       ...(isCodeViewRead(entry.command) ? { codeView: openCodeViewSchema.optional() } : {}),
       ...(entry.command === 'read.message_lineage'
         ? { channels: z.array(LineageChannelSchema).max(400).optional() }
+        : {}),
+      // M30 L6: what the positions of the count stand for, added on the hub.
+      ...(entry.command === 'read.database_count'
+        ? { counted: CountedColumnsSchema.optional() }
         : {}),
     }),
   ]),
@@ -389,6 +428,34 @@ export const ENGINE_READ_TOOL_TEXT: Record<string, { title: string; description:
   fivo_list_extensions: {
     title: 'Engine extensions',
     description: `Installed plugins and connectors with their versions and whether each is enabled. ${COMMON}`,
+  },
+  fivo_check_database_structure: {
+    title: 'Check table structure',
+    description:
+      'The structure of one database beside the engine (databaseId from ' +
+      'fivo_list_supporting_databases). Without names: the columns an admin confirmed, each with ' +
+      'its kind, label and whether it is still there (there, missing, other_type), and how many ' +
+      'columns hold no label (unlabelled_columns), never their names. With names (up to 50, each ' +
+      'table with an optional schema, column and type; the schema is public when left out): ' +
+      'there, missing or other_type by position, for names you already have, for example from ' +
+      'a script. Names only, never a value from a row. What you send is not ' +
+      'stored or logged. result.outcome login_too_wide or failed comes with a fixed code and no ' +
+      `answer. ${COMMON}`,
+  },
+  fivo_count_database_rows: {
+    title: 'Count rows by code',
+    description:
+      'Runs one count an admin approved in a database beside the engine (databaseId and countId ' +
+      'from fivo_list_supporting_databases). result.words holds one number per word, in the ' +
+      'order of counted.words; other is any other value (null: not counted), empty is rows ' +
+      'without a value. oldest is the rounded age of the oldest row of each; above 90 days only ' +
+      'over_90_days, and not_trusted when the time cannot be believed. capped: at least this ' +
+      'many. from_copy: the numbers are of a copy that follows the real server. memory_age_s: ' +
+      'the numbers are that many seconds old. A count that could be too low gives a fixed code ' +
+      '(split_table, row_security, needs_index, label_suspended, count_refused, busy) and no ' +
+      'number; count_refused: the database refuses the count itself, and no script helps; ' +
+      'split_table: the table is divided into parts or shares its rows with other tables, and ' +
+      `Fivo does not count such tables. No condition, column or SQL can be added. ${COMMON}`,
   },
   fivo_message_lineage: {
     title: 'Message lineage',

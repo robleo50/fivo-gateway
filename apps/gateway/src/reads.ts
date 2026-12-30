@@ -26,6 +26,9 @@ import {
   ENGINE_DATABASE_READ,
   hasContentSearch,
   READ_LIMITS,
+  SUPPORTING_DATABASES_NOT_RELEASED,
+  SUPPORTING_DATABASES_RELEASED,
+  SUPPORTING_DATABASE_COMMANDS,
   readArgsSchemas,
   mismatchWords,
   readEntry,
@@ -44,6 +47,7 @@ import type {
   ReadMismatch,
   ReadRefusalReason,
   RefusalReason,
+  SupportingDatabaseCommand,
 } from '@fivo/protocol';
 import { randomBytes } from 'node:crypto';
 import { agentDigest } from './agent-digests';
@@ -60,12 +64,32 @@ export type DatabaseRead = (
   issuedBy?: string,
 ) => Promise<Outcome>;
 
+/** M30 L6: a read of a supporting database (SupportingDatabases.read, supporting-databases.ts). */
+export type SupportingDatabaseRead = (
+  engineId: string,
+  command: SupportingDatabaseCommand,
+  args: Record<string, unknown>,
+  issuedBy?: string,
+) => Promise<Outcome>;
+
+const isSupporting = (command: ReadCommand): command is SupportingDatabaseCommand =>
+  (SUPPORTING_DATABASE_COMMANDS as readonly string[]).includes(command);
+
+/** M30 L6 is not released (supporting-databases-release.ts): its reads are refused. */
+const isWithheld = (command: ReadCommand): boolean =>
+  !SUPPORTING_DATABASES_RELEASED && isSupporting(command);
+
 export interface ReadRunnerDeps {
   /**
    * M30 L3: `read.engine_database`. It opens the engine's own database, never the engine's
    * web service, so it needs no engine session. Absent: the read is refused.
    */
   database?: DatabaseRead;
+  /**
+   * M30 L6: the four `read.database_*`. They open a database beside the engine and need no
+   * engine session either. Absent: the reads are refused.
+   */
+  supporting?: SupportingDatabaseRead;
   session: (engineId: string) => EngineSession | undefined;
   log: Logger;
   now?: () => number;
@@ -130,6 +154,8 @@ export class ReadRunner {
     /** M20 U7a: who the signed command says asked (`agent`, `system` or a person: absent). */
     issuedBy?: string,
   ): RefusalReason | ReadRefusalReason | undefined {
+    // M30 L6 is not released: refused whatever the config, the issuer and the arguments say.
+    if (isWithheld(command)) return SUPPORTING_DATABASES_NOT_RELEASED;
     if (agentControlLevel(engine) === 'off') return 'agent_control_off';
     // M20 U8c: a read with no MCP tool (the named server settings) is a person's only.
     if (issuedBy !== undefined && PERSON_VIEW_READS.includes(command)) return 'read_not_enabled';
@@ -186,6 +212,17 @@ export class ReadRunner {
       if (this.#deps.database === undefined)
         return { status: 'refused', reason: 'read_not_enabled' };
       return this.#deps.database(engineId, args, issuedBy);
+    }
+    // M30 L6: the agent control level, who asked, the admin mark, the database's own switch, the
+    // strict answer and the agent data filter are in SupportingDatabases.read.
+    if (isSupporting(command)) {
+      if (isWithheld(command)) {
+        return { status: 'refused', reason: SUPPORTING_DATABASES_NOT_RELEASED };
+      }
+      if (this.#deps.supporting === undefined) {
+        return { status: 'refused', reason: 'read_not_enabled' };
+      }
+      return this.#deps.supporting(engineId, command, args, issuedBy);
     }
     const session = this.#deps.session(engineId);
     if (session === undefined) return this.#failed(command, 'engine_not_ready');

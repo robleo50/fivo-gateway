@@ -1,6 +1,6 @@
 /**
  * `fivo-gateway`: run, enroll, status, diagnose, rotate-cert, seal-credentials,
- * support-bundle, goodbye, version.
+ * support-bundle, second-look, goodbye, version.
  */
 import dns from 'node:dns/promises';
 import fs from 'node:fs';
@@ -8,7 +8,15 @@ import http from 'node:http';
 import net from 'node:net';
 import tls from 'node:tls';
 import { PinMismatchError, connectPinned, parseTarget } from '@fivo/engine-connector';
-import { ENGINE_DATABASE_SETUP_SQL, buildSha, configBodySchema } from '@fivo/protocol';
+import {
+  ENGINE_DATABASE_SETUP_SQL,
+  SUPPORTING_DATABASES_NOT_RELEASED_SENTENCE,
+  SUPPORTING_DATABASES_RELEASED,
+  SUPPORTING_DATABASE_REMOVE_SQL,
+  SUPPORTING_DATABASE_SETUP_SQL,
+  buildSha,
+  configBodySchema,
+} from '@fivo/protocol';
 import type { ConfigBody } from '@fivo/protocol';
 import {
   RECOVERY_REFUSED_LINE,
@@ -26,9 +34,32 @@ import { describeProxy, openTunnel, proxyFor } from './proxy';
 import type { ProxyChoice } from './proxy';
 import { runSealPrompt } from './seal-prompt';
 import type { TerminalInput } from './seal-prompt';
+import { runSecondLookCommand } from './second-look/command';
+import { PROCESS_COMMAND } from './second-look/contract';
+import { runProcess } from './second-look/process';
 import { FILES, StateDir, defaultStateDir } from './state';
 
 export const VERSION = '0.1.1';
+
+/**
+ * M30 L6 is not released (supporting-databases-release.ts): its commands are not in the help.
+ * The two that only take away (`supporting-database-remove-script`, `second-look remove`) and
+ * `second-look status` still run; the setup script and `second-look install` are refused.
+ */
+const SCRIPTS_HELP = SUPPORTING_DATABASES_RELEASED
+  ? `
+  fivo-gateway supporting-database-setup-script
+                                           print the first script for a database beside
+                                           the engine (a login without a table right)
+  fivo-gateway supporting-database-remove-script
+                                           print the script that removes it all again`
+  : '';
+const SECOND_LOOK_HELP = SUPPORTING_DATABASES_RELEASED
+  ? `
+  fivo-gateway second-look install <folder> | install --download | status | remove
+                                           the optional local AI model that looks for names
+                                           in code words (README, "The second look")`
+  : '';
 
 const USAGE = `fivo-gateway ${VERSION}
 
@@ -46,9 +77,10 @@ const USAGE = `fivo-gateway ${VERSION}
                                            expired, recover it by proof of its key
   fivo-gateway seal-credentials --engine <engine id>
                                            seal an engine login typed at the prompt
+  fivo-gateway database-setup-script       print the script for the engine's own database${SCRIPTS_HELP}
   fivo-gateway support-bundle [--out <file>]
   fivo-gateway goodbye [--state-removed]   tell Fivo this gateway is being uninstalled (the
-                                           uninstallers run it); it never revokes anything
+                                           uninstallers run it); it never revokes anything${SECOND_LOOK_HELP}
   fivo-gateway version
 
 Environment: FIVO_GATEWAY_STATE (state folder), FIVO_GATEWAY_STATUS_PORT (default 8377),
@@ -270,6 +302,9 @@ export async function runCli(args: string[], io: CliIo): Promise<number> {
     io.out(told ? GOODBYE_TOLD : GOODBYE_NOT_TOLD);
     return 0;
   }
+  // M30 L6b: the gateway starts itself with this for one second look. It has no state folder,
+  // no login and no network. Not in the usage text: it is no command for a person.
+  if (command === PROCESS_COMMAND) return runProcess(args[1]);
   const state = new StateDir(defaultStateDir(io.env));
   switch (command) {
     case 'run': {
@@ -386,6 +421,20 @@ export async function runCli(args: string[], io: CliIo): Promise<number> {
     // database. Text only: it needs no state folder, no link and no login.
     case 'database-setup-script':
       io.out(ENGINE_DATABASE_SETUP_SQL);
+      return 0;
+    case 'second-look':
+      return runSecondLookCommand(args.slice(1), state.dir, io);
+    // M30 L6: the first and the last script of a database beside an engine. The one between
+    // them is made by Fivo from the confirmed columns.
+    case 'supporting-database-setup-script':
+      if (!SUPPORTING_DATABASES_RELEASED) {
+        io.out(SUPPORTING_DATABASES_NOT_RELEASED_SENTENCE);
+        return 1;
+      }
+      io.out(SUPPORTING_DATABASE_SETUP_SQL);
+      return 0;
+    case 'supporting-database-remove-script':
+      io.out(SUPPORTING_DATABASE_REMOVE_SQL);
       return 0;
     case 'seal-credentials':
       return runSealPrompt(args.slice(1), state, {

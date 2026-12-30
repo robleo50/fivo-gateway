@@ -438,7 +438,8 @@ describe('commands', () => {
     [
       'a passed deadline',
       'deadline_passed',
-      (h) => h.command('channel.stop', 'eng-1', { ...stop, deadline: h.now() - 1 }),
+      // Well past: the gateway's hub clock is behind by the time a hub message was under way.
+      (h) => h.command('channel.stop', 'eng-1', { ...stop, deadline: h.now() - 10_000 }),
     ],
     [
       'a tool not on the allowlist',

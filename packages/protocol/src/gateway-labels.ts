@@ -226,20 +226,31 @@ export const GATEWAY_FEATURE_MINIMUMS = [
    * leaves the key out and every read is filtered as with a closed view.
    */
   { feature: 'agent_code_view', version: '0.1.57' },
+  /**
+   * M30 L6 (openspec/changes/m30-supporting-databases): takes the `databases` part of the
+   * signed config and answers the four `read.database_*` reads. A version no gateway has:
+   * gateway-v0.1.58 carries the code with the feature switched off
+   * (supporting-databases-release.ts), so it must never be asked. The release that carries the
+   * redesigned feature (openspec/changes/supporting-databases-redesign) sets the number.
+   */
+  { feature: 'supporting_databases', version: '999.0.0' },
 ] as const satisfies readonly { feature: string; version: string }[];
 
 /**
  * Features whose minimum is a placeholder until their release is published. They are in
  * the list above, so the hub can ask for them by name, but they are kept out of the
  * `below_minimum` label: a version no gateway has would label every linked gateway.
- * Today only `code_uses` (D-279): the M29 gate of C3c and C4 gave `cert_alias_facts` and `cert_by_hand` their
+ * Today `code_uses` (D-279) and `supporting_databases` (M30 L6, switched off): the M29 gate of C3c and C4 gave `cert_alias_facts` and `cert_by_hand` their
  * number, the M30 gate of L3 and L4a gave `engine_database` and `safe_view` theirs, the M32
  * gate gave `engine_plugin` its number, and the M34 gate of T2 to T4 gave
  * `connection_security_facts` its number, the M38 gate of C0 gave `connector_settings` its number, and gate B of M35 gave
  * `cert_public_export` and `connector_counters` theirs, and the sync of M38 with it gave
  * `ai_channel_changes` and `agent_code_view` theirs (gateway-v0.1.57).
  */
-export const GATEWAY_FEATURES_NOT_RELEASED: readonly string[] = ['code_uses'];
+export const GATEWAY_FEATURES_NOT_RELEASED: readonly string[] = [
+  'code_uses',
+  'supporting_databases',
+];
 
 /** The minimums the `below_minimum` label is computed from: the released features. */
 export const GATEWAY_LABEL_MINIMUMS: readonly { feature: string; version: string }[] =

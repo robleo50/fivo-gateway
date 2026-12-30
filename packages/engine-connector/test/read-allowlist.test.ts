@@ -201,10 +201,14 @@ describe('read allow-list, generated from the catalogue', () => {
     }
   });
 
-  it('has 32 read commands (M20 adds read.channel_definition, U3a, read.message_list, U6, read.message_attachment, U7a, and read.server_settings and read.engine_alert, U8c; M32 R1 adds read.message_lineage; M38 C0b read.connector_settings and read.document_template)', () => {
+  it('has 36 read commands (M20 adds read.channel_definition, U3a, read.message_list, U6, read.message_attachment, U7a, and read.server_settings and read.engine_alert, U8c; M32 R1 adds read.message_lineage; M38 C0b read.connector_settings and read.document_template)', () => {
     // M30 L3 adds read.engine_database (no call to the engine's api); M30 L4a adds
     // read.message_view and read.message_trace (the gateway builds them).
-    expect(Object.keys(READ_CATALOGUE)).toHaveLength(32);
+    // M30 L6 adds the four read.database_* (no call to the engine's api either).
+    expect(Object.keys(READ_CATALOGUE)).toHaveLength(36);
+    for (const read of ['test', 'structure', 'screen', 'count'] as const) {
+      expect(READ_CATALOGUE[`read.database_${read}`]).toEqual([]);
+    }
   });
 
   it('M20 U6: the message list call takes system-field filters only, content always excluded', () => {

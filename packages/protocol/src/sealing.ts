@@ -333,3 +333,39 @@ export function openImportedKey(
     sealed,
   );
 }
+
+/**
+ * M30 L6: the login of a supporting database. A purpose string of its own and the database's
+ * id in the place of an engine's: it opens as nothing else, and nothing else opens as it.
+ */
+export const SUPPORTING_LOGIN_SEAL_PURPOSE = 'fivo.supporting-database-login.v1';
+
+export interface SupportingLoginBinding {
+  orgId: string;
+  gatewayId: string;
+  databaseId: string;
+}
+
+const supportingBindingBytes = (binding: SupportingLoginBinding): Uint8Array =>
+  canonicalJsonBytes({
+    purpose: SUPPORTING_LOGIN_SEAL_PURPOSE,
+    org_id: binding.orgId,
+    gateway_id: binding.gatewayId,
+    database_id: binding.databaseId,
+  });
+
+export function sealSupportingLogin(
+  recipientPublicKey: Uint8Array,
+  binding: SupportingLoginBinding,
+  plaintext: Uint8Array,
+): Promise<Sealed> {
+  return sealBound(recipientPublicKey, supportingBindingBytes(binding), plaintext);
+}
+
+export function openSupportingLogin(
+  recipientPrivateKey: Uint8Array,
+  binding: SupportingLoginBinding,
+  sealed: Sealed,
+): Promise<Uint8Array> {
+  return openBound(recipientPrivateKey, supportingBindingBytes(binding), sealed);
+}

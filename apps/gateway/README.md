@@ -74,6 +74,7 @@ fivo-gateway diagnose
 fivo-gateway rotate-cert
 fivo-gateway seal-credentials --engine <engine id>
 fivo-gateway support-bundle [--out <file>]
+fivo-gateway second-look install <folder> | install --download | status | remove
 fivo-gateway goodbye [--state-removed]
 fivo-gateway version
 ```
@@ -110,6 +111,9 @@ fivo-gateway version
 - `database-setup-script` prints the SQL script a database administrator runs on the engine's
   own PostgreSQL database, so that Fivo can read its health with a login that cannot read
   message content; see "Reading the engine's own database" below.
+- `supporting-database-setup-script` is refused: supporting databases are not available yet.
+  `supporting-database-remove-script` still prints the script that takes away what an earlier test
+  build made; see "Reading a database beside the engine" below.
 - `seal-credentials` seals an engine login typed at a prompt, on the gateway host; see
   "Sealing engine credentials" below.
 - `goodbye` tells Fivo that this gateway is being uninstalled, so its row shows "Removed from
@@ -541,3 +545,138 @@ pinned (clear text only to the same machine), and with time limits. Every query 
 in the gateway; none comes from Fivo, an agent or a person. Only numbers, times, fixed codes,
 channel ids and connector numbers leave the gateway; a database error leaves as a fixed code
 and PostgreSQL's five-character SQLSTATE, never its message.
+
+## The second look
+
+**Not available yet.** It belongs to supporting databases, which are switched off in this release:
+`second-look install` is refused, and nothing starts a second look. `status` and `remove` work. What
+follows describes the build for the day it is released.
+
+Optional (M30 L6). When Fivo screens a supporting database, rules decide which columns hold only
+codes. The second look reads the words of those columns with a small AI model on this machine and
+blocks a column whose words look like names, addresses, numbers of a person or clinics. It can
+block and never clear. Without it a screen still works and says that the second look did not
+happen. No word leaves the machine for it.
+
+### What is installed, and from where
+
+| File                | Size   | What                                        |
+| ------------------- | ------ | ------------------------------------------- |
+| `model_quint8.onnx` | 197 MB | the model, in 8-bit numbers for a processor |
+| `tokenizer.json`    | 9 MB   | its vocabulary                              |
+
+Both are from the model `knowledgator/gliner-pii-base-v1.0` by Knowledgator, licence Apache 2.0,
+at one fixed commit of <https://huggingface.co/knowledgator/gliner-pii-base-v1.0>. They are in no
+release file, image or executable of the gateway. Their SHA-256 values are fixed in
+`src/second-look/files.ts`; a file is checked while it is installed and again each time it is
+loaded, and a file that differs is not used. The program that runs the model, the WebAssembly
+build of ONNX Runtime 1.31.1 (MIT), is part of the gateway.
+
+```
+fivo-gateway second-look install --download   205 MB from huggingface.co
+fivo-gateway second-look install <folder>     from files brought to this machine
+fivo-gateway second-look status               ok, missing or differs, per file
+fivo-gateway second-look remove
+```
+
+- `--download` asks only the pinned address, over https, and follows its redirects (the site keeps
+  large files on other hosts of its own, so a firewall has to allow those too). It uses
+  `HTTPS_PROXY` when it is set and sends nothing about the gateway.
+- **Without internet**: on another computer, open the "Files and versions" page of the model at
+  commit `5401231a6168725c3e8c7255a8992d6160db4f3d`, download `onnx/model_quint8.onnx` and
+  `tokenizer.json`, bring both to the machine in one folder and give that folder to `install`.
+- **Container**: `docker cp <folder> <container>:/tmp/second-look`, then
+  `docker exec <container> fivo-gateway second-look install /tmp/second-look`.
+- **Windows**: from an elevated prompt in the install folder, as for `seal-credentials`.
+- `install` ends with one look at made-up words and says whether it runs on this machine.
+
+It needs about 1.1 GB of memory while it runs and 205 MB of disk. It uses two processor cores, at
+a lower priority than everything else (on Linux it is also the first to be ended when memory runs
+out), takes one to two seconds to start and then about 0.04 s a
+word on a current PC.
+
+A screen has 25 seconds in all, and the look gets what the database part leaves of them. A machine
+that is too slow for that answers that the second look failed; it is never shown as done.
+
+### How it is kept apart
+
+The gateway starts itself a second time for one look and that process ends after its answer
+(`src/second-look/second-look.ts`). It gets the words on standard input and the folder of the
+model, and no login, address or config; its environment is empty but for Node's options and, on
+Windows, `SystemRoot`. Limits: 200 lists, 30 words a list, 24 characters a word, 5 minutes, one
+look at a time, 1.5 GiB for the model and 512 MB for the rest. Over a limit, a crash, a slow run
+and an answer that does not fit the lists are all `failed`. No word is logged or put in an error.
+
+What stops it from using the network: Node's permission model, on Linux and Windows alike. The
+process is started without the right to open or accept a connection, look up a name, start a
+program, write a file, or read one outside the program and the model's folder; its threads have
+the same limits. It checks this itself and reads no word when it is not so. What does not stop it:
+the operating system. There is no firewall rule and no separate account or network for this
+process, so a fault inside Node itself could get past this. The model is data with a pinned
+digest and runs inside WebAssembly, which has no network of its own.
+
+### How good it is
+
+A check, not a guarantee: it misses some lists and blocks many harmless ones, short codes above
+all. The numbers and the made-up lists are in `tools/second-look-trial` of the main repository
+and in the design of the change `m30-supporting-databases`.
+
+## Reading a database beside the engine
+
+**Not available yet.** Supporting databases are switched off in this release, for every gateway and
+by the code: the setup script is refused, a config never holds such a database, and the gateway
+connects to none. Only `supporting-database-remove-script` works. What follows describes the build
+and changes with `openspec/changes/supporting-databases-redesign`; do not set one up from it.
+
+Channels often route or hold results by rows in a PostgreSQL database of their own. The gateway
+can say whether such a database is reachable, whether a table is there, and how many rows wait
+by a code column and for how long. It reads no row out of it. It asks only when someone asks:
+nothing runs on a timer. No released gateway has this (the feature
+`supporting_databases`).
+
+1. A database administrator runs the first script on that database, as a superuser:
+   `fivo-gateway supporting-database-setup-script > fivo-first.sql`, then `psql -d <database> -f
+fivo-first.sql`. Two settings stand at its top: the login's name (`fivo_reader_ext`) and the
+   schemas whose tables may be screened (`["public"]`). The script holds no password; set one
+   with `\password fivo_reader_ext` and give it to Fivo's connection form.
+2. An admin screens the tables in Fivo and confirms the cleared columns once.
+3. The administrator runs the second script, which Fivo makes from the confirmed columns. It
+   grants `SELECT` on exactly the columns the counts use.
+4. After new tables are made, or after the first script ran again, run the second one again too:
+   the first takes back every table right of the login.
+
+What the first script makes:
+
+| Name              | What it is                                                                                                                                                                  |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fivo_reader_ext` | The login. It holds no right on any table until the second script, and then only on the listed columns.                                                                     |
+| `fivo_screener`   | A role that cannot sign in and is no superuser. It owns the two functions and may read the tables of the named schemas.                                                     |
+| `column_facts`    | Numbers about at most 5,000 rows of one column: how many values, how many different, how many look like a name, a date, a phone number and so on. Never a value.            |
+| `column_words`    | The short code words of a column that passes every rule, each on at least 10 rows or listed by the database's own rule. Nothing for any other column, whoever asks and how. |
+
+A column is blocked unless it is cleared: a list of words the database itself enforces, a shape
+that only a code has (at least 200 values, at most 30 different ones, each on at least 10 rows, at
+most 24 characters, nothing that looks personal), a yes/no column, or a time the database sets
+itself. A listed word in its name or comment (`patient`, `zip`, `clinic` and the like) or a key to
+a column that is blocked, or keys to more columns than Fivo follows, block it whatever it holds. So does being computed from other columns.
+
+Split tables are left out of this version: a table that is divided into parts, a part of one, and a
+table that shares its rows with others through inheritance. No column of such a table is cleared or
+counted, and no column with a key to one (`split_table`, `key_link`). No script and no index changes
+that.
+
+Before every question the gateway proves the login: one that can read or write anything beyond the
+list, also through a right of `PUBLIC` or an extension's view, is refused whole (`login_too_wide`).
+Before a screen it compares both functions with the script: body, settings, owner and rights. A
+count that could be too low gives a code and no number: `split_table` (the table was split after its
+screen), `row_security`, `foreign_part`,
+`needs_index` (a table above 100 MB without an index that starts with the code column),
+`table_missing`, `column_missing`, `label_suspended` (the column's type changed, the labels of its
+enumeration did, or it takes different words as equal now), `not_granted` (the second script is due),
+`count_refused` (PostgreSQL refuses the count itself with every right of the script there, for example
+for a time zone it does not know), `lock_timeout`, `busy` or a time limit. A test of the connection has
+PostgreSQL plan the same statements a count runs, reads no row, and says the same codes.
+The answer of the test for all counts is `ready` or the code of what would stop one of them.
+
+`fivo-gateway supporting-database-remove-script` prints the script that takes away the functions,
+the schema and both roles. No table is touched.

@@ -175,13 +175,15 @@ async function read(
 }
 
 describe('the read catalogue', () => {
-  it('names the same 32 reads in the protocol and in the connector (29 MCP tools, fivo_message_lineage of M32 R1c among them; M20 U7a adds read.message_attachment and M20 U8c read.server_settings and read.engine_alert, which have none)', () => {
+  it('names the same 36 reads in the protocol and in the connector (31 MCP tools, fivo_message_lineage of M32 R1c among them; M20 U7a adds read.message_attachment and M20 U8c read.server_settings and read.engine_alert, which have none)', () => {
     // M30 L3 adds read.engine_database (the engine's own database, no engine session); M30 L4a
-    // adds read.message_view and read.message_trace. Each has an MCP tool.
-    expect(READ_COMMANDS).toHaveLength(32);
+    // adds read.message_view and read.message_trace. Each has an MCP tool. M30 L6 adds the four
+    // read.database_* (a database beside the engine), of which
+    // read.database_structure and read.database_count have a tool; test and screen are a person's.
+    expect(READ_COMMANDS).toHaveLength(36);
     expect([...READ_COMMANDS].sort()).toEqual([...READ_NAMES].sort());
-    expect(ENGINE_READS.map((entry) => entry.tool)).toHaveLength(29);
-    expect(new Set(ENGINE_READS.map((entry) => entry.tool)).size).toBe(29);
+    expect(ENGINE_READS.map((entry) => entry.tool)).toHaveLength(31);
+    expect(new Set(ENGINE_READS.map((entry) => entry.tool)).size).toBe(31);
     // M20 U3a: read.channel_definition has its own tests (channel-definition.test.ts); M20 U7a:
     // read.message_attachment has its own (message-content.test.ts).
     expect(
@@ -203,6 +205,11 @@ describe('the read catalogue', () => {
         'read.document_template',
         // M30 L3: the engine's own database, no engine session (engine-database tests).
         'read.engine_database',
+        // M30 L6: their own tests (supporting-databases.test.ts).
+        'read.database_test',
+        'read.database_structure',
+        'read.database_screen',
+        'read.database_count',
       ].sort(),
     ).toEqual([...READ_COMMANDS].sort());
   });

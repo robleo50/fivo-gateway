@@ -69,7 +69,9 @@ export function diskCopyOf(envelope: Envelope<'result'>): Envelope<'result'> {
   // never waits on disk either, and is never sent later.
   const exported = typeof data?.certificate_pem === 'string';
   // M20 U7a: nor does message content: the person who asked waits for it now.
-  const content = holdsContent(data);
+  // M30 L6: nor does an answer about a supporting database: names, rules and code words of the
+  // customer's database are for the one who asked, and are kept nowhere.
+  const content = holdsContent(data) || typeof data?.database_id === 'string';
   if (typeof data?.definition !== 'string' && !exported && !content) return envelope;
   return makeEnvelope(
     'result',

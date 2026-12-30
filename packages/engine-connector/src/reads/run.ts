@@ -1315,6 +1315,10 @@ export async function runRead(
     case 'read.pruner_status':
       return prunerStatus(r);
     case 'read.engine_database':
+    case 'read.database_test':
+    case 'read.database_structure':
+    case 'read.database_screen':
+    case 'read.database_count':
       // Never run here: the gateway answers it from the database (apps/gateway reads.ts).
       throw new ReadError('bad_answer');
     case 'read.certificates':

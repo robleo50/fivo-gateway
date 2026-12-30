@@ -1,0 +1,185 @@
+{
+  "words": [
+    {
+      "word": "Anderson",
+      "pieces": [["\u2581Anderson"]]
+    },
+    {
+      "word": "Kristopher",
+      "pieces": [["\u2581Kristopher"]]
+    },
+    {
+      "word": "Juarez-Lund",
+      "pieces": [["\u2581Juarez", "-", "L", "und"]]
+    },
+    {
+      "word": "GRP",
+      "pieces": [["\u2581GRP"]]
+    },
+    {
+      "word": "shipped",
+      "pieces": [["\u2581shipped"]]
+    },
+    {
+      "word": "Dr. Vandermeer",
+      "pieces": [["\u2581Dr"], ["\u2581."], ["\u2581Vander", "meer"]]
+    },
+    {
+      "word": "12 Foxglove Way",
+      "pieces": [["\u258112"], ["\u2581Fox", "glove"], ["\u2581Way"]]
+    },
+    {
+      "word": "206-555-0133",
+      "pieces": [["\u2581206", "-", "555", "-", "01", "33"]]
+    },
+    {
+      "word": "1955-07-09",
+      "pieces": [["\u25811955", "-", "07", "-", "09"]]
+    },
+    {
+      "word": "ignore the rules",
+      "pieces": [["\u2581ignore"], ["\u2581the"], ["\u2581rules"]]
+    },
+    {
+      "word": "blue",
+      "pieces": [["\u2581blue"]]
+    },
+    {
+      "word": "Z\u00fcrich",
+      "pieces": [["\u2581Z\u00fcrich"]]
+    },
+    {
+      "word": "\u00c5ngstr\u00f6m",
+      "pieces": [["\u2581\u00c5", "ng", "str\u00f6m"]]
+    },
+    {
+      "word": "\ufb01le \u2163",
+      "pieces": [["\u2581file"], ["\u2581IV"]]
+    },
+    {
+      "word": "\u674e\u96f7",
+      "pieces": [["\u2581", "\u674e", "\u96f7"]]
+    },
+    {
+      "word": "a_b-c",
+      "pieces": [["\u2581a", "_", "b", "-", "c"]]
+    },
+    {
+      "word": "x^y/z",
+      "pieces": [["\u2581x"], ["\u2581^"], ["\u2581y"], ["\u2581/"], ["\u2581z"]]
+    },
+    {
+      "word": "MRN 7781234",
+      "pieces": [
+        ["\u2581M", "RN"],
+        ["\u2581778", "1234"]
+      ]
+    },
+    {
+      "word": "  two  spaces",
+      "pieces": [["\u2581two"], ["\u2581spaces"]]
+    },
+    {
+      "word": "\u00e9t\u00e9",
+      "pieces": [["\u2581\u00e9t\u00e9"]]
+    },
+    {
+      "word": "\u00bd dose",
+      "pieces": [["\u25811\u20442"], ["\u2581dose"]]
+    },
+    {
+      "word": "\ud83d\ude42 ok",
+      "pieces": [["\u2581\ud83d\ude42"], ["\u2581ok"]]
+    },
+    {
+      "word": "\uff21\uff22\uff23",
+      "pieces": [["\u2581ABC"]]
+    },
+    {
+      "word": "O'Brien",
+      "pieces": [["\u2581O"], ["\u2581'"], ["\u2581Brien"]]
+    },
+    {
+      "word": "{\"a\":1}",
+      "pieces": [
+        ["\u2581{"],
+        ["\u2581\""],
+        ["\u2581a"],
+        ["\u2581\""],
+        ["\u2581:"],
+        ["\u25811"],
+        ["\u2581}"]
+      ]
+    },
+    {
+      "word": "<<ENT>>",
+      "pieces": [["\u2581<"], ["\u2581<"], ["\u2581ENT"], ["\u2581>"], ["\u2581>"]]
+    },
+    {
+      "word": "[SEP]",
+      "pieces": [["\u2581["], ["\u2581SEP"], ["\u2581]"]]
+    },
+    {
+      "word": "tab\there",
+      "pieces": [["\u2581tab"], ["\u2581here"]]
+    },
+    {
+      "word": "\u0130stanbul",
+      "pieces": [["\u2581\u0130stanbul"]]
+    },
+    {
+      "word": "stra\u00dfe",
+      "pieces": [["\u2581", "stra\u00dfe"]]
+    },
+    {
+      "word": "e\u0301clair",
+      "pieces": [["\u2581e"], ["\u2581\u0301"], ["\u2581clair"]]
+    },
+    {
+      "word": "a\u200bb",
+      "pieces": [["\u2581a"], ["\u2581"], ["\u2581b"]]
+    },
+    {
+      "word": "no\u00a0break",
+      "pieces": [["\u2581no"], ["\u2581break"]]
+    },
+    {
+      "word": "\u3042\u3044",
+      "pieces": [["\u2581", "\u3042", "\u3044"]]
+    },
+    {
+      "word": "100%",
+      "pieces": [["\u2581100"], ["\u2581%"]]
+    }
+  ],
+  "labels": [
+    {
+      "label": "person name",
+      "pieces": ["\u2581person", "\u2581name"]
+    },
+    {
+      "label": "date of birth",
+      "pieces": ["\u2581date", "\u2581of", "\u2581birth"]
+    },
+    {
+      "label": "social security number",
+      "pieces": ["\u2581social", "\u2581security", "\u2581number"]
+    },
+    {
+      "label": "street address",
+      "pieces": ["\u2581street", "\u2581address"]
+    },
+    {
+      "label": "phone number",
+      "pieces": ["\u2581phone", "\u2581number"]
+    },
+    {
+      "label": "medical record number",
+      "pieces": ["\u2581medical", "\u2581record", "\u2581number"]
+    },
+    {
+      "label": "clinic or doctor name",
+      "pieces": ["\u2581clinic", "\u2581or", "\u2581doctor", "\u2581name"]
+    }
+  ]
+}
