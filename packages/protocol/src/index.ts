@@ -1214,6 +1214,7 @@ export const COMPLIANCE_CHECK_TITLES: Readonly<Record<string, string>> = {
   'cert.weak_key': 'Certificate has a weak key or signature',
   'cert.inventory_partial': 'Certificate inventory is incomplete',
   'cert.renewal_blocked': 'Certificate renewal is blocked and needs a person',
+  'cert.renewal_unknown_trust': 'A certificate was renewed: look at connectors on other engines',
   'engine.encryption_key_short': 'Encryption key is shorter than 256 bits',
   'engine.export_unencrypted': 'Exports are not encrypted',
   'engine.properties_unencrypted': 'Stored properties are not encrypted',

@@ -760,8 +760,13 @@ export const RENEWAL_SENDER_REASONS = [
   'list_cut',
   /** Its engine was not read within two of its own readings: what is stored may be old. */
   'facts_old',
-  /** Its security settings were never read, and it may send to a listener with the certificate. */
+  /** Its security settings were not read yet, and it may send to a listener with the certificate. */
   'not_read',
+  /**
+   * Its settings were read and do not say which certificates it trusts: code, a database or an
+   * address in a variable. It holds an automatic install only when the map links it.
+   */
+  'cannot_tell',
   /** It trusts a name with no stored certificate behind it: that may be this certificate. */
   'alias_unknown',
 ] as const;
@@ -769,7 +774,19 @@ export type RenewalSenderReason = (typeof RENEWAL_SENDER_REASONS)[number];
 /** At most this many are listed; `total` counts them all. */
 export const RENEWAL_SENDERS_LISTED = 100;
 
+/** An automatic install is told of for this long: one finding, `cert.renewal_unknown_trust`. */
+export const CERT_RENEWAL_NOTICE_DAYS = 30;
+
 const SenderName = z.string().max(255).nullable();
+const RenewalSenderSchema = z.strictObject({
+  engineId: Id,
+  engineName: SenderName,
+  channelRowId: Id,
+  channelName: SenderName,
+  metaDataId: z.number().int().min(0),
+  connectorName: SenderName,
+  reason: z.enum(RENEWAL_SENDER_REASONS),
+});
 /**
  * The connectors on other engines that would lose the connection when the new certificate is
  * installed, or of which Fivo does not know it (certificate-renewal-waits). An automatic
@@ -777,26 +794,27 @@ const SenderName = z.string().max(255).nullable();
  * read are a number, never a name.
  */
 export const RenewalSendersSchema = z.strictObject({
-  senders: z
-    .array(
-      z.strictObject({
-        engineId: Id,
-        engineName: SenderName,
-        channelRowId: Id,
-        channelName: SenderName,
-        metaDataId: z.number().int().min(0),
-        connectorName: SenderName,
-        reason: z.enum(RENEWAL_SENDER_REASONS),
-      }),
-    )
-    .max(RENEWAL_SENDERS_LISTED),
+  senders: z.array(RenewalSenderSchema).max(RENEWAL_SENDERS_LISTED),
   total: z.number().int().min(0),
   /** Of `total`: those Fivo does not know the trusted certificates of. */
   notKnown: z.number().int().min(0),
+  /**
+   * D-292: those that hold nothing and are only named. Their settings do not say which
+   * certificates they trust, and the map draws none of them to a listener that presents this
+   * certificate; their engine holds it. None of them stands in `senders`.
+   */
+  named: z.strictObject({
+    connectors: z.array(RenewalSenderSchema).max(RENEWAL_SENDERS_LISTED),
+    total: z.number().int().min(0),
+  }),
   enginesNotReadable: z.number().int().min(0),
 });
 export type RenewalSenders = z.infer<typeof RenewalSendersSchema>;
-/** Null: the renewal is not waiting for an install, or it belongs to a fix job. */
+/**
+ * Null: no install can follow and nothing was named, or it belongs to a fix job. For an
+ * installed automatic renewal with a notice: nothing in `senders`, and in `named` those the
+ * notice names.
+ */
 export const RenewalSendersResponseSchema = z.strictObject({
   senders: RenewalSendersSchema.nullable(),
 });

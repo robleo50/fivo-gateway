@@ -1701,8 +1701,9 @@ export const AgentToolOutputSchemas = {
     engineSettings: z.array(CertRenewalEngineSettingSchema).max(1000),
     /**
      * For one renewal asked by renewalId that is prepared or approved: the connectors on
-     * OTHER engines that are not ready for the new certificate. Ids and codes. Null for any
-     * other read, and when its certificate cannot be read: then it is not known.
+     * OTHER engines that are not ready for the new certificate, and in `named` those that hold
+     * nothing. Ids and codes. For an installed one with a notice, what the notice names. Null for
+     * any other read, and when its certificate cannot be read: then it is not known.
      */
     sendersOnOtherEngines: z
       .strictObject({
@@ -1720,6 +1721,23 @@ export const AgentToolOutputSchemas = {
         total: Count,
         /** Of total: those Fivo does not know the trusted certificates of. */
         notKnown: Count,
+        /**
+         * D-292: connectors whose settings do not say which certificates they trust and that
+         * the map does not link to the listener. No install waits for them.
+         */
+        named: z.strictObject({
+          connectors: z
+            .array(
+              z.strictObject({
+                engineId: Id,
+                channelRowId: Id,
+                metaDataId: Count,
+                reason: z.enum(RENEWAL_SENDER_REASONS),
+              }),
+            )
+            .max(RENEWAL_SENDERS_LISTED),
+          total: Count,
+        }),
         /** Engines of the organization the agent does not read: senders there are not listed. */
         enginesNotReadable: Count,
       })

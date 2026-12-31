@@ -609,6 +609,8 @@ const LISTED: Readonly<Record<string, Listed>> = {
       'renewals[].reasonCode',
       'renewals[].requestedBy.id',
       'renewals[].steps[].outcome',
+      'sendersOnOtherEngines.named.connectors[].channelRowId',
+      'sendersOnOtherEngines.named.connectors[].engineId',
       'sendersOnOtherEngines.senders[].channelRowId',
       'sendersOnOtherEngines.senders[].engineId',
     ],

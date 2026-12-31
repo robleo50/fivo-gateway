@@ -157,6 +157,7 @@ export const CHECK_RULE_SECTIONS: Readonly<Record<string, readonly CheckRuleSect
   'cert.weak_key': [hipaa('164.312(e)(2)(ii)'), ...PROPOSED_ENCRYPTION],
   'cert.inventory_partial': [hipaa('164.310(d)(1)'), update('164.308(a)(1)(ii)(A)')],
   'cert.renewal_blocked': [hipaa('164.312(e)(2)'), update('164.312(g)')],
+  'cert.renewal_unknown_trust': [hipaa('164.312(e)(2)'), update('164.312(g)')],
   'engine.encryption_key_short': [hipaa('164.312(a)(2)(iv)'), ...PROPOSED_ENCRYPTION],
   'engine.export_unencrypted': [hipaa('164.312(a)(2)(iv)'), ...PROPOSED_ENCRYPTION],
   'engine.properties_unencrypted': [hipaa('164.312(a)(2)(iv)'), ...PROPOSED_ENCRYPTION],
