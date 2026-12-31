@@ -149,6 +149,11 @@ export const PLAN_FIX_SUMMARY =
 
 /** Every refusal of the tool, with its one sentence. Fixed words: no name and no value. */
 export const PLAN_FIX_REFUSALS = {
+  /** topology-fixes-release.ts: every call, whatever it holds. */
+  topology_fixes_off:
+    'Fivo makes no fix from the Topology map. Use fivo_assign_certificate for the certificates ' +
+    'of one connector and fivo_plan_cert_renewal for a renewal on one engine, when they are in ' +
+    'your tool list. Switch the receiver first, then each sender.',
   ceiling: 'This agent’s control ceiling does not allow this: it must be change or full.',
   kind_not_available:
     'This kind of fix cannot be proposed with this tool yet. secure_connection and renew_certificate can.',

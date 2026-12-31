@@ -752,6 +752,56 @@ export const CertRenewalsResponseSchema = z.strictObject({
 });
 export type CertRenewalsResponse = z.infer<typeof CertRenewalsResponseSchema>;
 
+/** Why a connector on another engine is not ready for the renewal's new certificate. */
+export const RENEWAL_SENDER_REASONS = [
+  /** It trusts the old certificate and not the new one. */
+  'trusts_only_old',
+  /** It trusts more names than Fivo stores: the certificate may be one of them. */
+  'list_cut',
+  /** Its engine was not read within two of its own readings: what is stored may be old. */
+  'facts_old',
+  /** Its security settings were never read, and it may send to a listener with the certificate. */
+  'not_read',
+  /** It trusts a name with no stored certificate behind it: that may be this certificate. */
+  'alias_unknown',
+] as const;
+export type RenewalSenderReason = (typeof RENEWAL_SENDER_REASONS)[number];
+/** At most this many are listed; `total` counts them all. */
+export const RENEWAL_SENDERS_LISTED = 100;
+
+const SenderName = z.string().max(255).nullable();
+/**
+ * The connectors on other engines that would lose the connection when the new certificate is
+ * installed, or of which Fivo does not know it (certificate-renewal-waits). An automatic
+ * install waits for them; a person sees them before the approval. Engines the reader does not
+ * read are a number, never a name.
+ */
+export const RenewalSendersSchema = z.strictObject({
+  senders: z
+    .array(
+      z.strictObject({
+        engineId: Id,
+        engineName: SenderName,
+        channelRowId: Id,
+        channelName: SenderName,
+        metaDataId: z.number().int().min(0),
+        connectorName: SenderName,
+        reason: z.enum(RENEWAL_SENDER_REASONS),
+      }),
+    )
+    .max(RENEWAL_SENDERS_LISTED),
+  total: z.number().int().min(0),
+  /** Of `total`: those Fivo does not know the trusted certificates of. */
+  notKnown: z.number().int().min(0),
+  enginesNotReadable: z.number().int().min(0),
+});
+export type RenewalSenders = z.infer<typeof RenewalSendersSchema>;
+/** Null: the renewal is not waiting for an install, or it belongs to a fix job. */
+export const RenewalSendersResponseSchema = z.strictObject({
+  senders: RenewalSendersSchema.nullable(),
+});
+export type RenewalSendersResponse = z.infer<typeof RenewalSendersResponseSchema>;
+
 export const CertRenewalResponseSchema = z.strictObject({ renewal: CertRenewalSchema });
 export type CertRenewalResponse = z.infer<typeof CertRenewalResponseSchema>;
 

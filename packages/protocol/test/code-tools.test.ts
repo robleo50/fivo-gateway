@@ -37,10 +37,10 @@ describe('the two tools of /mcp/code', () => {
     // The SHA-256 and the length of AGENT_SERVER_INSTRUCTIONS at 46e8789, before M28, plus the
     // changes since: M29 C3a names fivo_plan_certificate on the Propose line, the M30 gate of L1
     // says what a [[hidden:...]] marker is, M35 F2a names fivo_plan_fix beside it, and M35 F3a
-    // says that it proposes a renewal too.
-    expect(AGENT_SERVER_INSTRUCTIONS).toHaveLength(3468);
+    // says that it proposes a renewal too. D-287 takes fivo_plan_fix out again: it is refused.
+    expect(AGENT_SERVER_INSTRUCTIONS).toHaveLength(3407);
     expect(createHash('sha256').update(AGENT_SERVER_INSTRUCTIONS, 'utf8').digest('hex')).toBe(
-      'aa1de524ed0c3a71ea5015cc4e2f1b82ac7405b647d3cf874ab17a3b4a53612f',
+      '87a728320a553fb1852f9ac206bd3471a63d00b309f5b0534e27b5ef4dc78ec0',
     );
   });
 

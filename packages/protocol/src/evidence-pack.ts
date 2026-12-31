@@ -23,6 +23,7 @@ import {
   FLOW_NODE_KINDS,
 } from './asset-inventory';
 import { LINKS_MARK_NOTE, SCRIPTS_NOT_READ_YET, linksMarkCount } from './code-uses';
+import { SAVED_MAPS_RELEASED } from './saved-maps-release';
 import { TOPOLOGY_END_SIDES, TOPOLOGY_LAYERS } from './topology';
 import type { TopologyLayer } from './topology';
 
@@ -53,11 +54,21 @@ export const EVIDENCE_PACK_TYPE = 'fivo.evidence_pack.v1';
  * in the pack's period. A stored pack of version 1, 2 or 3 has no such section and is read by
  * its own version in the same way. 5 (M35 F5): one more section, `topologyMap`, the Topology map
  * of each engine as of creation. A stored pack of version 1 to 4 has no such section and is
- * read by its own version in the same way.
+ * read by its own version in the same way. 6 (M35 step 5): the section `topologyMap` names the
+ * saved maps of the period too. A pack is made in it once the saved maps are released
+ * (SAVED_MAPS_RELEASED); a stored one is read whatever the switch says.
  */
-export const EVIDENCE_PACK_FORMAT_VERSION = 5;
+export const EVIDENCE_PACK_FORMAT_VERSION: 5 | 6 = SAVED_MAPS_RELEASED ? 6 : 5;
 /** Every version this build reads. */
-export const EVIDENCE_PACK_FORMAT_VERSIONS = [1, 2, 3, 4, 5] as const;
+export const EVIDENCE_PACK_FORMAT_VERSIONS = [1, 2, 3, 4, 5, 6] as const;
+
+/** Said once in a pack of format version 6, beside the saved maps of its period. */
+export const EVIDENCE_SAVED_MAPS_NOTE =
+  'Of the period: once a day, before midnight, Fivo saves which map an engine has whose settings ' +
+  'it read that day: a map of its own, or the day of the last map when nothing in it differs. So a ' +
+  'day with a saved map is a day on which Fivo read the engine. It says when, and nothing of the ' +
+  'hours before or after that reading. Two SHA-256 values are given: of the map, and of the record ' +
+  'of the day. This pack checked both for every day with a saved map.';
 
 /** The statement every pack carries, inside the hashed document and in every export. */
 export const EVIDENCE_STATEMENT_VERSION = 1;
@@ -124,6 +135,8 @@ export const EVIDENCE_PACK_LIMITS = {
   topologyChannels: 5000,
   topologyPlaces: 10_000,
   topologyConnections: 20_000,
+  /** M35 step 5: a row for each engine and day of the period, over all engines of the pack. */
+  topologySavedMapDays: 10_000,
   /** UTF-8 bytes of the canonical text; a larger pack is refused (`pack_too_large`). */
   contentBytesMax: 16 * 1024 * 1024,
   /** Packs one list page holds. */
@@ -800,6 +813,20 @@ function shapes(agent: boolean) {
     facts: MapFacts,
   });
 
+  /** M35 step 5: what is said of one engine and day of the period. */
+  const SavedMapDayRow = z.strictObject({
+    engineId: Id,
+    day: Day,
+    /** The next five are null: no map was saved. */
+    readAt: Time.nullable(),
+    timeZone: z.string().max(64).nullable(),
+    /** The day whose map it is: this one or an earlier one. */
+    mapDay: Day.nullable(),
+    mapSha256: Sha256.nullable(),
+    rowSha256: Sha256.nullable(),
+    sentence: z.string().max(200),
+  });
+
   const rows = {
     inventory_engines: EngineRow,
     inventory_channels: ChannelRow,
@@ -822,6 +849,7 @@ function shapes(agent: boolean) {
     topology_channels: MapChannelRow,
     topology_places: MapPlaceRow,
     topology_connections: MapConnectionRow,
+    saved_map_days: SavedMapDayRow,
   };
 
   /** A capped list: `total` is the count before the cap. The tool's summary has no rows. */
@@ -1165,6 +1193,41 @@ function shapes(agent: boolean) {
   });
   const sectionsWithMap = sectionsWithAddresses.extend({ topologyMap });
 
+  /** M35 step 5, format version 6: what the section Topology says of the saved maps as well. */
+  const savedMaps = {
+    /** EVIDENCE_SAVED_MAPS_NOTE. */
+    savedMapNote: z.string().max(1024),
+    /** One row per engine of `engines`. */
+    savedMapEngines: z.array(
+      z.strictObject({
+        engineId: Id,
+        /** Days of the period with a row: Fivo read the engine and saved which map; of `periodDays`. */
+        savedDays: Count,
+        /** The days of the period that are over; the day of the pack only once its map is saved. */
+        periodDays: Count,
+        sentence: z.string().max(200),
+        /** The last row of the period, both fingerprints checked; null: none was saved. */
+        last: z
+          .strictObject({
+            day: Day,
+            readAt: Time,
+            timeZone: z.string().max(64),
+            /** The day whose map it is: `day` or an earlier one, also before the period. */
+            mapDay: Day,
+            mapSha256: Sha256,
+            rowSha256: Sha256,
+            /** SAVED_MAP_STATES. */
+            state: Code,
+            sentence: z.string().max(200),
+          })
+          .nullable(),
+      }),
+    ),
+    savedMapDays: list(SavedMapDayRow),
+  };
+  const topologyMapWithSaved = topologyMap.extend(savedMaps);
+  const sectionsWithSavedMaps = sectionsWithAddresses.extend({ topologyMap: topologyMapWithSaved });
+
   /**
    * What a tool answer carries for a pack of any version: `checkRules` is there from version
    * 2, `channelChanges` from version 3, `addressChanges` from version 4 and `topologyMap` from 5. One object and no union, so a client reads one
@@ -1174,7 +1237,10 @@ function shapes(agent: boolean) {
     findings: sections.shape.findings.extend({ checkRules: list(CheckRuleRow).optional() }),
     channelChanges: channelChanges.optional(),
     addressChanges: addressChanges.optional(),
-    topologyMap: topologyMap.optional(),
+    // From version 6 with the saved maps (each is absent before).
+    topologyMap: topologyMapWithSaved
+      .partial({ savedMapNote: true, savedMapEngines: true, savedMapDays: true })
+      .optional(),
   });
 
   return {
@@ -1186,6 +1252,7 @@ function shapes(agent: boolean) {
     sectionsWithChanges,
     sectionsWithAddresses,
     sectionsWithMap,
+    sectionsWithSavedMaps,
     sectionsOfEitherVersion,
   };
 }
@@ -1255,7 +1322,7 @@ const ContentV4 = z.strictObject({
   sections: full.sectionsWithAddresses,
 });
 
-/** A document built now. */
+/** A document stored before the saved maps (M35 step 5): it says nothing of them. */
 const ContentV5 = z.strictObject({
   ...header,
   formatVersion: z.literal(5),
@@ -1263,10 +1330,18 @@ const ContentV5 = z.strictObject({
   sections: full.sectionsWithMap,
 });
 
+/** A document with the saved maps of its period. */
+const ContentV6 = z.strictObject({
+  ...header,
+  formatVersion: z.literal(6),
+  builtBy,
+  sections: full.sectionsWithSavedMaps,
+});
+
 /**
  * The stored document: version 1 without the rule mapping, version 2 with it, version 3 with
  * the channel changes too, version 4 with the address changes too, version 5 with the Topology
- * map too, and nothing else. All are
+ * map too, version 6 with the saved maps of the period too, and nothing else. All are
  * strict, so a version 1 document with `checkRules`, a version 2 document with
  * `channelChanges`, a version 3 document with `addressChanges` and a version 4 document
  * without it fail. Parsing adds no key: a parsed document hashes as the stored one.
@@ -1277,18 +1352,21 @@ export const EvidencePackContentSchema = z.discriminatedUnion('formatVersion', [
   ContentV3,
   ContentV4,
   ContentV5,
+  ContentV6,
 ]);
 export type EvidencePackContentV1 = z.infer<typeof ContentV1>;
 export type EvidencePackContentV2 = z.infer<typeof ContentV2>;
 export type EvidencePackContentV3 = z.infer<typeof ContentV3>;
 export type EvidencePackContentV4 = z.infer<typeof ContentV4>;
 export type EvidencePackContentV5 = z.infer<typeof ContentV5>;
+export type EvidencePackContentV6 = z.infer<typeof ContentV6>;
 export type EvidencePackContent =
   | EvidencePackContentV1
   | EvidencePackContentV2
   | EvidencePackContentV3
   | EvidencePackContentV4
-  | EvidencePackContentV5;
+  | EvidencePackContentV5
+  | EvidencePackContentV6;
 
 /** The sections one document holds, in order: seven up to format version 2, eight in 3, nine in 4, ten from 5. */
 export const evidenceSectionNamesOf = (content: {
@@ -1325,6 +1403,7 @@ export const EVIDENCE_LIST_NAMES = [
   'topology_channels',
   'topology_places',
   'topology_connections',
+  'saved_map_days',
 ] as const;
 export type EvidenceListName = (typeof EVIDENCE_LIST_NAMES)[number];
 export type EvidenceRows = { [K in EvidenceListName]: z.infer<(typeof full.rows)[K]> };
@@ -1332,7 +1411,7 @@ export type EvidenceRows = { [K in EvidenceListName]: z.infer<(typeof full.rows)
 /**
  * Which section a list belongs to, and where it is in the document. `check_rules` is in a
  * document from format version 2, `channel_changes` from 3, `address_changes` from 4 and the
- * four `topology_` lists from 5: a reader must not assume
+ * four `topology_` lists of the map from 5, `saved_map_days` from 6: a reader must not assume
  * that the key, or the section, is there.
  */
 export const EVIDENCE_LISTS: Record<
@@ -1391,6 +1470,11 @@ export const EVIDENCE_LISTS: Record<
     section: 'topologyMap',
     key: 'connections',
     title: 'Connections of the map',
+  },
+  saved_map_days: {
+    section: 'topologyMap',
+    key: 'savedMapDays',
+    title: 'Saved map of each day of the period',
   },
 };
 
@@ -1668,6 +1752,10 @@ export const EvidencePackResponseSchema = z.strictObject({
       engines: full.sectionsWithMap.shape.topologyMap.shape.engines,
       engineLayers: full.sectionsWithMap.shape.topologyMap.shape.engineLayers,
       layerSources: full.sectionsWithMap.shape.topologyMap.shape.layerSources,
+      /** M35 step 5: from format version 6. */
+      savedMapNote: full.sectionsWithSavedMaps.shape.topologyMap.shape.savedMapNote.optional(),
+      savedMapEngines:
+        full.sectionsWithSavedMaps.shape.topologyMap.shape.savedMapEngines.optional(),
     })
     .nullable(),
   /**

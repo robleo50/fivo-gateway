@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { codeViewSchema } from './code-view';
 import { AgentCeilingSchema, AgentControlLevelSchema } from './agent-control';
 import { HISTORY_GRANULARITIES } from './agent-tools';
+import { SAVED_MAPS_RELEASED } from './saved-maps-release';
 import {
   ENROLLMENT_MAX_TTL_HOURS,
   GATEWAY_DOWN_LONG_DAYS,
@@ -46,6 +47,8 @@ export * from './certificate-assign';
 // M35 F2a: the fix job, a fix from the map that needs more than one command.
 export * from './fix-jobs';
 export * from './plan-fix';
+// Whether a fix can be started from the map: no.
+export * from './topology-fixes-release';
 // M35 F2a: what the preview of "secure a connection" answers.
 export * from './secure-connection-preview';
 export * from './certificate-assign-person';
@@ -104,6 +107,9 @@ export * from './channel-uses';
 export * from './topology-example';
 export * from './connection-list';
 export * from './topology-views';
+// M35 step 5: one row for each engine and day, with a map when it changed (topology-stored-map).
+export * from './saved-maps-release';
+export * from './topology-saved-map';
 // M17 F10: partners, channel contexts, suggestions and proposals.
 export * from './channel-context';
 // M14 CC8: the evidence pack (the document, its statement, caps and route shapes).
@@ -1383,8 +1389,17 @@ export const ALERT_KINDS = [
   'cert_renewal_failed',
   'cert_presented_mismatch',
   'fix_put_back_failed',
+  'topology_map_not_saved',
 ] as const;
 export const AlertKindSchema = z.enum(ALERT_KINDS);
+
+/**
+ * The kinds this release raises and offers a rule for. While no daily map is saved
+ * (SAVED_MAPS_RELEASED) its alert is not raised and no rule of it is made or shown.
+ */
+export const ALERT_KINDS_OFFERED: readonly (typeof ALERT_KINDS)[number][] = ALERT_KINDS.filter(
+  (kind) => kind !== 'topology_map_not_saved' || SAVED_MAPS_RELEASED,
+);
 
 /**
  * The words people read about an agent_engine_added alert (0121, M23 E1), in the app and in
@@ -1539,6 +1554,11 @@ export const AlertRuleParamsSchemas = {
    * of the step that could not be put back; closed when a person settles the job.
    */
   fix_put_back_failed: z.strictObject({}),
+  /**
+   * M35 step 5 (0206, D-288): the settings of an engine were read on a day and no map of that day
+   * was saved. No numbers: the saved maps decide. One alert per engine, until a map is saved again.
+   */
+  topology_map_not_saved: z.strictObject({}),
   /**
    * M29 C3c (0143): a listener presents another certificate than the one assigned to its
    * connector. No numbers: the stored assignment, certificate and handshake decide. One

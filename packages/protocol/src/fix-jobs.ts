@@ -329,6 +329,8 @@ export const FIX_JOB_CODES = [
   'job_open_on_channel',
   'gateway_outdated',
   'map_changes_off',
+  // topology-fixes-release.ts: no fix is started from the map.
+  'topology_fixes_off',
   'ca_signed_by_person',
   'channel_changed',
   'no_steps',

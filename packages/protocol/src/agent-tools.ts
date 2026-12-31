@@ -12,7 +12,9 @@ import { ChannelActivitySchema } from './channel-activity';
 import { ADDRESS_CHANGE_LIMITS, AddressChangeSchema } from './address-changes';
 import { ChannelSavedChangeSchema } from './channel-changes';
 import { ChannelUsesSchema } from './channel-uses';
+import { SAVED_MAPS_RELEASED } from './saved-maps-release';
 import { TOPOLOGY_LAYERS, TOPOLOGY_LIMITS, TopologyMapSchema } from './topology';
+import { CalendarDaySchema, SavedMapAnswerSchema } from './topology-saved-map';
 import {
   AgentChannelContextSchema,
   AgentContextPartnerSchema,
@@ -48,6 +50,8 @@ import {
   CERT_RENEWAL_STATUSES,
   CERT_RENEWAL_STEP_CODES,
   CERT_RENEWAL_TRIGGERS,
+  RENEWAL_SENDERS_LISTED,
+  RENEWAL_SENDER_REASONS,
 } from './certificate-renewal';
 import {
   CERT_ATTENTION_REASONS,
@@ -199,6 +203,8 @@ export const AGENT_TOOL_ERRORS = {
   period_invalid: 'the period must be two dates, the end on or after the start',
   period_too_long: 'the period is at most 366 days',
   period_in_future: 'the period must not end after today',
+  /** M35 step 5: a day asked of fivo_topology_map. */
+  day_in_future: 'the day must not be after today, in the time zone of the organization',
   /**
    * The evidence pack tool could not build a draft, and why (CC8). Neither is the agent's
    * input to fix; both used to answer `internal_error`. An error answer is `isError` and
@@ -266,9 +272,8 @@ not try other tool names.
   channels: fivo_plan_action, fivo_execute_plan (hard), fivo_run_status, fivo_abort_run.
 - Back up (tier 2, no confirmation): fivo_backup_channel, fivo_backup_code_template,
   fivo_list_backups, fivo_compare_backups.
-- Propose (tier 2, no confirmation): fivo_plan_cert_renewal, fivo_plan_certificate,
-  fivo_plan_fix (renewal, new certificate, fix from the map, renewal with its senders;
-  a person approves).
+- Propose (tier 2, no confirmation): fivo_plan_cert_renewal, fivo_plan_certificate
+  (renewal, new certificate; a person approves).
 - Change (tiers 3 and 4, hard confirmation and a reason): fivo_set_channel_enabled,
   fivo_set_initial_state, fivo_update_channel, fivo_update_code_template,
   fivo_update_global_scripts, fivo_update_configuration_map,
@@ -482,6 +487,7 @@ const AlertKind = z.enum([
   'cert_renewal_failed',
   'cert_presented_mismatch',
   'fix_put_back_failed',
+  'topology_map_not_saved',
 ]);
 const AlertSeverity = z.enum(['warning', 'critical']);
 const AlertStatus = z.enum(['pending', 'firing', 'acknowledged', 'resolved']);
@@ -573,6 +579,23 @@ const AgentFinding = z.strictObject({
   /** When the standing exception ends; null when there is none. */
   exceptionExpiresAt: Time.nullable(),
 });
+
+/**
+ * M35 step 5: the day of fivo_topology_map and the answer of a past day, only while the saved
+ * maps are released. The types always name them; the served schema does so when they are on.
+ */
+const savedMapDay = CalendarDaySchema.optional();
+const SAVED_MAP_INPUT = (SAVED_MAPS_RELEASED ? { day: savedMapDay } : {}) as {
+  day: typeof savedMapDay;
+};
+const topologyMapOutput = {
+  /** The live map: absent when the answer is about a past day. */
+  map: TopologyMapSchema.optional(),
+  savedMap: SavedMapAnswerSchema.optional(),
+};
+const TOPOLOGY_MAP_OUTPUT = (
+  SAVED_MAPS_RELEASED ? topologyMapOutput : { map: TopologyMapSchema }
+) as typeof topologyMapOutput;
 
 export const AgentToolInputSchemas = {
   fivo_whoami: z.strictObject({}),
@@ -799,6 +822,7 @@ export const AgentToolInputSchemas = {
     depth: z.number().int().min(0).max(TOPOLOGY_LIMITS.maxDepth).optional(),
     /** All six unless given. */
     layers: z.array(z.enum(TOPOLOGY_LAYERS)).min(1).max(TOPOLOGY_LAYERS.length).optional(),
+    ...SAVED_MAP_INPUT,
   }),
   /** What one channel reads and writes. `channelRowId` is Fivo's id of the channel. */
   fivo_channel_uses: z.strictObject({ organizationId, channelRowId: Id }),
@@ -1445,7 +1469,7 @@ export const AgentToolOutputSchemas = {
     asOf: Time,
     note: z.string().max(1024),
     likelyNote: z.string().max(1024),
-    map: TopologyMapSchema,
+    ...TOPOLOGY_MAP_OUTPUT,
   }),
   /**
    * What one channel reads and writes (M35 O2, channel-uses.ts): the same answer as the
@@ -1675,6 +1699,31 @@ export const AgentToolOutputSchemas = {
      * false. Only a person who is an admin changes a setting: no tool does.
      */
     engineSettings: z.array(CertRenewalEngineSettingSchema).max(1000),
+    /**
+     * For one renewal asked by renewalId that is prepared or approved: the connectors on
+     * OTHER engines that are not ready for the new certificate. Ids and codes. Null for any
+     * other read, and when its certificate cannot be read: then it is not known.
+     */
+    sendersOnOtherEngines: z
+      .strictObject({
+        senders: z
+          .array(
+            z.strictObject({
+              engineId: Id,
+              channelRowId: Id,
+              metaDataId: Count,
+              reason: z.enum(RENEWAL_SENDER_REASONS),
+            }),
+          )
+          .max(RENEWAL_SENDERS_LISTED),
+        /** All of them, also those past the end of the list. */
+        total: Count,
+        /** Of total: those Fivo does not know the trusted certificates of. */
+        notKnown: Count,
+        /** Engines of the organization the agent does not read: senders there are not listed. */
+        enginesNotReadable: Count,
+      })
+      .nullable(),
     /** Always null for a read by renewalId. */
     nextCursor: NextCursor,
   }),

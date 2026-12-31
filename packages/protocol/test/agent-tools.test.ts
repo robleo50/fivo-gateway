@@ -104,7 +104,7 @@ describe('agent tools', () => {
     expect(AGENT_TOOL_ERRORS).toMatchObject({
       supporting_databases_not_released: 'Supporting databases are not available yet.',
     });
-    expect(Object.keys(AGENT_TOOL_ERRORS)).toHaveLength(16);
+    expect(Object.keys(AGENT_TOOL_ERRORS)).toHaveLength(17);
   });
 
   // M18 (openspec change mcp-instructions-name-action-tools): one text for every agent. The

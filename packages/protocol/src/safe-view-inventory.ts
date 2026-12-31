@@ -14,6 +14,7 @@ import { z } from 'zod';
 import { codeViewOpens } from './code-view';
 import type { CodeView } from './code-view';
 import { ENGINE_DATABASE_READ_INVENTORY } from './engine-database';
+import { SAVED_MAPS_RELEASED } from './saved-maps-release';
 import { SUPPORTING_DATABASE_INVENTORY } from './supporting-databases';
 import type { ReadCommand } from './engine-reads';
 import { readResultSchemas } from './engine-reads';
@@ -28,6 +29,42 @@ const prefixed = (listed: Readonly<Record<string, readonly string[]>>): Listed =
   Object.fromEntries(
     Object.entries(listed).map(([kind, paths]) => [kind, paths.map((path) => `result.${path}`)]),
   );
+
+/**
+ * M35 step 5: the map of a past day (`savedMap`) is the live map without the facts of now: each
+ * path of it is treated as the same path of the live map.
+ */
+const withSavedMap = (listed: Listed): Listed => {
+  if (!SAVED_MAPS_RELEASED) return listed;
+  const ofNow = /^map\.code\.|\.facts\.|\.openJob\.|^map\.channels\[\]\.state$/;
+  const own: Listed = {
+    fixed: [
+      'savedMap.day',
+      'savedMap.engineId',
+      'savedMap.mapDay',
+      'savedMap.mapSha256',
+      'savedMap.nearest.after',
+      'savedMap.nearest.before',
+      'savedMap.note',
+      'savedMap.paths.list[].steps[]',
+      'savedMap.sentence',
+      'savedMap.rowSha256',
+      'savedMap.timeZone',
+    ],
+  };
+  return Object.fromEntries(
+    Object.entries(listed).map(([kind, paths]) => [
+      kind,
+      [
+        ...paths,
+        ...(own[kind as SafeKind] ?? []),
+        ...paths
+          .filter((path) => path.startsWith('map.') && !ofNow.test(path))
+          .map((path) => `savedMap.${path}`),
+      ],
+    ]),
+  );
+};
 
 const LISTED: Readonly<Record<string, Listed>> = {
   fivo_abort_run: {
@@ -343,6 +380,7 @@ const LISTED: Readonly<Record<string, Listed>> = {
       'list.rows[].checkId',
       'list.rows[].cipher',
       'list.rows[].commandId',
+      'list.rows[].day',
       'list.rows[].direction',
       'list.rows[].encryption',
       'list.rows[].encryptionBasis',
@@ -376,8 +414,12 @@ const LISTED: Readonly<Record<string, Listed>> = {
       'list.rows[].ruleId',
       'list.rows[].scheme',
       'list.rows[].section',
+      'list.rows[].sentence',
       'list.rows[].severity',
+      'list.rows[].mapSha256',
+      'list.rows[].rowSha256',
       'list.rows[].targetKind',
+      'list.rows[].timeZone',
       'list.rows[].tlsProbe',
       'list.rows[].tlsVersion',
       'list.rows[].to.kind',
@@ -442,6 +484,16 @@ const LISTED: Readonly<Record<string, Listed>> = {
       'sections.topologyMap.layers[].layer',
       'sections.topologyMap.layers[].title',
       'sections.topologyMap.note',
+      'sections.topologyMap.savedMapEngines[].engineId',
+      'sections.topologyMap.savedMapEngines[].last.day',
+      'sections.topologyMap.savedMapEngines[].last.mapDay',
+      'sections.topologyMap.savedMapEngines[].last.mapSha256',
+      'sections.topologyMap.savedMapEngines[].last.rowSha256',
+      'sections.topologyMap.savedMapEngines[].last.sentence',
+      'sections.topologyMap.savedMapEngines[].last.state',
+      'sections.topologyMap.savedMapEngines[].last.timeZone',
+      'sections.topologyMap.savedMapEngines[].sentence',
+      'sections.topologyMap.savedMapNote',
       'signOff.contentSha256',
       'statement',
     ],
@@ -557,6 +609,8 @@ const LISTED: Readonly<Record<string, Listed>> = {
       'renewals[].reasonCode',
       'renewals[].requestedBy.id',
       'renewals[].steps[].outcome',
+      'sendersOnOtherEngines.senders[].channelRowId',
+      'sendersOnOtherEngines.senders[].engineId',
     ],
     name: ['renewals[].alias'],
     label: ['renewals[].channelIds[]'],
@@ -938,7 +992,7 @@ const LISTED: Readonly<Record<string, Listed>> = {
     host: ['changes[].after.host', 'changes[].before.host'],
     text: ['changes[].who.text'],
   },
-  fivo_topology_map: {
+  fivo_topology_map: withSavedMap({
     // M34 T3: ids, fixed words and Fivo's own sentences; names of engines, groups, channels,
     // connectors and certificate aliases; a person's name and a variable as labels. A host is
     // a bare host name or IP address, and the answer already gives null for one this filter
@@ -1066,7 +1120,7 @@ const LISTED: Readonly<Record<string, Listed>> = {
       // As the name of the database they are in. Nothing fills them yet (M35 O2: map.code).
       'map.uses[].tables[]',
     ],
-  },
+  }),
   fivo_channel_uses: {
     // M35 O2: each field as fivo_topology_map and fivo_list_channel_links treat it.
     fixed: [
