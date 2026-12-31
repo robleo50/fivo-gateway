@@ -2,12 +2,14 @@
  * M10 AC6a: a person's rollback of one channel from a stored backup (D-81, D-86).
  *
  * Two calls, both on the runtime allow-list: `GET /api/channels/{id}` (the backup's read, for
- * the engine's current revision) and `PUT /api/channels/{id}` with no query and the stored
- * definition as XML (M20, writes/definition-write.ts), its `revision` set to the one just read. The revision just read must be
- * the one of the backup made just before the rollback (`expectedRevision`, M10 AC6b1): if the
- * channel was edited after that backup, nothing is sent. Fivo never sets Mirth's
- * `override`, so a channel that changed in between is refused by the engine (it answers
- * `false`), not overwritten. The PUT is sent once and never retried.
+ * the engine's current revision and its time of the last change) and `PUT /api/channels/{id}`
+ * with the stored definition as XML (M20, writes/definition-write.ts), its `revision` set to the
+ * one just read. The revision just read must be the one of the backup made just before the
+ * rollback (`expectedRevision`, M10 AC6b1): if the channel was edited after that backup, nothing
+ * is sent. The engine compares no revision, only times: the PUT's one query, `startEdit`, names
+ * the time that was read (writes/channel-guard.ts), so a channel that changed in between is
+ * refused by the engine (it answers `false`), not overwritten. Fivo never sets Mirth's
+ * `override`. The PUT is sent once and never retried.
  *
  * M20: after a PUT the engine took, the definition is read once more (the backup's GET again)
  * and compared with what was sent, without what the engine itself sets. A difference ends
@@ -22,6 +24,8 @@ import { channelOf } from './reads/channel';
 import { str, unwrap } from './reads/mirth-json';
 import { ReadError } from './reads/run';
 import type { ReadTransport } from './reads/run';
+import { guardedRead, nothingWritten } from './writes/channel-guard';
+import type { ChannelGuard, ChannelNotTaken } from './writes/channel-guard';
 import {
   DefinitionWriteError,
   definitionWriteXml,
@@ -57,6 +61,11 @@ export interface RollbackAnswer {
   updated: boolean;
   /** The engine's revision that was written into the definition. */
   revision: number;
+  /**
+   * M35: with `updated: false` only, when the revision was the expected one: why the engine
+   * cannot tell a change of its own from none. Nothing was written. Not there: it changed.
+   */
+  notTaken?: ChannelNotTaken;
 }
 
 /** Mirth answers the update with a boolean: `{"boolean":true}` as JSON (M1 probe), or bare. */
@@ -111,8 +120,8 @@ export interface UpdateTarget {
 /**
  * The one runner of every definition write: a person's rollback and an agent's update of a
  * channel (`PUT /api/channels/{id}`), and an agent's update of a code template
- * (`PUT /api/codeTemplates/{id}`, M10 AC6b2a; the same shape in the engine's OpenAPI
- * document: the only query it offers is `override`, which is never sent). The current
+ * (`PUT /api/codeTemplates/{id}`, M10 AC6b2a; the only query it offers is `override`, which
+ * is never sent: for a template the engine does compare the revision in the body). The current
  * revision is read first with the backup's GET; another revision than `expectedRevision`
  * sends nothing. The PUT is sent once, as XML, and never retried; then the backup's GET
  * again, to see that the engine stored what was sent.
@@ -175,17 +184,21 @@ export async function runDefinitionUpdate(
       throw error;
     }
   };
-  const { revision } = await read();
+  const { current, guard } = isChannel
+    ? await guardedRead(transport, read, expectedRevision)
+    : { current: await read(), guard: undefined as ChannelGuard | undefined };
+  const { revision } = current;
   if (revision === null) throw new RollbackError('bad_answer');
   // Edited since the pre-change backup: that edit has no backup, so it is not overwritten.
   if (revision !== expectedRevision) return { updated: false, revision };
 
   // The stored text itself, with the revision just read: it is not parsed and written again,
-  // so a number keeps its text. No query: `override` and `startEdit` are never sent.
+  // so a number keeps its text. A channel's PUT names the time that was read (`startEdit`), a
+  // template's has no query; `override` is never sent.
   const response = await sendDefinition(transport, { call, id }, definition, {
     maxBytes,
     revision,
-    ...(isChannel ? { modifiedAt: transport.now() } : {}),
+    ...(guard === undefined ? {} : { modifiedAt: transport.now(), startEdit: guard.startEdit }),
   }).catch((error: unknown) => {
     if (error instanceof DefinitionWriteError) return refused(error);
     // Sent, and no answer came: the engine may have taken it. Never sent again.
@@ -193,12 +206,18 @@ export async function runDefinitionUpdate(
   });
   if (response.status === 409) return { updated: false, revision };
   if (response.status === 404) throw new RollbackError('not_found');
-  if (response.status >= 500) throw new RollbackError('save_unverified');
+  const notTaken = guard?.refusal === undefined ? {} : { notTaken: guard.refusal };
+  if (response.status >= 500) {
+    if (guard !== undefined && (await nothingWritten(guard, current, read))) {
+      return { updated: false, revision, ...notTaken };
+    }
+    throw new RollbackError('save_unverified');
+  }
   if (response.status !== 200) throw new RollbackError('engine_error');
   const updated = updatedOf(response.body);
   // An answer that is not understood says nothing about what the engine did.
   if (updated === undefined) throw new RollbackError('save_unverified');
-  if (!updated) return { updated, revision };
+  if (!updated) return { updated, revision, ...notTaken };
   // M20: what the engine holds now must be what was sent. Never written again.
   const after = await read().catch((): never => {
     throw new RollbackError('save_unverified');

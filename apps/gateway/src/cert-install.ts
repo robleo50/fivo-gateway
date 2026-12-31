@@ -54,6 +54,7 @@ import type {
   EngineSession,
   KeyedStoreEntry,
   KeyedStores,
+  RollbackAnswer,
   StoreWriteEntry,
   TlsTrustFacts,
 } from '@fivo/engine-connector';
@@ -1966,7 +1967,7 @@ export class CertInstaller {
         run.journal = undefined;
         throw new Stop('backup_failed', 'write');
       }
-      let put: { updated: boolean };
+      let put: RollbackAnswer;
       try {
         put = await runDefinitionUpdate(
           session,
@@ -1990,7 +1991,7 @@ export class CertInstaller {
         // Another revision on the engine, or the engine did not take it: nothing was written.
         this.#deps.journals.remove(engineId);
         run.journal = undefined;
-        throw new Stop('revision_moved', 'write');
+        throw new Stop(put.notTaken ?? 'revision_moved', 'write');
       }
       wrote = true;
       run.sent = true;
@@ -2411,7 +2412,7 @@ export class CertInstaller {
         }
         if (how.mode === 'recovery') await this.#journalQuiet(run, 'rollback');
         run.sent = true;
-        let put: { updated: boolean } | undefined;
+        let put: RollbackAnswer | undefined;
         try {
           put = await runDefinitionUpdate(
             session,
@@ -2423,7 +2424,9 @@ export class CertInstaller {
         } catch {
           put = undefined;
         }
-        // The engine's revision moved between the read and the PUT: somebody saved.
+        // Not taken, and not because somebody saved: the old settings are not back.
+        if (put?.notTaken !== undefined) throw new Stop('rollback_failed', 'rollback');
+        // The channel changed between the read and the PUT: somebody saved.
         if (put?.updated === false) throw new Stop('channel_changed_by_other', 'rollback');
         if (put === undefined) {
           // No clear answer: what the engine holds once it has settled decides.

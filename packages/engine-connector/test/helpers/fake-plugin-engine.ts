@@ -30,6 +30,7 @@ import https from 'node:https';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { definitionXmlToJson } from '../../src/index';
+import { channelPut } from './engine-time-rule';
 import { xmlOfText } from './save-engine';
 import { makeSelfSignedCertificate } from './self-signed';
 
@@ -406,17 +407,22 @@ export class FakePluginEngine {
     const fault = this.fault?.(method, path, this.requests.length);
     if (fault === 'drop_before') return void request.socket.destroy();
     if (fault === 'drop_late') {
-      setTimeout(() => this.act(method, path, body), this.lateMs);
+      setTimeout(() => this.act(method, path, body, url.search), this.lateMs);
       return void request.socket.destroy();
     }
     if (typeof fault === 'number') return send(fault, { status: 'made-up' });
-    const answer = this.act(method, path, body);
+    const answer = this.act(method, path, body, url.search);
     if (fault === 'drop_after') return void request.socket.destroy();
     send(answer.status, answer.body, answer.type);
   }
 
   /** What the engine does and answers for one call. Tests may call it without the network. */
-  act(method: string, path: string, body = ''): { status: number; body?: unknown; type?: string } {
+  act(
+    method: string,
+    path: string,
+    body = '',
+    search = '',
+  ): { status: number; body?: unknown; type?: string } {
     const store = /^\/api\/tlsmanager\/(local|trusted)Certificates$/.exec(path)?.[1] as
       Store | undefined;
     if (store !== undefined) {
@@ -447,10 +453,10 @@ export class FakePluginEngine {
         return { status: 200, body: xmlOfText(JSON.stringify(current)), type: 'application/xml' };
       }
       const sent = JSON.parse(definitionXmlToJson(body, 64 * 1024 * 1024)) as DefinitionJson;
-      if (sent.channel.revision !== current.channel.revision) {
-        return { status: 200, body: { boolean: false } };
-      }
-      sent.channel.revision += 1;
+      // As the engine: by the time of the last change, never by the revision.
+      const end = channelPut(current.channel, sent.channel, new URLSearchParams(search));
+      if (end === 'refused') return { status: 200, body: { boolean: false } };
+      sent.channel.revision = current.channel.revision + (end === 'taken' ? 1 : 0);
       this.definitions.set(held, sent);
       const channel = this.channels.find((one) => one.id === held);
       if (channel !== undefined) channel.delta += 1;

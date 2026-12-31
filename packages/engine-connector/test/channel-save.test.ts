@@ -106,9 +106,9 @@ describe.each(['4.0.1', '4.5.2'])('channel save on the gateway, Mirth %s', (vers
     // Every unchanged masked value equals the original in the written definition.
     expect(fake.puts[0]).toEqual(raw);
     expect(JSON.stringify(fake.puts[0])).not.toContain(DEFINITION_MASK);
-    // GET, one PUT with no query, GET (the new revision).
+    // GET, one PUT with the time of the change that was read, GET (the new revision).
     expect(fake.calls.map((c) => c.method)).toEqual(['GET', 'PUT', 'GET']);
-    expect(fake.calls[1]).not.toHaveProperty('query');
+    expect(Object.keys(fake.calls[1]?.query ?? {})).toEqual(['startEdit']);
     process.stdout.write(
       `\nMask restore, Mirth ${version}: ${answer.restored} masked values restored; the written ` +
         `definition equals the engine's own (${planted(JSON.stringify(fake.puts[0])).length} planted ` +

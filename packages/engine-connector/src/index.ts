@@ -125,6 +125,7 @@ export type {
 // M20: every definition write goes out as XML, through one helper.
 export { DefinitionJsonError, definitionJsonToXml } from './writes/definition-json-xml';
 export type { DefinitionJsonErrorCode, DefinitionJsonOptions } from './writes/definition-json-xml';
+export type { ChannelNotTaken } from './writes/channel-guard';
 export {
   DEFINITION_WRITE_CALLS,
   DEFINITION_WRITE_KINDS,

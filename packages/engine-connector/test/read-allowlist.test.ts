@@ -605,8 +605,8 @@ describe('read allow-list, generated from the catalogue', () => {
         (action) =>
           `POST /api/channels/{channelId}/connector/{metaDataId}/_${action} {"returnErrors":"true"}`,
       ),
-      // A person's rollback: the one call that changes a definition. No query, so no override.
-      'PUT /api/channels/{channelId} {}',
+      // The one call that changes a channel. Its one query is a time, so never an override.
+      'PUT /api/channels/{channelId} {"startEdit":"{startEdit}"}',
       'PUT /api/codeTemplates/{codeTemplateId} {}',
       'PUT /api/server/globalScripts {}',
       'PUT /api/server/configurationMap {}',
@@ -630,20 +630,55 @@ describe('read allow-list, generated from the catalogue', () => {
       'PUT /api/tlsmanager/localCertificates {}',
       'PUT /api/tlsmanager/trustedCertificates {}',
     ]);
-    const put = { method: 'PUT' as const, path: `/api/channels/${CH}` };
+    // M35: exactly `startEdit`, in the one form the engines parse.
+    const startEdit = '2026-12-10T08:00:00-0000';
+    const put = { method: 'PUT' as const, path: `/api/channels/${CH}`, query: { startEdit } };
     // M20: the definition is written as XML. `json` keeps its name: it is the body of the
     // one allowed form.
     const json = { kind: 'channel-xml' as const, text: '<channel/>' };
     expect(open.check({ ...put, body: json })).toMatchObject({
       id: 'update-channel',
       body: 'channel-xml',
-      query: {},
+      query: { startEdit: '{startEdit}' },
     });
     for (const refused of [
       // Fivo never sets override; no query of any kind passes.
       { ...put, body: json, query: { override: 'true' } },
       { ...put, body: json, query: { override: 'false' } },
-      { ...put, body: json, query: { startEdit: '2026-12-10' } },
+      { ...put, body: json, query: { startEdit, override: 'false' } },
+      { ...put, body: json, query: { startEdit, override: 'true' } },
+      { ...put, body: json, query: { startEdit, other: '1' } },
+      { ...put, body: json, query: { startedit: startEdit } },
+      // Never without it: the engine would take its own now and overwrite a change.
+      { ...put, body: json, query: {} },
+      { method: put.method, path: put.path, body: json },
+      { ...put, body: json, queryList: { startEdit: [startEdit] } },
+      // Another form: the engine would not parse it, and take its own now as well.
+      ...[
+        '',
+        '2026-12-10',
+        '2026-12-10T08:00:00',
+        '2026-12-10T08:00:00Z',
+        '2026-12-10T08:00:00.000-0000',
+        '2026-12-10T08:00:00+0000',
+        '2026-12-10T08:00:00 0000',
+        '2026-12-10T08:00:00-0500',
+        '2026-13-10T08:00:00-0000',
+        '2026-02-30T08:00:00-0000',
+        '2026-12-10T24:00:00-0000',
+        '2026-12-10T08:00:00-0000 ',
+        '2026-12-10T08:00:00-0000&override=true',
+        '{startEdit}',
+      ].map((value) => ({ ...put, body: json, query: { startEdit: value } })),
+      // On no other call: not a template's update, a create or a control.
+      {
+        method: 'PUT' as const,
+        path: `/api/codeTemplates/${CH}`,
+        body: { kind: 'code-template-xml' as const, text: '<codeTemplate/>' },
+        query: { startEdit },
+      },
+      { method: 'POST' as const, path: '/api/channels', body: json, query: { startEdit } },
+      { method: 'POST' as const, path: `/api/channels/${CH}/_deploy`, query: { startEdit } },
       // Not without a body, not as JSON, not for an id that is not a UUID, not as POST or DELETE.
       put,
       {

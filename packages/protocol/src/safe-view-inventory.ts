@@ -415,6 +415,8 @@ const LISTED: Readonly<Record<string, Listed>> = {
       'sections.flowMap.basisNote',
       'sections.flowMap.engines[].engineId',
       'sections.flowMap.hipaa[]',
+      // Fivo's own constant (FLOW_MAP_CODE_ROUTING_NOTE), as it was when the pack was made.
+      'sections.flowMap.note',
       'sections.inventory.basisNote',
       'sections.inventory.hipaa[]',
       'sections.retention.basisNote',
@@ -493,7 +495,6 @@ const LISTED: Readonly<Record<string, Listed>> = {
       'list.rows[].from',
       'list.rows[].title',
       'list.rows[].to',
-      'sections.flowMap.note',
     ],
     zone: ['document.period.timeZone'],
     product: ['list.rows[].product'],
@@ -1200,6 +1201,8 @@ const LISTED: Readonly<Record<string, Listed>> = {
       'links[].to.transport',
       'nextCursor',
       'noIdColumn[].channelRowId',
+      // flowMapCodeNote: Fivo's own sentences and counts.
+      'note',
       'related[].members[].channelRowId',
       'related[].scheme',
       'unknown[].channelRowId',
@@ -1226,7 +1229,7 @@ const LISTED: Readonly<Record<string, Listed>> = {
       'unknown[].connectorId',
       'unknown[].target',
     ],
-    text: ['links[].place', 'links[].tables[].database', 'note', 'related[].place'],
+    text: ['links[].place', 'links[].tables[].database', 'related[].place'],
     // M35 O2: a table as the name of the database it is in.
     host: ['links[].tables[].table', 'related[].table'],
   },
@@ -1375,6 +1378,8 @@ const LISTED: Readonly<Record<string, Listed>> = {
       'engines[].nodes[].ownerId',
       'engines[].nodes[].scheme',
       'nextCursor',
+      // flowMapCodeNote: Fivo's own sentences and counts.
+      'note',
       'plaintextPhiExits[].basis',
       'plaintextPhiExits[].channelRowId',
       'plaintextPhiExits[].engineId',
@@ -1386,7 +1391,7 @@ const LISTED: Readonly<Record<string, Listed>> = {
       'plaintextPhiExits[].connectorId',
     ],
     host: ['engines[].nodes[].host'],
-    text: ['engines[].edges[].from', 'engines[].edges[].to', 'note', 'plaintextPhiExits[].to'],
+    text: ['engines[].edges[].from', 'engines[].edges[].to', 'plaintextPhiExits[].to'],
     name: ['engines[].nodes[].name'],
   },
   // M29 C3a. `alias` is the agent's own word, held to a form by the schema; `summary` is one constant sentence.

@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { makeSelfSignedCertificate } from './self-signed';
 import { definitionXmlToJson } from '../../src/reads/definition-xml';
 import { definitionXmlOf } from './definition-xml';
+import { channelPut, storedTimeOf, withTime } from './engine-time-rule';
 
 /**
  * M20: the body of a definition write as the engine reads it: XML (what the gateway sends) or
@@ -63,9 +64,13 @@ export class FakeEngine {
   readonly definitionBytes = new Map<string, Buffer>();
   /**
    * M10 AC6a: channel definitions for `GET` and `PUT /api/channels/{id}` (made up). Without an
-   * entry the channel has no definition (404), as before.
+   * entry the channel has no definition (404), as before. `time`: the last modified time the
+   * engine holds, null for a channel without one; left out, the body's own, or one long ago.
    */
-  readonly definitions = new Map<string, { revision: number; body: Record<string, unknown> }>();
+  readonly definitions = new Map<
+    string,
+    { revision: number; body: Record<string, unknown>; time?: number | null }
+  >();
   /** M10 AC6b2a: code templates for `GET` and `PUT /api/codeTemplates/{id}` (made up). */
   readonly templates = new Map<string, { revision: number; body: Record<string, unknown> }>();
   /**
@@ -75,6 +80,10 @@ export class FakeEngine {
   readonly settings = new Map<string, unknown>();
   /** Every PUT of a definition: its raw query string and body. */
   readonly puts: { path: string; query: string; contentType: string; body: string }[] = [];
+  #timeOf(held: { body: Record<string, unknown>; time?: number | null } | undefined) {
+    if (held === undefined) return null;
+    return held.time === undefined ? (storedTimeOf(held.body) ?? 1_700_000_000_000) : held.time;
+  }
   /** Someone edits the channel right after each read of its definition (revision + 1). */
   editAfterRead = false;
   /**
@@ -541,8 +550,16 @@ export class FakeEngine {
         return json(404, { status: '404' });
       }
       if (method === 'GET') {
-        const answer = { [kind]: { ...held.body, id: channelId, revision: held.revision } };
-        if (this.editAfterRead) held.revision++;
+        const shown =
+          kind === 'channel'
+            ? withTime(held.body, this.#timeOf(this.definitions.get(channelId)))
+            : held.body;
+        const answer = { [kind]: { ...shown, id: channelId, revision: held.revision } };
+        if (this.editAfterRead) {
+          held.revision++;
+          const edited = this.definitions.get(channelId);
+          if (kind === 'channel' && edited !== undefined) edited.time = Date.now();
+        }
         // M20: as the engine, by the Accept header. A channel is asked for as XML.
         if (request.headers.accept === 'application/xml') {
           response.writeHead(200, { 'Content-Type': 'application/xml' });
@@ -558,7 +575,6 @@ export class FakeEngine {
         body,
       });
       if (this.putStatus !== undefined) return json(this.putStatus, { status: 'made-up' });
-      // As Mirth 4.5.2 without `override`: a stale revision is not written; the answer is false.
       let sent: Record<string, ({ revision?: unknown } & Record<string, unknown>) | undefined>;
       try {
         sent = sentDefinition(
@@ -568,12 +584,27 @@ export class FakeEngine {
       } catch {
         return json(400, { status: '400' });
       }
-      const override = url.searchParams.get('override') === 'true';
-      if (!override && sent[kind]?.revision !== held.revision) return json(200, { boolean: false });
       const rest: Record<string, unknown> = { ...(sent[kind] ?? {}) };
-      delete rest.id;
-      delete rest.revision;
-      store.set(channelId, { revision: held.revision + 1, body: rest });
+      if (kind === 'channel') {
+        // As both engines: by the time of the last change, never by the revision.
+        const holds = withTime(held.body, this.#timeOf(this.definitions.get(channelId)));
+        const end = channelPut(holds, rest, url.searchParams);
+        if (end === 'refused') return json(200, { boolean: false });
+        delete rest.id;
+        delete rest.revision;
+        this.definitions.set(channelId, {
+          revision: held.revision + (end === 'taken' ? 1 : 0),
+          body: rest,
+          time: storedTimeOf(rest),
+        });
+      } else {
+        // A template: a stale revision is not written without `override`; the answer is false.
+        const override = url.searchParams.get('override') === 'true';
+        if (!override && rest.revision !== held.revision) return json(200, { boolean: false });
+        delete rest.id;
+        delete rest.revision;
+        store.set(channelId, { revision: held.revision + 1, body: rest });
+      }
       if (this.dropPutAnswer) return void request.socket.destroy();
       return json(200, { boolean: true });
     }

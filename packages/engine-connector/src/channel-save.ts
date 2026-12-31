@@ -16,8 +16,9 @@
  *    `mask_without_source`, before any write. The real values never leave this function
  *    but in the one PUT to the engine: they are not returned, thrown or logged.
  * 3. `PUT /api/channels/{id}` as XML in UTF-8 through `sendDefinition` (M20: a JSON body is
- *    stored with every character outside ASCII as `?` on a windows-1252 JVM), with no query
- *    (never `override`), once, never retried; then one more GET, as XML, compared with what
+ *    stored with every character outside ASCII as `?` on a windows-1252 JVM), with the
+ *    one query `startEdit` (writes/channel-guard.ts; never `override`), once, never retried;
+ *    then one more GET, as XML, compared with what
  *    was sent (`storedDiffers`): another definition ends `stored_differs`, a read that fails
  *    `save_unverified`. Neither is ever answered as saved, and nothing is written again.
  *
@@ -66,6 +67,8 @@ import { channelSecretValues } from './reads/secret-keys';
 import { isObj, str } from './reads/mirth-json';
 import { ReadError } from './reads/run';
 import type { ReadTransport } from './reads/run';
+import { guardedRead, nothingWritten } from './writes/channel-guard';
+import type { ChannelNotTaken } from './writes/channel-guard';
 import {
   DefinitionWriteError,
   definitionWriteXml,
@@ -759,6 +762,8 @@ export interface ChannelSaveAnswer {
   revisionAfter: number | null;
   /** How many values were put back from the engine's definition. */
   restored: number;
+  /** As `RollbackAnswer.notTaken` (rollback.ts): nothing was written, and the true reason. */
+  notTaken?: ChannelNotTaken;
 }
 
 /** Mirth answers the update with a boolean: `{"boolean":true}` as JSON, or bare. */
@@ -839,7 +844,7 @@ export async function runChannelSave(
       throw error;
     }
   };
-  const current = await read();
+  const { current, guard } = await guardedRead(transport, read, expectedRevision);
   if (current.revision === null) throw new ChannelSaveError('bad_answer');
   const revision = current.revision;
   // Edited on the engine since the person read it: nothing is overwritten.
@@ -884,12 +889,14 @@ export async function runChannelSave(
   }
 
   // M20: as XML in UTF-8 through the one write helper (writes/definition-write.ts), with the
-  // revision just read. No query: `override` and `startEdit` are never sent. Once, never
-  // retried. What cannot be written as XML is refused here, before anything is sent.
+  // revision just read. The one query, `startEdit`, names the time of the last change that was
+  // read (writes/channel-guard.ts); `override` is never sent. Once, never retried. What cannot
+  // be written as XML is refused here, before anything is sent.
   const response = await sendDefinition(transport, { call: 'update-channel', id }, text, {
     maxBytes: limits.maxDefinitionBytes,
     revision,
     modifiedAt: transport.now(),
+    startEdit: guard.startEdit,
   }).catch((error: unknown) => {
     if (error instanceof DefinitionWriteError) throw new ChannelSaveError(writeCode(error.code));
     // Sent, and no answer came: the engine may have taken it. Never sent again.
@@ -900,12 +907,22 @@ export async function runChannelSave(
     return { updated: false, revision, revisionAfter: null, restored: restoredCount };
   }
   if (response.status === 404) throw new ChannelSaveError('not_found');
-  if (response.status >= 500) throw new ChannelSaveError('save_unverified');
+  const refused = {
+    updated: false,
+    revision,
+    revisionAfter: null,
+    restored: restoredCount,
+    ...(guard.refusal === undefined ? {} : { notTaken: guard.refusal }),
+  };
+  if (response.status >= 500) {
+    if (await nothingWritten(guard, current, read)) return refused;
+    throw new ChannelSaveError('save_unverified');
+  }
   if (response.status !== 200) throw new ChannelSaveError('engine_error');
   const updated = updatedOf(response.body);
   // An answer that is not understood says nothing about what the engine did.
   if (updated === undefined) throw new ChannelSaveError('save_unverified');
-  if (!updated) return { updated: false, revision, revisionAfter: null, restored: restoredCount };
+  if (!updated) return refused;
   // M20: the engine took it; what it holds now must be what was sent (a windows-1252 JVM, a
   // definition the engine rewrites). Read once, never written again. Never "saved" unless
   // the read shows exactly what was sent.

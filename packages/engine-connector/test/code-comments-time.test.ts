@@ -18,3 +18,43 @@ describe('comments on one long line', () => {
     expect(ended('a /* x */ b')).toBe(false);
   });
 });
+
+// A `/` where a value is wanted may start a regular expression. Its end was looked for up to the
+// end of the line again for each of them: 280 KB of `(/[` held the hub for 14 to 21 s.
+describe('regular expressions that do not end, on one long line', () => {
+  const SIZE = 280 * 1024;
+  const fill = (unit: string, end = ''): string =>
+    unit.repeat(Math.floor((SIZE - end.length) / unit.length)) + end;
+
+  // Far above what they take (well under 0.1 s), far below what they took.
+  it.each([
+    ['(/[', fill('(/[')],
+    ['=/[', fill('=/[')],
+    ['return /[', fill('return /[')],
+    ['/=[', fill('/=[')],
+    ['}/[', fill('}/[')],
+    ['(/[ and a line end behind a backslash', fill('(/[\\\n')],
+    ['(/[ with an end on the last characters', fill('(/[', ']/')],
+    ['[[hidden: without an end', fill('[[hidden:')],
+  ])('280 KB of %s', (_name, code) => {
+    expect(code.length).toBeGreaterThan(SIZE - 16);
+    for (const options of [{}, { strict: true }]) {
+      const start = performance.now();
+      lex(code, options);
+      expect(performance.now() - start).toBeLessThan(2_000);
+    }
+  });
+
+  it('a search that meets an earlier one ends where that one ended, by its own state', () => {
+    const texts = (code: string) => lex(code).toks.map((tok) => tok.v);
+    // The first search ends in a `[...]` that stays open; the second is outside it and ends.
+    expect(texts('(/[(/a/')).toEqual(['(', '/', '[', '(', '']);
+    expect(texts('(/[(/[(/a/g)')).toEqual(['(', '/', '[', '(', '/', '[', '(', '', ')']);
+    // The control: none of them ends on its line.
+    expect(texts('(/[(/a\n/')).toEqual(['(', '/', '[', '(', '/', 'a', '/']);
+    // How far the script reader looked ahead in vain is counted as before: 5 + 2.
+    const code = '(/[(/a';
+    expect(lex(code, { strict: true, maxLookahead: 7 }).toks).toHaveLength(6);
+    expect(lex(code, { strict: true, maxLookahead: 6 }).toks).toHaveLength(4);
+  });
+});

@@ -140,11 +140,34 @@ export type RollbackArgs = z.infer<typeof rollbackArgsSchema>;
 /**
  * The channel changed: its revision is no longer the one of the backup made just before the
  * rollback (nothing is sent), or the engine did not take the definition because the channel
- * changed between the gateway's read of its revision and the update (Fivo never sets Mirth's
+ * changed between the gateway's read of it and the update (Fivo never sets Mirth's
  * `override`).
  */
 export const ROLLBACK_CONFLICT = 'revision_conflict';
 export const ROLLBACK_CONFLICT_SENTENCE = 'the channel changed while rolling back; try again';
+
+/**
+ * M35: the engine did not take a channel's definition, and not because somebody changed the
+ * channel: the engine compares only times (engine-connector writes/channel-guard.ts), and for
+ * this channel its answer says nothing. Nothing was written. From a gateway with this repair;
+ * an older one answers `revision_conflict` for the same refusal. The way out in the first
+ * sentence is the one write such an engine takes: the very definition it holds.
+ */
+export const CHANGE_TIME_MISSING = 'change_time_missing';
+export const CHANGE_TIME_MISSING_SENTENCE =
+  'Nothing was written. The engine keeps no time of the last change for this channel, so Fivo ' +
+  'cannot make sure that nobody changes it at the same moment. Back the channel up and roll it ' +
+  'back to that new backup: this changes nothing in it and gives it a time. Then try again.';
+export const CHANGE_TIME_AHEAD = 'change_time_ahead';
+export const CHANGE_TIME_AHEAD_SENTENCE =
+  'Nothing was written. The channel’s last change has a time ahead of the engine’s own clock, ' +
+  'so Fivo cannot make sure that nobody changes it at the same moment. Check the clocks of the ' +
+  'engine and of the computer it was changed from; try again once that time has passed.';
+/** Every end of a channel write that says why the engine could not be asked. */
+export const CHANGE_TIME_SENTENCES: Readonly<Record<string, string>> = {
+  [CHANGE_TIME_MISSING]: CHANGE_TIME_MISSING_SENTENCE,
+  [CHANGE_TIME_AHEAD]: CHANGE_TIME_AHEAD_SENTENCE,
+};
 
 /**
  * M20 U8a: a person's rollback of an engine's global scripts or configuration map from a
@@ -204,6 +227,8 @@ export const ROLLBACK_FAILURE_CODES = [
   'bad_answer',
   'answer_too_large',
   'bad_definition',
+  CHANGE_TIME_MISSING,
+  CHANGE_TIME_AHEAD,
   ROLLBACK_CONFLICT,
 ] as const;
 export type RollbackFailureCode = (typeof ROLLBACK_FAILURE_CODES)[number];

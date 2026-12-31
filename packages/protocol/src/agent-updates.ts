@@ -17,7 +17,13 @@
  */
 import { z } from 'zod';
 import { tlsPayloadSchema } from './certificate-assignment';
-import { BACKUP_LIMITS, ROLLBACK_CONFLICT, rollbackArgsSchema } from './engine-backups';
+import {
+  BACKUP_LIMITS,
+  CHANGE_TIME_AHEAD,
+  CHANGE_TIME_MISSING,
+  ROLLBACK_CONFLICT,
+  rollbackArgsSchema,
+} from './engine-backups';
 import { CHANNEL_SCRIPTS } from './engine-reads';
 
 export const UPDATE_TOOLS = [
@@ -344,5 +350,7 @@ export const UPDATE_FAILURE_CODES = [
   'masked_code',
   // M30 L2 (change-check.ts CHANGE_CHECK_DIFFERS).
   'change_check_differs',
+  CHANGE_TIME_MISSING,
+  CHANGE_TIME_AHEAD,
   UPDATE_CONFLICT,
 ] as const;

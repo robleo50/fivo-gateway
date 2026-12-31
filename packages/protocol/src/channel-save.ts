@@ -19,7 +19,7 @@
  * as the other: the two schemas are strict.
  */
 import { z } from 'zod';
-import { BACKUP_LIMITS } from './engine-backups';
+import { BACKUP_LIMITS, CHANGE_TIME_AHEAD, CHANGE_TIME_MISSING } from './engine-backups';
 
 /** The command a save is: the tool of `fivo_update_channel`, issued by a person. */
 export const CHANNEL_SAVE_TOOL = 'channel.update';
@@ -143,6 +143,8 @@ export const CHANNEL_SAVE_FAILURE_CODES = [
   FORBIDDEN_CHARACTER,
   STORED_DIFFERS,
   SAVE_UNVERIFIED,
+  CHANGE_TIME_MISSING,
+  CHANGE_TIME_AHEAD,
   'bad_definition',
   'definition_too_large',
   'not_found',

@@ -143,6 +143,48 @@ export function lex(code: string, options: LexOptions = {}): { toks: Tok[]; bad:
   const maxLookahead = options.maxLookahead ?? Number.POSITIVE_INFINITY;
   let lookahead = 0;
   const strict = options.strict === true;
+  /** The next `]]` at or after the last mark's start; -1: none is left, -2: not looked for yet. */
+  let markEnd = -2;
+  /**
+   * For each place, outside and inside a `[...]`: the search for the end of a regular expression
+   * that passed it (from 1), and where each search stopped. Two searches that meet go on alike,
+   * so a later one stops there: many `(/[` on one long line stay cheap. A search that found its
+   * end leaves marks only on text that is then behind the reader.
+   */
+  let passed: Int32Array | undefined;
+  const stops: number[] = [0];
+  /** The `/` that ends a regular expression from `from`, or where its line ends without one. */
+  const regexEnd = (from: number): { found: boolean; at: number } => {
+    passed ??= new Int32Array(2 * n);
+    const search = stops.length;
+    let j = from + 1;
+    let inClass = false;
+    let found = false;
+    while (j < n) {
+      const place = 2 * j + (inClass ? 1 : 0);
+      const met = passed[place] as number;
+      if (met > 0) {
+        j = stops[met] as number;
+        break;
+      }
+      passed[place] = search;
+      const d = code.charCodeAt(j);
+      if (strict ? isLineEnd(d) : d === 10 || d === 13) break;
+      if (d === 92) {
+        j += 2;
+        continue;
+      }
+      if (d === 91) inClass = true;
+      else if (d === 93) inClass = false;
+      else if (d === 47 && !inClass) {
+        found = true;
+        break;
+      }
+      j += 1;
+    }
+    stops.push(j);
+    return { found, at: j };
+  };
   /** Only spaces so far on this line: `-->` is then a comment to its end. */
   let clean = true;
   /** For each open bracket: whether it is the condition of an `if` or a loop. */
@@ -328,7 +370,8 @@ export function lex(code: string, options: LexOptions = {}): { toks: Tok[]; bad:
     }
     // Hidden text outside a literal: a number, an identifier or a whole line the filter hid.
     if (c === 91 && code.startsWith(HIDDEN_PREFIX, i)) {
-      const end = code.indexOf(']]', i);
+      if (markEnd !== -1 && markEnd < i) markEnd = code.indexOf(']]', i);
+      const end = markEnd;
       lookahead += end < 0 ? n - i : end - i;
       if (lookahead > maxLookahead) return { toks, bad: true };
       if (end > 0 && end - i <= 32) {
@@ -452,31 +495,15 @@ export function lex(code: string, options: LexOptions = {}): { toks: Tok[]; bad:
         // `{...} / 2` or a block and then a regular expression: only a parser can tell.
         if (strict && last?.t === 'p' && last.v === '}') bad = true;
         // A regular expression that ends on its line; otherwise a plain `/`.
-        let j = i + 1;
-        let inClass = false;
-        let end = -1;
-        while (j < n) {
-          const d = code.charCodeAt(j);
-          if (strict ? isLineEnd(d) : d === 10 || d === 13) break;
-          if (d === 92) {
-            j += 2;
-            continue;
-          }
-          if (d === 91) inClass = true;
-          else if (d === 93) inClass = false;
-          else if (d === 47 && !inClass) {
-            end = j;
-            break;
-          }
-          j += 1;
-        }
+        const { found, at } = regexEnd(i);
+        const end = found ? at : -1;
         if (strict && (end < 0 || DROPPED.test(code.slice(i, end)))) bad = true;
         if (end < 0) {
-          lookahead += j - i;
+          lookahead += at - i;
           if (lookahead > maxLookahead) return { toks, bad: true };
         }
         if (end > 0) {
-          j = end + 1;
+          let j = end + 1;
           while (j < n && isIdPart(code.charCodeAt(j))) j += 1;
           push('str', '');
           if (strict) (toks.at(-1) as Tok).regex = true;

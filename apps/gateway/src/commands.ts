@@ -48,6 +48,7 @@ import {
   channelSaveArgsSchema,
   CODE_TEMPLATE_ROLLBACK_TOOL,
   codeTemplateRollbackArgsSchema,
+  CHANGE_TIME_SENTENCES,
   REVISION_MOVED,
   SECRET_DESTINATION_CHANGED,
   SECRET_ROUTE_MAX_CONNECTORS,
@@ -575,11 +576,12 @@ export class CommandRunner {
 
   /**
    * A person's rollback (M10 AC6a; D-81, D-86): the channel's current revision is read, written
-   * into the stored definition, and the definition is PUT once with no query (never
-   * `override`), never retried. A channel whose revision is not the one of the backup made
+   * into the stored definition, and the definition is PUT once with the time of the change that
+   * was read (`startEdit`; never `override`), never retried. A channel whose revision is not the one of the backup made
    * just before the rollback (`expected_revision`, M10 AC6b1) gets no PUT at all; that, and an
    * engine that did not take the definition (the channel changed in between), end `failed
-   * revision_conflict`. The definition is in the signed frame only: it
+   * revision_conflict`. M35: a channel whose stored time says nothing about that ends `failed
+   * change_time_missing` or `change_time_ahead`. The definition is in the signed frame only: it
    * is never logged, never in a result, never on disk.
    */
   async #rollback(
@@ -594,9 +596,9 @@ export class CommandRunner {
     if (this.#cancelled.has(command.id)) return { status: 'cancelled' };
     // Commands that change an engine never run late.
     if (command.deadline <= hubNow()) return { status: 'refused', reason: 'deadline_passed' };
-    let updated: boolean;
+    let answer;
     try {
-      ({ updated } = await runChannelRollback(
+      answer = await runChannelRollback(
         session,
         args.data.channel_id,
         args.data.definition,
@@ -604,7 +606,7 @@ export class CommandRunner {
         // M10 AC6b1: the revision of the backup made just before. Another revision on the
         // engine: nothing is sent, and the answer below is `failed revision_conflict`.
         args.data.expected_revision,
-      ));
+      );
     } catch (error) {
       // A fixed code only: an error here could otherwise carry engine text.
       const code = error instanceof RollbackError ? error.code : 'engine_error';
@@ -615,13 +617,14 @@ export class CommandRunner {
     } finally {
       this.#deps.afterControl(engineId);
     }
-    if (!updated) {
+    if (!answer.updated) {
+      const code = answer.notTaken ?? ROLLBACK_CONFLICT;
       log.warn('rollback.failed', {
         command_id: command.id,
-        code: ROLLBACK_CONFLICT,
-        message: ROLLBACK_CONFLICT_SENTENCE,
+        code,
+        message: CHANGE_TIME_SENTENCES[code] ?? ROLLBACK_CONFLICT_SENTENCE,
       });
-      return { status: 'failed', reason: ROLLBACK_CONFLICT };
+      return { status: 'failed', reason: code };
     }
     return { status: 'ok' };
   }
@@ -630,9 +633,9 @@ export class CommandRunner {
    * An agent's update (M10 AC6b2a): the definition the hub built from the backup made just
    * before and the agent's code edits. The engine-side path is the rollback's, through the
    * same runner: the current revision is read, another one than the backup's
-   * (`expected_revision`) gets no PUT at all, and the PUT is sent once with no query (never
-   * `override`), never retried. That, and an engine that did not take the definition, end
-   * `failed revision_conflict`. The definition is in the signed frame only: it is never
+   * (`expected_revision`) gets no PUT at all, and the PUT is sent once (never `override`),
+   * never retried. That, and an engine that did not take the definition, end `failed
+   * revision_conflict`, or the rollback's two other reasons. The definition is in the signed frame only: it is never
    * logged, never in a result, never on disk.
    *
    * M20 U8b: also a person's save of a code template and their rollback of one: the same
@@ -675,15 +678,15 @@ export class CommandRunner {
     if (this.#cancelled.has(command.id)) return { status: 'cancelled' };
     // Commands that change an engine never run late.
     if (command.deadline <= hubNow()) return { status: 'refused', reason: 'deadline_passed' };
-    let updated: boolean;
+    let answer;
     try {
-      ({ updated } = await runDefinitionUpdate(
+      answer = await runDefinitionUpdate(
         session,
         target,
         definition,
         { maxDefinitionBytes: BACKUP_LIMITS.maxDefinitionBytes },
         expectedRevision,
-      ));
+      );
     } catch (error) {
       // A fixed code only: an error here could otherwise carry engine text.
       const code = error instanceof RollbackError ? error.code : 'engine_error';
@@ -692,13 +695,14 @@ export class CommandRunner {
     } finally {
       this.#deps.afterControl(engineId);
     }
-    if (!updated) {
+    if (!answer.updated) {
+      const code = answer.notTaken ?? UPDATE_CONFLICT;
       log.warn('update.failed', {
         command_id: command.id,
-        code: UPDATE_CONFLICT,
-        message: UPDATE_CONFLICT_SENTENCE,
+        code,
+        message: CHANGE_TIME_SENTENCES[code] ?? UPDATE_CONFLICT_SENTENCE,
       });
-      return { status: 'failed', reason: UPDATE_CONFLICT };
+      return { status: 'failed', reason: code };
     }
     return { status: 'ok' };
   }
@@ -709,8 +713,8 @@ export class CommandRunner {
    * engine's current definition is read here; another revision than the one the person edited
    * ends `failed revision_moved` and nothing is sent; every value that still holds the mask
    * word is put back from the engine's definition; a mask word with no source ends
-   * `failed mask_without_source` before any write. The PUT is sent once, with no query (never
-   * `override`), never retried. Neither definition is logged, put in a result or on disk:
+   * `failed mask_without_source` before any write. The PUT is sent once, with `startEdit`
+   * only (never `override`), never retried. Neither definition is logged, put in a result or on disk:
    * the result carries the two revisions and a count.
    */
   async #save(
@@ -754,8 +758,9 @@ export class CommandRunner {
       this.#deps.afterControl(engineId);
     }
     if (!answer.updated) {
-      log.warn('save.failed', { command_id: command.id, code: REVISION_MOVED });
-      return { status: 'failed', reason: REVISION_MOVED };
+      const code = answer.notTaken ?? REVISION_MOVED;
+      log.warn('save.failed', { command_id: command.id, code });
+      return { status: 'failed', reason: code };
     }
     return {
       status: 'ok',

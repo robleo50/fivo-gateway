@@ -174,8 +174,11 @@ export const CERT_ASSIGN_ANSWER_CODES = [
   'store_changed',
   /** The built definition differs in more than the connector's TLS settings: nothing sent. */
   'build_failed',
-  /** The engine's revision moved before the PUT: nothing was sent. */
+  /** The channel changed before the PUT, or between the read and it: nothing was written. */
   'revision_moved',
+  /** M35: nobody is known to have changed it (engine-backups.ts CHANGE_TIME_MISSING). */
+  'change_time_missing',
+  'change_time_ahead',
   // After the write: the code of the step that failed.
   'write_failed',
   'readback_failed',

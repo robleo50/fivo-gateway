@@ -213,7 +213,13 @@ describe.each(['4.0.1', '4.5.2'])('the JSON round trip of a save, Mirth %s', (ve
   ])(
     'an engine’s error answer %i that quotes the definition reaches no error',
     async (status, code) => {
-      const held = JSON.stringify(fixture);
+      // With a stored time: a 5xx then leaves it open what the engine did (channel-guard.ts).
+      const held = JSON.stringify({
+        channel: {
+          ...fixture.channel,
+          exportData: { metadata: { enabled: true, lastModified: { time: 1, timezone: 'UTC' } } },
+        },
+      });
       const error = await runChannelSave(
         {
           async call(spec: RequestSpec) {

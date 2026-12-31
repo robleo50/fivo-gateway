@@ -19,6 +19,17 @@ import { definitionXmlOf } from '../../../packages/engine-connector/test/helpers
 const sentJson = (body: string): unknown => JSON.parse(definitionXmlToJson(body, 16_000_000));
 /** A definition in JSON form as a read of the engine's own XML of it gives it back. */
 const asRead = (value: unknown): unknown => sentJson(definitionXmlOf(value));
+/** M35: what a definition without metadata gets when it is written: a time, by the engine's clock. */
+const STAMPED = {
+  metadata: {
+    enabled: true,
+    lastModified: { time: expect.any(Number) as number, timezone: 'UTC' },
+  },
+};
+const stamped = (value: { channel: Record<string, unknown> }) => {
+  const { channel } = asRead(value) as { channel: Record<string, unknown> };
+  return { channel: { ...channel, exportData: STAMPED } };
+};
 import { AI_CHANNEL_CHANGE_TOOLS, fromBase64Url, sealCredentials } from '@fivo/protocol';
 import { generateSigningKeyPair } from '@fivo/protocol/signing';
 import { FakeEngine } from '../../../packages/engine-connector/test/helpers/fake-engine';
@@ -30,6 +41,8 @@ import { DiskQueue } from '../src/queue';
 import { FILES, StateDir } from '../src/state';
 import { FakeHub, TEST_HEARTBEAT_MS } from './helpers/fake-hub';
 
+/** The fake engine's stored time of a channel nobody gave one, as the PUT names it. */
+const START_EDIT = '?startEdit=2023-11-14T22%3A13%3A20-0000';
 const A = '11111111-2222-4333-8444-555555555555';
 const B = '99999999-2222-4333-8444-555555555555';
 const NAMES = { [A]: 'Made-up Clinic Alpha Inbound', [B]: 'Made-up Clinic Beta Outbound' };
@@ -658,7 +671,7 @@ describe('a person’s rollback and backup (M10 AC6a)', () => {
     });
   const result = (id: string) => hub.waitFor('result', (r) => r.command_id === id);
 
-  it('the rollback PUT carries the engine’s current revision and no query', async () => {
+  it('the rollback PUT carries the engine’s current revision and the time that was read', async () => {
     await running();
     engine.definitions.set(A, { revision: 12, body: { name: NAMES[A], description: 'edited' } });
     // The stored backup is of revision 3; the engine is at 12 now.
@@ -669,13 +682,13 @@ describe('a person’s rollback and backup (M10 AC6a)', () => {
     expect(engine.puts).toHaveLength(1);
     const put = engine.puts[0]!;
     expect(put.path).toBe(`/api/channels/${A}`);
-    expect(put.query).toBe('');
+    expect(put.query).toBe(START_EDIT);
     // M20: the definition goes out as XML.
     expect(put.contentType).toBe('application/xml');
     const sent = sentJson(put.body) as { channel: Record<string, unknown> };
     expect(sent.channel.revision).toBe(12);
-    // The rest is the stored definition, untouched.
-    expect(sent).toEqual(asRead({ channel: { ...JSON.parse(stored(3)).channel, revision: 12 } }));
+    // The rest is the stored definition, untouched but for the time of this write.
+    expect(sent).toEqual(stamped({ channel: { ...JSON.parse(stored(3)).channel, revision: 12 } }));
     expect(engine.definitions.get(A)).toMatchObject({
       revision: 13,
       body: { description: 'as it was' },
@@ -692,6 +705,28 @@ describe('a person’s rollback and backup (M10 AC6a)', () => {
     expect(disk()).not.toContain('as it was');
   });
 
+  it('a channel without a stored time: nothing written, the true reason, one PUT (M35)', async () => {
+    await running();
+    const held = { name: NAMES[A], description: 'edited' };
+    for (const [time, code] of [
+      [null, 'change_time_missing'],
+      [Date.now() + 600_000, 'change_time_ahead'],
+    ] as const) {
+      engine.definitions.set(A, { revision: 5, body: { ...held }, time });
+      const from = engine.puts.length;
+      const id = rollback(stored(3));
+      expect(await result(id)).toMatchObject({ status: 'failed', reason: code });
+      expect(engine.puts.slice(from).map((put) => put.query)).toEqual([
+        '?startEdit=1970-01-01T00%3A00%3A00-0000',
+      ]);
+      expect(engine.definitions.get(A)).toMatchObject({
+        revision: 5,
+        body: { description: 'edited' },
+      });
+      await until(() => disk().includes(`"code":"${code}"`));
+    }
+  });
+
   it('a conflict ends failed with reason revision_conflict and the one sentence', async () => {
     await running();
     engine.definitions.set(A, { revision: 5, body: { name: NAMES[A], description: 'edited' } });
@@ -706,7 +741,7 @@ describe('a person’s rollback and backup (M10 AC6a)', () => {
     });
     // Sent once, with the revision that was read, never retried, never with override.
     expect(engine.puts).toHaveLength(1);
-    expect(engine.puts[0]!.query).toBe('');
+    expect(engine.puts[0]!.query).toBe(START_EDIT);
     expect(
       (sentJson(engine.puts[0]!.body) as { channel: { revision: number } }).channel,
     ).toMatchObject({ revision: 5 });
@@ -1355,7 +1390,7 @@ describe('an agent\u2019s update of a channel\u2019s code and of a code template
     expect(engine.puts).toEqual([]);
   });
 
-  it('runs each through the rollback\u2019s path: revision read, one PUT, no query', async () => {
+  it('runs each through the rollback\u2019s path: revision read, one PUT', async () => {
     await running();
     seed();
     await level('change');
@@ -1370,7 +1405,10 @@ describe('an agent\u2019s update of a channel\u2019s code and of a code template
         puts.map((p) => p.path),
         tool,
       ).toEqual([path]);
-      expect(puts[0], tool).toMatchObject({ query: '', contentType: 'application/xml' });
+      expect(puts[0], tool).toMatchObject({
+        query: tool === 'channel.update' ? START_EDIT : '',
+        contentType: 'application/xml',
+      });
       expect(JSON.stringify(answer)).not.toContain('// new');
     }
     expect(engine.definitions.get(A)).toMatchObject({ revision: 4 });
@@ -1474,7 +1512,7 @@ describe('a person’s save of a channel from the editor (M20 U5a)', () => {
     // M20: as XML, through the one write helper.
     expect(engine.puts[0]).toMatchObject({
       path: `/api/channels/${A}`,
-      query: '',
+      query: START_EDIT,
       contentType: expect.stringContaining('application/xml'),
     });
     const put = sentJson(engine.puts[0]!.body) as {
@@ -1661,7 +1699,7 @@ describe('an agent\u2019s import of a new channel (M10 AC6b2b)', () => {
         path: '/api/channels',
         query: '',
         contentType: 'application/xml',
-        body: asRead(JSON.parse(definitionOf(NEW))),
+        body: stamped(JSON.parse(definitionOf(NEW))),
       },
     ]);
     const calls = engine.requests

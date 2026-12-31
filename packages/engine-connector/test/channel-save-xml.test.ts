@@ -87,7 +87,7 @@ describe.each(['4.0.1', '4.5.2'])('a save as XML, Mirth %s', (version) => {
   const raw = load(version);
   const revision = raw.channel.revision as number;
 
-  it('reads, writes once as XML with no query, reads back; never a JSON body', async () => {
+  it('reads, writes once as XML with only startEdit, reads back; never a JSON body', async () => {
     const edited = read(raw);
     edited.channel.description = 'Made-up description';
     const fake = xmlEngine(raw);
@@ -98,7 +98,7 @@ describe.each(['4.0.1', '4.5.2'])('a save as XML, Mirth %s', (version) => {
       'PUT channel-xml',
       'GET',
     ]);
-    expect(fake.calls[1]).not.toHaveProperty('query');
+    expect(Object.keys(fake.calls[1]?.query ?? {})).toEqual(['startEdit']);
     expect(fake.calls[1]?.body?.text.startsWith('<channel')).toBe(true);
     expect(fake.xml).not.toContain(DEFINITION_MASK);
   });

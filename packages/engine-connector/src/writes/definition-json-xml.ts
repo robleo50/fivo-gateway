@@ -302,6 +302,19 @@ function setChild(node: ObjectNode, name: string, value: Node): void {
   else node.entries[at] = [name, value];
 }
 
+/** The child object of this name; made with `entries` when there is none. */
+function ensureChild(
+  node: ObjectNode,
+  name: string,
+  entries: ObjectNode['entries'] = [],
+): ObjectNode {
+  const held = childOf(node, name);
+  if (held !== undefined) return held;
+  const made: ObjectNode = { kind: 'object', entries };
+  setChild(node, name, made);
+  return made;
+}
+
 export interface DefinitionJsonOptions {
   /** The root elements the definition may have. Not given: any one root. */
   roots?: readonly string[];
@@ -314,7 +327,9 @@ export interface DefinitionJsonOptions {
   revision?: number;
   /**
    * A channel: written as `exportData.metadata.lastModified` (milliseconds), in place of the
-   * one the text holds. Only where the definition has that metadata.
+   * one the text holds. A definition without that metadata gets it, enabled: the engine stores
+   * just that for one without, but then with no time, and every later write is refused
+   * (channel-guard.ts).
    */
   modifiedAt?: number;
 }
@@ -355,16 +370,17 @@ export function definitionJsonToXml(
   }
   if (modifiedAt !== undefined) {
     if (!Number.isSafeInteger(modifiedAt) || modifiedAt < 0) return bad();
-    const metadata = childOf(childOf(content, 'exportData'), 'metadata');
-    if (metadata !== undefined) {
-      setChild(metadata, 'lastModified', {
-        kind: 'object',
-        entries: [
-          ['time', { kind: 'word', text: String(modifiedAt) }],
-          ['timezone', { kind: 'text', text: 'UTC' }],
-        ],
-      });
-    }
+    if (content.kind !== 'object') return bad();
+    const metadata = ensureChild(ensureChild(content, 'exportData'), 'metadata', [
+      ['enabled', { kind: 'word', text: 'true' }],
+    ]);
+    setChild(metadata, 'lastModified', {
+      kind: 'object',
+      entries: [
+        ['time', { kind: 'word', text: String(modifiedAt) }],
+        ['timezone', { kind: 'text', text: 'UTC' }],
+      ],
+    });
   }
   const out: string[] = [];
   writeElement(name, content, 1, out);

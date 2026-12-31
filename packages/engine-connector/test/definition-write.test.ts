@@ -262,8 +262,10 @@ function engine(start: string | undefined, store: (xml: string) => string = (xml
 const damaged = (xml: string): string => xml.replace(/[^\u0000-\u007f]/gu, '?');
 const LIMITS = { maxDefinitionBytes: MAX };
 
+const START_EDIT = '2026-12-10T08:00:00-0000';
+
 describe('sendDefinition', () => {
-  it('is the one request: XML body, no query, the path of the call', async () => {
+  it('is the one request: XML body, the path of the call, startEdit for a channel update only', async () => {
     for (const [call, json, id, expected] of [
       ['update-channel', channel('x'), ID, `PUT /api/channels/${ID} channel-xml`],
       ['create-channel', channel('x'), undefined, 'POST /api/channels channel-xml'],
@@ -289,9 +291,12 @@ describe('sendDefinition', () => {
       const e = engine(undefined);
       const answer = await sendDefinition(e, { call, ...(id === undefined ? {} : { id }) }, json, {
         maxBytes: MAX,
+        startEdit: START_EDIT,
       });
       expect(e.calls.map((s) => `${s.method} ${s.path} ${s.body?.kind}`)).toEqual([expected]);
-      expect(e.calls[0]?.query).toBeUndefined();
+      expect(e.calls[0]?.query).toEqual(
+        call === 'update-channel' ? { startEdit: START_EDIT } : undefined,
+      );
       expect(e.calls[0]?.body?.text.startsWith('<')).toBe(true);
       // `sent` is the XML sent, as a read gives it back.
       expect(answer.sent).toBe(definitionXmlToJson(e.calls[0]?.body?.text ?? '', BIG));
@@ -330,17 +335,21 @@ describe('sendDefinition', () => {
 
 describe('the allow-list: the five definition writes take XML and nothing else', () => {
   const gate = new RuntimeAllowList();
-  it('each call is on the list with its XML body kind, a JSON answer and no query', () => {
+  it('each call is on the list with its XML body kind, a JSON answer and no query but startEdit', () => {
     for (const [id, spec] of Object.entries(DEFINITION_WRITE_CALLS)) {
       const entry = runtimeCalls().find((call) => call.id === id);
       expect(entry, id).toMatchObject({
         method: spec.method,
         body: spec.kind,
-        query: {},
+        query: id === 'update-channel' ? { startEdit: '{startEdit}' } : {},
         accept: 'application/json',
       });
       expect(spec.kind.endsWith('-xml'), id).toBe(true);
-      const request = { method: spec.method, path: spec.path.replace('{id}', ID) };
+      const request = {
+        method: spec.method,
+        path: spec.path.replace('{id}', ID),
+        ...(id === 'update-channel' ? { query: { startEdit: START_EDIT } } : {}),
+      };
       expect(gate.check({ ...request, body: { kind: spec.kind, text: '<a/>' } }).id).toBe(id);
       // Never as JSON, never with a query, never without a body.
       for (const refused of [
@@ -355,12 +364,12 @@ describe('the allow-list: the five definition writes take XML and nothing else',
     }
   });
 
-  it('no path, verb or query was added: the writes on the list are the same calls', () => {
+  it('no path or verb was added, and one query: startEdit of the channel update (M35)', () => {
     const writes = runtimeCalls()
       .filter((call) => Object.keys(DEFINITION_WRITE_CALLS).includes(call.id))
       .map((call) => `${call.method} ${call.path} ${JSON.stringify(call.query)}`);
     expect(writes).toEqual([
-      'PUT /api/channels/{channelId} {}',
+      'PUT /api/channels/{channelId} {"startEdit":"{startEdit}"}',
       'PUT /api/codeTemplates/{codeTemplateId} {}',
       'PUT /api/server/globalScripts {}',
       'PUT /api/server/configurationMap {}',
@@ -437,6 +446,15 @@ describe('the read back after a write', () => {
     expect(await at({ date: DATE })).toContain(
       `<lastModified><time>${Date.parse(DATE)}</time><timezone>UTC</timezone></lastModified>`,
     );
+    // M35: a definition without the metadata gets it, or the engine would store no time.
+    for (const exportData of [undefined, null, '', { metadata: null }]) {
+      const bare = JSON.stringify({ channel: { id: ID, revision: 1, exportData } });
+      const xml = definitionJsonToXml(bare, MAX, { modifiedAt: 5 });
+      expect(xml.replace(/\s*\n\s*/g, '')).toContain(
+        '<exportData><metadata><enabled>true</enabled><lastModified><time>5</time>' +
+          '<timezone>UTC</timezone></lastModified></metadata></exportData>',
+      );
+    }
     // Without the header nothing is made up: the time of the definition stays.
     expect(await at(undefined)).toContain('<lastModified><time>1</time>');
     expect(await at({ date: 'made-up text' })).toContain('<lastModified><time>1</time>');

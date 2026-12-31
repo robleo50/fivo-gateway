@@ -10,8 +10,8 @@
  * a windows-1252 JVM every character outside ASCII is stored as `?` and the engine answers
  * success. Its XML body reader decodes the request as UTF-8 whatever the default charset is.
  *
- * Nothing but the body's form changes: the same five paths and verbs, no query, sent once and
- * never retried. The caller keeps every check it had (the backup before a change, the expected
+ * Nothing but the body's form changes: the same five paths and verbs, sent once and never
+ * retried. No query but the channel update's `startEdit` (channel-guard.ts); never `override`. The caller keeps every check it had (the backup before a change, the expected
  * revision or digest, the 404 before a create, the mask word).
  *
  * After a write the caller reads the definition again through the XML read helper and hands
@@ -102,6 +102,11 @@ export interface DefinitionWriteOptions {
   revision?: number;
   /** A channel's last modified time: `EngineClock.now()`. Undefined: left as it is. */
   modifiedAt?: number | undefined;
+  /**
+   * The channel update only, and always there: the time the engine compares with the channel's
+   * stored one (channel-guard.ts). The allow-list refuses a channel update without it.
+   */
+  startEdit?: string;
 }
 
 /** A transport that remembers the engine's own time, from the `Date` of its last answer. */
@@ -112,13 +117,13 @@ export interface EngineClock extends ReadTransport {
 /**
  * Mirth and OIE never set a channel's last modified time: they store the one the client sends,
  * as their own administrator does (DefaultChannelController.updateChannel, 4.5.2 and OIE
- * 4.7.0). A channel without one is refused at random at its next save, because the engine then
- * compares "now" with a "now" taken a moment later; and one whose time does not move with a
- * save hides that save from a person who has the channel open in another administrator, and
- * from the inventory sync (D-108). So every channel write carries the time.
+ * 4.7.0). A channel without one is refused at nearly every save (channel-guard.ts); and one
+ * whose time does not move with a save hides that save from a person who has the channel open
+ * in another administrator, from Fivo's own next write, and from the inventory sync (D-108).
+ * So every channel write carries the time.
  *
- * It is the engine's time, not the gateway's: the engine refuses a save whose channel was
- * modified "later than now", so a gateway whose clock is ahead would block the next save.
+ * It is the engine's time, not the gateway's: a stored time ahead of the engine's clock would
+ * hide the changes made until that clock has passed it.
  * The `Date` header is cut to the second, so it is never ahead.
  */
 export function engineClock(transport: ReadTransport): EngineClock {
@@ -195,10 +200,14 @@ export async function sendDefinition(
         : 'bad_definition',
     );
   }
-  // No query: `override` and `startEdit` are never sent.
+  // `override` is never sent. `startEdit`: the channel update's, never another call's.
+  const { startEdit } = options;
   const response = await transport.call({
     method: spec.method,
     path: spec.path.replace('{id}', (target.id ?? '').toLowerCase()),
+    ...(target.call === 'update-channel' && startEdit !== undefined
+      ? { query: { startEdit } }
+      : {}),
     body: { kind: spec.kind, text: xml },
   });
   return { status: response.status, body: response.body, sent };

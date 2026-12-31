@@ -633,6 +633,20 @@ describe('an assignment that is put back', () => {
     expect(h.controls()).toEqual([]);
   });
 
+  it('the stored time is gone at the roll back: rollback_failed, never “changed by somebody else” (M35)', async () => {
+    const h = await harness();
+    h.flags.stuck = true;
+    h.fake.onDefinitionPut = (id, n) => {
+      if (n !== 1) return;
+      const held = h.fake.definitions.get(id) as DefinitionJson;
+      held.channel.exportData = { metadata: { enabled: true } };
+    };
+    const args = h.args({ server_certificate: ref('new-one', fresh) });
+    const data = answerOf(await h.installer().assign(ENGINE, h.command(), args));
+    expect([data.status, data.reason_code]).toEqual(['rollback_failed', 'rollback_failed']);
+    expect(h.definitionPuts()).toHaveLength(2);
+  });
+
   it('somebody saves the channel after the PUT: their work is not overwritten, the copy is held', async () => {
     const h = await harness();
     h.fake.onDefinitionPut = (id, n) => {
@@ -737,6 +751,55 @@ describe('an assignment that is refused before anything is written', () => {
     expect([data.status, data.reason_code]).toEqual(['failed', 'revision_moved']);
     expect(h.definitionPuts()).toHaveLength(0);
     expect(h.held().channel.description).toBe('made-up edit of somebody else');
+    expect(await h.journals.read(ENGINE)).toBe('missing');
+  });
+
+  it('a save that lands right after the update’s own read is refused by the engine', async () => {
+    const h = await harness();
+    const args = h.args({ server_certificate: ref('new-one', fresh) });
+    let theirs: DefinitionJson | undefined;
+    h.fake.onDefinitionGet = (id, n) => {
+      if (n !== 3) return;
+      // Once this answer is out, before the PUT: a real save, with its time.
+      const answered = h.fake.definitions.get(id) as DefinitionJson;
+      queueMicrotask(() => {
+        theirs = structuredClone(answered);
+        theirs.channel.description = 'made-up edit of somebody else';
+        theirs.channel.revision += 1;
+        theirs.channel.exportData = {
+          metadata: { enabled: true, lastModified: { time: Date.now(), timezone: 'UTC' } },
+        };
+        h.fake.definitions.set(id, theirs);
+      });
+    };
+    const outcome = await h.installer().assign(ENGINE, h.command(), args);
+    const data = answerOf(outcome);
+    expect([data.status, data.reason_code]).toEqual(['failed', 'revision_moved']);
+    expect(h.definitionPuts()).toHaveLength(1);
+    expect(theirs).toBeDefined();
+    expect(h.held()).toEqual(theirs);
+    expect(h.controls()).toEqual([]);
+  });
+
+  it('a channel with no stored time: the engine refuses, the reason is the true one (M35)', async () => {
+    const h = await harness();
+    const channel = h.fake.definitions.get(CH) as DefinitionJson;
+    channel.channel.exportData = { metadata: { enabled: true } };
+    const before = h.held();
+    const args = h.args({ server_certificate: ref('new-one', fresh) });
+    const outcome = await h.installer().assign(ENGINE, h.command(), args);
+    const data = answerOf(outcome);
+    expect([data.status, data.reason_code]).toEqual(['failed', 'change_time_missing']);
+    expect(stepsOf(data)).toEqual([
+      'precheck:ok',
+      'backup:ok',
+      'reread:ok',
+      'build:ok',
+      'write:failed',
+    ]);
+    expect(h.definitionPuts()).toHaveLength(1);
+    expect(h.held()).toEqual(before);
+    expect(h.controls()).toEqual([]);
     expect(await h.journals.read(ENGINE)).toBe('missing');
   });
 

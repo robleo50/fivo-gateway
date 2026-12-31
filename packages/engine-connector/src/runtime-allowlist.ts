@@ -1,6 +1,7 @@
 import type { AllowedCall, RequestSpec } from './allowlist';
 import { matchMessageWriteCall } from './message-write-calls';
 import { matchReadCall } from './read-calls';
+import { isStartEdit } from './writes/channel-guard';
 import { PLUGIN_RULES_BODY_KIND, PLUGIN_RULES_ENTRY, pluginRulesBodyFits } from './plugin-calls';
 import {
   ALERTS_PATH,
@@ -107,6 +108,9 @@ export const UPDATE_GLOBAL_SCRIPTS_CALL = 'update-global-scripts';
 /** M20 U8a: the one call that writes an engine's configuration map. */
 export const UPDATE_CONFIGURATION_MAP_CALL = 'update-configuration-map';
 
+/** Stands in the channel update's entry for a time in the one allowed form (`isStartEdit`). */
+const START_EDIT = '{startEdit}';
+
 const RUNTIME: readonly AllowedCall[] = [
   entry('login', 'POST', '/api/users/_login', {}, json, 'login-form'),
   entry('logout', 'POST', '/api/users/_logout'),
@@ -127,12 +131,14 @@ const RUNTIME: readonly AllowedCall[] = [
       RETURN_ERRORS,
     ),
   ),
-  // M10 AC6a: a person's rollback (`channel.rollback`) and nothing else. No query at all, so
-  // Mirth's `override` can never be set: the engine refuses a stale revision. The body is XML
+  // M10 AC6a: every update of one channel. M35: with exactly one query, `startEdit`, in the one
+  // form the engine parses (START_EDIT below; writes/channel-guard.ts), and never without it: the
+  // engine compares no revision, so a PUT without it would overwrite a change made after the
+  // read. Mirth's `override` can never be set. The body is XML
   // since M20 (writes/definition-write.ts): the engine's JSON body reader stores every
   // character outside ASCII as `?` on a JVM whose default charset is windows-1252. The answer
   // (a boolean) is still asked for as JSON. The same holds for the four entries below.
-  entry(UPDATE_CHANNEL_CALL, 'PUT', CHANNEL, {}, json, 'channel-xml'),
+  entry(UPDATE_CHANNEL_CALL, 'PUT', CHANNEL, { startEdit: START_EDIT }, json, 'channel-xml'),
   // M10 AC6b2a: an agent's `code_template.update`, read from the engine's OpenAPI document
   // (Mirth 4.5.2): PUT /codeTemplates/{codeTemplateId}, whose only query is `override`. No
   // query at all here, so the engine refuses a stale revision. XML body. The channel PUT
@@ -347,7 +353,8 @@ const valueFits = (path: string, call: AllowedCall): boolean => {
  * The gate every gateway request passes before a connection is opened. Mirth 4.5.2 cannot
  * restrict an account, so this list is what keeps the gateway to the calls M1 proved: no
  * message content, no channel delete, and these changes: the PUT of a person's
- * rollback, with no query (never `override`), an agent's import of a new channel (one POST
+ * rollback, save or update, with `startEdit` and nothing else (never `override`), an agent's
+ * import of a new channel (one POST
  * with no query, M10 AC6b2b), and an agent's enable, initial state, reprocess
  * (no query: never `replace`) and clear statistics for one channel (M10 AC6b1). A channel id must be a UUID and a
  * connector's metaDataId a non-negative int32 in plain digits; method, path, query and body
@@ -412,7 +419,11 @@ export class RuntimeAllowList {
         metaDataIdFits(matched, call) &&
         valueFits(request.path, call) &&
         keys.length === Object.keys(call.query).length &&
-        keys.every((key) => call.query[key] === query[key]) &&
+        keys.every((key) =>
+          call.query[key] === START_EDIT
+            ? isStartEdit(query[key] ?? '')
+            : call.query[key] === query[key],
+        ) &&
         call.body === body &&
         // One channel id, never a list of them: the body itself is checked at the gate.
         (body !== 'connector-map-xml' || ONE_CHANNEL_MAP.test(request.body?.text ?? '')) &&

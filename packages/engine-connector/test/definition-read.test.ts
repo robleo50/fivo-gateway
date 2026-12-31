@@ -176,7 +176,12 @@ describe('the allow-list: a channel definition is asked for as XML', () => {
     expect(() => gate.check({ method: 'GET', path: `${PATH}/` })).toThrow();
     // The writes: XML bodies (m20-xml-definition-writes), JSON answers.
     expect(
-      gate.check({ method: 'PUT', path: PATH, body: { kind: 'channel-xml', text: '<channel/>' } }),
+      gate.check({
+        method: 'PUT',
+        path: PATH,
+        query: { startEdit: '2026-12-10T08:00:00-0000' },
+        body: { kind: 'channel-xml', text: '<channel/>' },
+      }),
     ).toMatchObject({
       id: 'update-channel',
       accept: 'application/json',
