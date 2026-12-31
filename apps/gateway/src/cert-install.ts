@@ -38,6 +38,7 @@ import {
   certificateFields,
   definitionWriteXml,
   definitionXmlToJson,
+  fetchDefinitionTree,
   onlyTlsChanged,
   planTlsAssignment,
   rawPluginStores,
@@ -58,6 +59,8 @@ import type {
   StoreWriteEntry,
   TlsTrustFacts,
 } from '@fivo/engine-connector';
+import { linkedTemplates, templateSet } from '@fivo/engine-connector/code';
+import type { TemplateSet } from '@fivo/engine-connector/code';
 import {
   BACKUP_LIMITS,
   CERT_ASSIGN_ANSWER_CODES,
@@ -355,6 +358,18 @@ const asWritten = (
 const count = (statistics: readonly { status: string; count: number }[], status: string): number =>
   statistics.find((one) => one.status === status)?.count ?? 0;
 
+/** A digest of the code templates linked to a channel, in no order. Nothing of them is kept. */
+const templatesDigest = (set: TemplateSet, channelId: string): string =>
+  createHash('sha256')
+    .update(
+      JSON.stringify(
+        linkedTemplates(set, channelId)
+          .map((one) => JSON.stringify([one.name, one.type, one.text, [...one.contexts].sort()]))
+          .sort(),
+      ),
+    )
+    .digest('hex');
+
 // --- an assignment (M29 C3b) -----------------------------------------------------------------
 
 /** What an assignment's answer carries beside its status, code and steps. Fixed words only. */
@@ -550,6 +565,9 @@ interface Run {
   left?: 'paused' | 'stopped' | 'not_deployed';
 }
 
+/** What was saved when the command began, as the journal keeps it (install-journal.ts). */
+type Saved = Pick<InstallJournal['channels'][number], 'revision' | 'templates'>;
+
 type RollBackEnd = { code: AnyCode; wrote: boolean } | 'retry' | undefined;
 type Patient = <T>(call: () => Promise<T>) => Promise<T>;
 
@@ -696,6 +714,7 @@ export class CertInstaller {
       steps.add('build', 'ok');
 
       // 5. The journal, then the local store, then the trusted store if it changed.
+      const saved = await this.#saved(session, plans, true);
       this.#timeLeft(command.deadline, WRITE_MIN_LEFT_MS, 'time_short', 'write');
       run.journal = {
         engine_id: engineId,
@@ -711,6 +730,7 @@ export class CertInstaller {
           channel_id: one.channelId,
           state: one.state,
           redeploy_begun: false,
+          ...saved.get(one.channelId),
         })),
         started_at: this.#deps.now(),
         step_at: this.#deps.now(),
@@ -1931,6 +1951,11 @@ export class CertInstaller {
       steps.add('build', 'ok');
 
       // 5. The journal, then ONE PUT.
+      const saved = await this.#saved(
+        session,
+        at.state === 'UNDEPLOYED' ? [] : [{ channelId }],
+        false,
+      );
       this.#timeLeft(command.deadline, WRITE_MIN_LEFT_MS, 'time_short', 'write');
       run.journal = {
         engine_id: engineId,
@@ -1957,7 +1982,14 @@ export class CertInstaller {
         channels:
           at.state === 'UNDEPLOYED'
             ? []
-            : [{ channel_id: channelId, state: at.state, redeploy_begun: false }],
+            : [
+                {
+                  channel_id: channelId,
+                  state: at.state,
+                  redeploy_begun: false,
+                  ...saved.get(channelId),
+                },
+              ],
         started_at: this.#deps.now(),
         step_at: this.#deps.now(),
       };
@@ -2355,8 +2387,10 @@ export class CertInstaller {
    * to the copy: nothing is put. Equal to what this assignment built: the copy is PUT once,
    * with the revision just read. Anything else is somebody's save after this command's
    * PUT and is never overwritten. Then the channel is redeployed to the state it had when
-   * the forward part had begun to redeploy it, and a listener probed before must present
-   * what it presented then. Only reading is repeated; never cut off by the deadline.
+   * the forward part had begun to redeploy it, also when that left it undeployed, and a
+   * listener probed before must present what it presented then. One the forward part had not
+   * begun to redeploy is left alone, and must be in the state it had. Only reading is
+   * repeated; never cut off by the deadline.
    */
   async #rollBackAssign(
     run: Run,
@@ -2454,10 +2488,28 @@ export class CertInstaller {
         run.left = seen === 'PAUSED' ? 'paused' : seen === 'STOPPED' ? 'stopped' : 'not_deployed';
       } else if (begun !== undefined) {
         const plan = { channelId, state: begun.state };
-        const done = await this.#redeploy(run, plan, 'rollback_failed', 'rollback', false, read, 2);
-        if (done === 'changes') throw new Stop('changes_not_deployed', 'rollback');
+        // Undeployed: deployed again only with the definition of the copy, read once more
+        // now, and with the code templates it had.
+        const same = async (): Promise<boolean> => {
+          const held = await definition(false);
+          if (storedDiffers('channel', backup.definition, held.definition)) {
+            throw new Stop('channel_changed_by_other', 'rollback');
+          }
+          return this.#sameTemplates(session, channelId, begun, read);
+        };
+        const done = await this.#redeploy(
+          run,
+          plan,
+          'rollback_failed',
+          'rollback',
+          false,
+          read,
+          2,
+          same,
+        );
+        if (done !== 'done') throw new Stop('changes_not_deployed', 'rollback');
         const told = at?.assign;
-        if (done === 'done' && told !== undefined && this.#deps.probeEnabled()) {
+        if (told !== undefined && this.#deps.probeEnabled()) {
           const before = told.presented_before;
           const facts = await read(() => this.#deps.channelFacts(session, channelId));
           const one = facts.connectors.find((c) => c.metaDataId === told.meta_data_id);
@@ -2478,6 +2530,12 @@ export class CertInstaller {
               if (Date.now() >= until) throw new Stop('rollback_failed', 'rollback');
               await this.#sleep(this.#timing.pollMs);
             }
+          }
+        }
+      } else {
+        for (const one of at?.channels ?? []) {
+          if (!(await this.#asItWas(run, one.channel_id, one.state, read))) {
+            throw new Stop('rollback_failed', 'rollback');
           }
         }
       }
@@ -2736,6 +2794,88 @@ export class CertInstaller {
     return out;
   }
 
+  /**
+   * What is saved for these channels now: the revision (when asked for) and a digest of the
+   * linked code templates. What cannot be read is left out: not known, never a guess. Read
+   * before the forward part checks each channel for saved changes, so what passes that check
+   * is what ran.
+   */
+  async #saved(
+    session: EngineSession,
+    channels: readonly { channelId: string }[],
+    revisions: boolean,
+  ): Promise<Map<string, Saved>> {
+    const out = new Map<string, Saved>();
+    if (channels.length === 0) return out;
+    const set = await this.#templateSet(session).catch(() => undefined);
+    for (const { channelId } of channels) {
+      const revision = revisions
+        ? await session
+            .channelRevision(channelId, BACKUP_LIMITS.maxDefinitionBytes)
+            .catch(() => undefined)
+        : undefined;
+      out.set(channelId, {
+        ...(revision === undefined ? {} : { revision }),
+        ...(set === undefined ? {} : { templates: templatesDigest(set, channelId) }),
+      });
+    }
+    return out;
+  }
+
+  /** The engine's code templates and libraries; undefined for an answer that is not such. */
+  async #templateSet(session: EngineSession): Promise<TemplateSet | undefined> {
+    const tree = (key: 'codeTemplateLibraries' | 'codeTemplates') =>
+      fetchDefinitionTree(session, key, {}, READ_LIMITS.maxDefinitionBytes);
+    try {
+      return templateSet(await tree('codeTemplateLibraries'), await tree('codeTemplates'));
+    } catch (error) {
+      if (error instanceof ReadError && error.code !== 'engine_error') return undefined;
+      throw error;
+    }
+  }
+
+  /** True only when the linked code templates are known to be the ones of `saved`. */
+  async #sameTemplates(
+    session: EngineSession,
+    channelId: string,
+    saved: Saved,
+    read: Patient,
+  ): Promise<boolean> {
+    if (saved.templates === undefined) return false;
+    const set = await read(() => this.#templateSet(session));
+    return set !== undefined && templatesDigest(set, channelId) === saved.templates;
+  }
+
+  /** True only when nobody is known to have saved the channel or its templates since `saved`. */
+  async #sameSaved(
+    session: EngineSession,
+    channelId: string,
+    saved: Saved,
+    read: Patient,
+  ): Promise<boolean> {
+    if (saved.revision === undefined) return false;
+    const revision = await read(() =>
+      session.channelRevision(channelId, BACKUP_LIMITS.maxDefinitionBytes),
+    );
+    return (
+      revision === saved.revision && (await this.#sameTemplates(session, channelId, saved, read))
+    );
+  }
+
+  /**
+   * True when a channel this command did not touch is in the state it had. One between two
+   * states is waited for; nothing is sent.
+   */
+  async #asItWas(run: Run, channelId: string, state: Deployed, read: Patient): Promise<boolean> {
+    const until = Date.now() + this.#timing.transitionMs;
+    for (;;) {
+      const seen = (await read(() => run.session.channelStatus(channelId)))?.state ?? 'UNDEPLOYED';
+      if (seen === state) return true;
+      if (seen === 'UNDEPLOYED' || DEPLOYED.includes(seen) || Date.now() >= until) return false;
+      await this.#sleep(this.#timing.pollMs);
+    }
+  }
+
   /** Sends one control once, then reads the status until `done` or the time is up. */
   async #control(
     run: Run,
@@ -2761,7 +2901,9 @@ export class CertInstaller {
   /**
    * Redeploys one channel and brings it back to the state it had. Its status is read right
    * before: `undeployed` (somebody undeployed it) and `changes` (a saved change that is not
-   * deployed: a redeploy would put it live) send nothing.
+   * deployed: a redeploy would put it live) send nothing. With `again` (a roll back, for a
+   * channel this command itself had begun to redeploy) an undeployed channel is deployed when
+   * `again` says that what is saved is what ran before; else the answer is `changes`.
    */
   async #redeploy(
     run: Run,
@@ -2775,17 +2917,22 @@ export class CertInstaller {
      * PUT, and the PUT of its roll back). 0 everywhere else: any saved change refuses.
      */
     ownSaves = 0,
+    again?: () => Promise<boolean>,
   ): Promise<'done' | 'undeployed' | 'changes'> {
     const { session } = run;
     const id = plan.channelId;
     const status = await read(() => session.channelStatus(id));
-    if (status === undefined || status.state === 'UNDEPLOYED') return 'undeployed';
-    const delta = status.deployedRevisionDelta;
-    if (
-      (delta !== 0 && !(delta > 0 && delta <= ownSaves)) ||
-      status.codeTemplatesChanged === true
-    ) {
-      return 'changes';
+    if (status === undefined || status.state === 'UNDEPLOYED') {
+      if (again === undefined) return 'undeployed';
+      if (!(await again())) return 'changes';
+    } else {
+      const delta = status.deployedRevisionDelta;
+      if (
+        (delta !== 0 && !(delta > 0 && delta <= ownSaves)) ||
+        status.codeTemplatesChanged === true
+      ) {
+        return 'changes';
+      }
     }
     if (journaled && run.journal !== undefined) {
       run.journal = {
@@ -2799,7 +2946,7 @@ export class CertInstaller {
     // The deployment time tells a redeploy that happened from one that did not: a control
     // with no answer leaves a deployed channel looking exactly as before, and so does a
     // control that timed out while the engine still deploys. Both are waited for.
-    const before = status.deployedDate?.time;
+    const before = status?.deployedDate?.time;
     run.sent = true;
     await session.control('deploy', id).catch(() => undefined);
     const until = Date.now() + this.#timing.controlMs;
@@ -2827,6 +2974,30 @@ export class CertInstaller {
     }
     if (!ok) throw new Stop(code, step);
     return 'done';
+  }
+
+  /** True when the engine says the channel is not deployed; false also when it says nothing. */
+  #isOff(session: EngineSession, channelId: string): Promise<boolean> {
+    return session.channelStatus(channelId).then(
+      (status) => status === undefined || status.state === 'UNDEPLOYED',
+      () => false,
+    );
+  }
+
+  /** After a roll back that failed: its backup names the channels that were deployed. */
+  async #keepDeployed(backup: StoreBackup, journal: InstallJournal | undefined): Promise<void> {
+    const ids = [
+      ...new Set([
+        ...(backup.deployed_before ?? []),
+        ...(journal?.channels ?? []).map((one) => one.channel_id),
+      ]),
+    ];
+    if (ids.length === 0) return;
+    try {
+      await this.#deps.backups.put({ ...backup, deployed_before: ids });
+    } catch {
+      this.#deps.log.error('renewal.hold_failed', { renewal_id: backup.renewal_id });
+    }
   }
 
   /**
@@ -2945,6 +3116,8 @@ export class CertInstaller {
       | { mode: 'person'; commandId: string },
   ): Promise<RollBackEnd> {
     const { session, writer, steps, engineId } = run;
+    /** True once a channel is known not to be as it was, whatever this roll back sent. */
+    let astray = false;
     const patienceUntil = Date.now() + this.#timing.patienceMs;
     const read: Patient = async (call) => {
       let wait = this.#timing.pollMs;
@@ -3044,14 +3217,21 @@ export class CertInstaller {
       // The channels to redeploy. Automatic and at start: those the install had begun to
       // redeploy, back to the state the journal holds. A person's: those the plugin names
       // now, with the checks of an install before anything is written.
-      let channels: { channelId: string; state: Deployed; facts?: InstallChannelFacts }[];
+      let channels: {
+        channelId: string;
+        state: Deployed;
+        facts?: InstallChannelFacts;
+        saved: Saved;
+      }[];
       if (how.mode === 'person') {
         const names = new Set<string>();
         for (const one of now.local)
           if (one.alias === args.alias) one.channelNames.forEach((n) => names.add(n));
         for (const one of now.trusted)
           if (twins.has(one.alias)) one.channelNames.forEach((n) => names.add(n));
-        channels = await read(() => this.#plan(session, [...names].sort(), 'rollback'));
+        const plans = await read(() => this.#plan(session, [...names].sort(), 'rollback'));
+        const saved = await this.#saved(session, plans, true);
+        channels = plans.map((one) => ({ ...one, saved: saved.get(one.channelId) ?? {} }));
         run.journal = {
           engine_id: engineId,
           renewal_id: args.renewal_id,
@@ -3067,6 +3247,7 @@ export class CertInstaller {
             channel_id: one.channelId,
             state: one.state,
             redeploy_begun: true,
+            ...one.saved,
           })),
           started_at: this.#deps.now(),
           step_at: this.#deps.now(),
@@ -3081,7 +3262,7 @@ export class CertInstaller {
       } else {
         channels = (run.journal?.channels ?? [])
           .filter((one) => one.redeploy_begun)
-          .map((one) => ({ channelId: one.channel_id, state: one.state }));
+          .map((one) => ({ channelId: one.channel_id, state: one.state, saved: one }));
       }
 
       // Each PUT once. Whatever it answers, the read back below decides; after a PUT with
@@ -3100,14 +3281,56 @@ export class CertInstaller {
           throw new Stop('rollback_failed', 'rollback');
         }
       }
-      // A channel somebody undeployed meanwhile stays undeployed. One with a saved change
-      // that is not deployed is NOT redeployed: the others are, and a person decides.
+      // A channel this command had begun to redeploy and that is undeployed now is deployed
+      // again, once: a deploy that fails leaves it so (Mirth 4.5.2), and the engine does not
+      // tell that from a person's undeploy. One with a saved change that is not deployed is
+      // NOT redeployed: the others are, and a person decides. One that fails does not keep
+      // the others from being tried.
       const redeployed: typeof channels = [];
       let held = false;
       for (const one of channels) {
-        const done = await this.#redeploy(run, one, 'rollback_failed', 'rollback', false, read);
-        if (done === 'done') redeployed.push(one);
-        else if (done === 'changes') held = true;
+        // A person's roll back begins with its own first deploy, here.
+        let begun = how.mode !== 'person';
+        for (;;) {
+          try {
+            const done = await this.#redeploy(
+              run,
+              one,
+              'rollback_failed',
+              'rollback',
+              false,
+              read,
+              0,
+              begun ? () => this.#sameSaved(session, one.channelId, one.saved, read) : undefined,
+            );
+            if (done === 'done') redeployed.push(one);
+            else if (done === 'changes') held = true;
+            else astray = true;
+          } catch (error) {
+            if (error instanceof Retry) throw error;
+            if (!begun && (await this.#isOff(session, one.channelId))) {
+              begun = true;
+              continue;
+            }
+            astray = true;
+          }
+          break;
+        }
+      }
+      // A channel that is not redeployed here is never passed over in silence: one the
+      // install had not begun with, and one an earlier roll back that failed left undeployed.
+      const own = new Set(channels.map((one) => one.channelId));
+      if (how.mode !== 'person') {
+        for (const one of run.journal?.channels ?? []) {
+          if (own.has(one.channel_id)) continue;
+          own.add(one.channel_id);
+          if (!(await this.#asItWas(run, one.channel_id, one.state, read))) astray = true;
+        }
+      }
+      for (const id of backup.deployed_before ?? []) {
+        if (own.has(id)) continue;
+        const status = await read(() => session.channelStatus(id));
+        if (status === undefined || status.state === 'UNDEPLOYED') astray = true;
       }
       // A listener that presented the old certificate before the install must present it
       // again; where nothing was probed (a person's, at start) it must not present the new.
@@ -3143,6 +3366,7 @@ export class CertInstaller {
         });
         throw new Stop('changes_not_deployed', 'rollback');
       }
+      if (astray) throw new Stop('rollback_failed', 'rollback');
       steps.add('rollback', 'ok');
       return undefined;
     } catch (error) {
@@ -3160,7 +3384,9 @@ export class CertInstaller {
         code,
       });
       // After an install wrote, the engine is not as it was whatever this roll back sent.
-      return { code, wrote: run.sent || how.mode !== 'person' };
+      const wrote = run.sent || astray || how.mode !== 'person';
+      if (wrote) await this.#keepDeployed(backup, run.journal);
+      return { code, wrote };
     }
   }
 }

@@ -271,7 +271,13 @@ async function harness(options: Options = {}) {
       channelFacts: (_session, id) =>
         Promise.resolve(facts.get(id) ?? { initialState: 'STARTED', connectors: [] }),
       pluginVersion: () => Promise.resolve(fake.pluginVersion ?? null),
-      probe: (_host, port) => Promise.resolve(presented.get(pluginChannelId(port)) ?? null),
+      // A channel that is not deployed has no listener.
+      probe: (_host, port) =>
+        Promise.resolve(
+          fake.channels.find((one) => one.id === pluginChannelId(port))?.deployed === true
+            ? (presented.get(pluginChannelId(port)) ?? null)
+            : null,
+        ),
       // M35 F2a: one handshake with its outcome. A test may queue what the next ones find.
       handshake: (_host, port) => {
         if (flags.probeThrows) return Promise.reject(new Error('made-up fault'));
@@ -748,6 +754,136 @@ describe('an assignment that is put back', () => {
       expectNoLeak(h, [found.outcome]);
     },
   );
+});
+
+// Seen live on 31 Dec 2026 with a renewal (Mirth 4.5.2): a deploy that failed left the channel
+// UNDEPLOYED, and the roll back passed it over.
+describe('a deploy that fails leaves the channel undeployed', () => {
+  type H = Awaited<ReturnType<typeof harness>>;
+  const deploys = (h: H) => h.controls().filter((one) => one === `${CH}/_deploy`).length;
+  const start = (h: H, wrap?: (real: InstallJournals) => InstallJournals) =>
+    h
+      .installer(wrap)
+      .assign(ENGINE, h.command(), h.args({ server_certificate: ref('new-one', fresh) }));
+  /** The old settings are held again: the same content, two saves on. */
+  const expectOldSettings = (h: H, before: DefinitionJson) => {
+    const expected = structuredClone(before);
+    expected.channel.revision += 2;
+    expect(comparable(h.held())).toEqual(comparable(expected));
+  };
+  const edit = (h: H) => {
+    const theirs = h.fake.definitions.get(CH) as DefinitionJson;
+    theirs.channel.description = 'made-up edit of somebody else';
+    theirs.channel.revision += 1;
+  };
+  const older = (journal: InstallJournal): InstallJournal => ({
+    ...journal,
+    channels: journal.channels.map(({ channel_id, state, redeploy_begun }) => ({
+      channel_id,
+      state,
+      redeploy_begun,
+    })),
+  });
+
+  it.each([
+    [1, 'STARTED', 'rolled_back', 'redeploy_failed', 'STARTED'],
+    [1, 'PAUSED', 'rolled_back', 'redeploy_failed', 'PAUSED'],
+    [1, 'STOPPED', 'rolled_back', 'redeploy_failed', 'STOPPED'],
+    [2, 'STARTED', 'rollback_failed', 'rollback_failed', 'UNDEPLOYED'],
+  ] as const)(
+    'it fails %i time(s), the channel was %s: %s, %s, and it is %s',
+    async (times, state, status, code, after) => {
+      const h = await harness({ channel: { state } });
+      const before = h.held();
+      h.fake.failingDeploys.set(CH, times);
+      const data = answerOf(await start(h));
+      expect([data.status, data.reason_code, h.stateOf()]).toEqual([status, code, after]);
+      expectOldSettings(h, before);
+      expect(deploys(h)).toBe(2);
+      if (after === 'STARTED') expect(h.presented.get(CH)).toBe(printOf(old.cert));
+    },
+  );
+
+  it.each<[string, string, (h: H) => void]>([
+    [
+      'the channel, before the roll back',
+      'channel_changed_by_other',
+      (h) => {
+        h.fake.fault = (_method, p) => {
+          if (p === `/api/channels/${CH}/_deploy`) edit(h);
+          return undefined;
+        };
+      },
+    ],
+    [
+      'the channel, right before the new deploy',
+      'channel_changed_by_other',
+      (h) => {
+        let reads = 0;
+        // After the PUT of the roll back: its own read back, then the read before the deploy.
+        h.fake.onDefinitionGet = () => {
+          if (h.definitionPuts().length === 2 && ++reads === 2) edit(h);
+        };
+      },
+    ],
+    [
+      'a code template it uses',
+      'changes_not_deployed',
+      (h) => {
+        h.fake.onDefinitionPut = (_id, n) => {
+          if (n === 2) h.fake.templateCode = 'made-up edit';
+        };
+      },
+    ],
+  ])('somebody saved in between (%s): not deployed, %s', async (_name, code, arrange) => {
+    const h = await harness();
+    h.fake.failingDeploys.set(CH, 1);
+    arrange(h);
+    const data = answerOf(await start(h));
+    expect([data.status, data.reason_code]).toEqual(['rollback_failed', code]);
+    expect(h.stateOf()).toBe('UNDEPLOYED');
+    expect(deploys(h)).toBe(1);
+  });
+
+  it.each([
+    ['rolled back at the next start', false],
+    ['an older gateway’s journal: not deployed, rollback_failed', true],
+  ])('the gateway stops after the failed deploy: %s', async (_name, isOld) => {
+    const h = await harness();
+    const before = h.held();
+    h.fake.failingDeploys.set(CH, 1);
+    const dying = h.dyingAt((journal) => journal.step === 'rollback');
+    void start(h, (real) =>
+      dying.wrap({
+        list: () => real.list(),
+        read: (id: string) => real.read(id),
+        remove: (id: string) => real.remove(id),
+        write: (journal: InstallJournal) => real.write(isOld ? older(journal) : journal),
+      } as unknown as InstallJournals),
+    );
+    await dying.reached;
+    expect(h.stateOf()).toBe('UNDEPLOYED');
+    const found = await h.installer().recover(ENGINE);
+    if (found === undefined || typeof found === 'string') throw new Error(String(found));
+    const data = answerOf(found.outcome);
+    expect([data.status, data.reason_code, h.stateOf()]).toEqual(
+      isOld
+        ? ['rollback_failed', 'changes_not_deployed', 'UNDEPLOYED']
+        : ['rolled_back', 'interrupted', 'STARTED'],
+    );
+    expectOldSettings(h, before);
+    expect(deploys(h)).toBe(isOld ? 1 : 2);
+  });
+
+  it('a channel somebody undeployed before its redeploy is left alone, and never “as before”', async () => {
+    const h = await harness();
+    h.fake.onDefinitionPut = (_id, n) => {
+      if (n === 1) (h.fake.channels[0] as PluginChannel).deployed = false;
+    };
+    const data = answerOf(await start(h));
+    expect([data.status, data.reason_code]).toEqual(['rollback_failed', 'rollback_failed']);
+    expect([h.stateOf(), deploys(h)]).toEqual(['UNDEPLOYED', 0]);
+  });
 });
 
 describe('an assignment that is refused before anything is written', () => {

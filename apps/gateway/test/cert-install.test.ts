@@ -194,7 +194,13 @@ async function harness(options: { local?: StoredEntry[]; channels?: boolean } = 
       channelFacts: (_session, id) =>
         Promise.resolve(facts.get(id) ?? { initialState: 'STARTED', connectors: [] }),
       pluginVersion: () => Promise.resolve(fake.pluginVersion ?? null),
-      probe: (_host, port) => Promise.resolve(presented.get(pluginChannelId(port)) ?? null),
+      // A channel that is not deployed has no listener.
+      probe: (_host, port) =>
+        Promise.resolve(
+          fake.channels.find((one) => one.id === pluginChannelId(port))?.deployed === true
+            ? (presented.get(pluginChannelId(port)) ?? null)
+            : null,
+        ),
       probeEnabled: () => flags.probe,
       now: () => Date.now() + flags.skew,
       sleep: () => new Promise((resolve) => setTimeout(resolve, 1)),
@@ -565,7 +571,8 @@ describe('a fault after the first write', () => {
   const isPut = (target: string) => (p: string) => p === target;
   const deploy = (p: string) => p.endsWith('/_deploy');
   // name, the fault, status, reason code, PUTs sent, store equal to the backup.
-  const cases: [string, (h: H) => void, string, string | null, number, boolean][] = [
+  // The states after it, when they are not the ones before.
+  const cases: [string, (h: H) => void, string, string | null, number, boolean, string?][] = [
     [
       'local PUT answers 500',
       (h) => h.faultAt('PUT', isPut(LOCAL), 1, 500),
@@ -631,7 +638,7 @@ describe('a fault after the first write', () => {
       true,
     ],
     [
-      'redeploy answers 500 and does nothing',
+      'redeploy answers 500 and leaves the channel undeployed',
       (h) => h.faultAt('POST', deploy, 1, 500),
       'rolled_back',
       'redeploy_failed',
@@ -735,6 +742,7 @@ describe('a fault after the first write', () => {
       'rollback_failed',
       4,
       true,
+      'UNDEPLOYED PAUSED UNDEPLOYED',
     ],
     // Fix round 1.
     [
@@ -803,7 +811,7 @@ describe('a fault after the first write', () => {
   ];
   const rows: string[] = [];
 
-  it.each(cases)('%s', async (name, arrange, status, code, puts, equal) => {
+  it.each(cases)('%s', async (name, arrange, status, code, puts, equal, states) => {
     const h = await harness();
     const before = { store: h.store(), states: h.states() };
     arrange(h);
@@ -823,7 +831,7 @@ describe('a fault after the first write', () => {
       ].join('\n'),
     );
     expect([data.status, data.reason_code, h.puts(), same]).toEqual([status, code, puts, equal]);
-    expect(h.states()).toBe(before.states);
+    expect(h.states()).toBe(states ?? before.states);
     expect(data.steps.at(-1)?.code).toBe(status === 'installed' ? 'verify' : 'rollback');
     // Pair and backup stay after anything but `installed`; a failed roll back holds the backup.
     const pair = await h.pending.get(ENGINE, h.renewalId);
@@ -1359,6 +1367,183 @@ describe('fix round 1', () => {
       'engine_unreachable',
     ]);
     expect(h.puts()).toBe(puts);
+  });
+});
+
+// Seen live on 31 Dec 2026 (Mirth 4.5.2): a deploy that failed left the channel UNDEPLOYED, and
+// the roll back passed it over and answered `rolled_back`.
+describe('a deploy that fails leaves the channel undeployed', () => {
+  type H = Awaited<ReturnType<typeof harness>>;
+  const ONE = pluginChannelId(1);
+  const TWO = pluginChannelId(2);
+  const deploysOf = (h: H, id: string): number =>
+    h.fake.count('POST', (p) => p === `/api/channels/${id}/_deploy`);
+  const wrapWrite =
+    (write: (real: InstallJournals, journal: InstallJournal) => Promise<void>) =>
+    (real: InstallJournals): InstallJournals =>
+      ({
+        list: () => real.list(),
+        read: (id: string) => real.read(id),
+        remove: (id: string) => real.remove(id),
+        write: (journal: InstallJournal) => write(real, journal),
+      }) as unknown as InstallJournals;
+  /** An older gateway's journal: nothing noted of what was saved. */
+  const older = (journal: InstallJournal): InstallJournal => ({
+    ...journal,
+    channels: journal.channels.map(({ channel_id, state, redeploy_begun }) => ({
+      channel_id,
+      state,
+      redeploy_begun,
+    })),
+  });
+  const run = async (h: H, wrap?: (real: InstallJournals) => InstallJournals) => {
+    const command = h.command();
+    const installer = h.installer(wrap);
+    const data = answerOf(await installer.install(ENGINE, command, h.args));
+    installer.settle(ENGINE, command.id);
+    return { data, installer };
+  };
+  /** Runs `what` once, at the first PUT of the roll back. */
+  const atRollBack = (h: H, what: () => void) => {
+    h.fake.fault = (method) => {
+      if (method === 'PUT' && h.puts() === 3) what();
+      return undefined;
+    };
+  };
+  const ended = (data: CertInstallAnswer) => [data.status, data.reason_code];
+  const FAILED = ['rollback_failed', 'rollback_failed'];
+
+  it('the live case: it fails once, and the roll back deploys the channel again', async () => {
+    const h = await harness();
+    const before = { store: h.store(), states: h.states() };
+    h.fake.failingDeploys.set(ONE, 1);
+    const { data } = await run(h);
+    expect([...ended(data), h.states()]).toEqual(['rolled_back', 'redeploy_failed', before.states]);
+    expect(stepsOf(data).at(-1)).toBe('rollback:ok');
+    expect(h.store()).toEqual(before.store);
+    expect(h.presented.get(ONE)).toBe(h.args.old_fingerprint);
+    // One new try, and the channel the install had not begun with is left alone.
+    expect([deploysOf(h, ONE), deploysOf(h, TWO)]).toEqual([2, 0]);
+  });
+
+  it('it fails twice: rollback_failed, no third try; a person’s roll back never says all is as before while the channel is off', async () => {
+    const h = await harness();
+    const before = h.store();
+    h.fake.failingDeploys.set(ONE, 2);
+    const { data, installer } = await run(h);
+    expect(ended(data)).toEqual(FAILED);
+    expect(h.store()).toEqual(before);
+    expect(h.states()).toBe('UNDEPLOYED PAUSED UNDEPLOYED');
+    expect(deploysOf(h, ONE)).toBe(2);
+    const again = async () => {
+      const command = h.command();
+      const answer = answerOf(await installer.rollback(ENGINE, command, h.args));
+      installer.settle(ENGINE, command.id);
+      return ended(answer);
+    };
+    // Not deployed when that command began: left alone, and said.
+    expect(await again()).toEqual(FAILED);
+    expect(deploysOf(h, ONE)).toBe(2);
+    expect(h.backups.list().find((one) => one.renewalId === h.renewalId)?.hold).toBe(true);
+    // Once a person has deployed it, the roll back works.
+    h.fake.control('deploy', h.fake.channels[0] as never);
+    expect(await again()).toEqual(['rolled_back', null]);
+    expect(h.states()).toBe('STARTED PAUSED UNDEPLOYED');
+  });
+
+  it.each(['PAUSED', 'STARTED'] as const)(
+    'a channel that was PAUSED and comes up %s is paused again',
+    async (initialState) => {
+      const h = await harness();
+      const before = h.states();
+      h.fake.failingDeploys.set(TWO, 1);
+      // The install refuses such a channel, so the engine changes how it comes up later.
+      atRollBack(h, () => {
+        (h.fake.channels[1] as { initialState: string }).initialState = initialState;
+      });
+      const { data } = await run(h);
+      expect(ended(data)).toEqual(['rolled_back', 'redeploy_failed']);
+      expect(h.states()).toBe(before);
+      expect([deploysOf(h, ONE), deploysOf(h, TWO)]).toEqual([2, 2]);
+    },
+  );
+
+  it('two channels, the first does not come back: the other is still tried, then rollback_failed', async () => {
+    const h = await harness();
+    h.fake.failingDeploys.set(TWO, 1);
+    atRollBack(h, () => h.fake.failingDeploys.set(ONE, 1));
+    const { data } = await run(h);
+    expect(ended(data)).toEqual(FAILED);
+    expect(h.states()).toBe('UNDEPLOYED PAUSED UNDEPLOYED');
+    expect([deploysOf(h, ONE), deploysOf(h, TWO)]).toEqual([2, 2]);
+  });
+
+  it.each<[string, (h: H) => void]>([
+    ['the channel', (h) => h.fake.revisions.set(ONE, 2)],
+    ['a code template it uses', (h) => (h.fake.templateCode = 'made-up edit')],
+    ['nobody knows: the templates cannot be read', (h) => (h.fake.templateCode = undefined)],
+  ])('somebody saved in between (%s): not deployed, rollback_failed', async (_name, save) => {
+    const h = await harness();
+    const before = h.store();
+    h.fake.failingDeploys.set(ONE, 1);
+    atRollBack(h, () => save(h));
+    const { data } = await run(h);
+    expect(ended(data)).toEqual(FAILED);
+    expect(h.store()).toEqual(before);
+    expect(h.states()).toBe('UNDEPLOYED PAUSED UNDEPLOYED');
+    expect(deploysOf(h, ONE)).toBe(1);
+  });
+
+  it.each([
+    ['rolled back at the next start', false],
+    ['an older gateway’s journal: not deployed, rollback_failed', true],
+  ])('the gateway stops after the failed deploy: %s', async (_name, old) => {
+    const h = await harness();
+    const before = { store: h.store(), states: h.states() };
+    h.fake.failingDeploys.set(ONE, 1);
+    let reached: () => void = () => undefined;
+    const dead = new Promise<void>((resolve) => (reached = resolve));
+    const dying = wrapWrite(async (real, journal) => {
+      await real.write(old ? older(journal) : journal);
+      if (journal.step !== 'rollback') return;
+      reached();
+      await new Promise(() => undefined);
+    });
+    void h.installer(dying).install(ENGINE, h.command(), h.args);
+    await dead;
+    expect(h.states()).toBe('UNDEPLOYED PAUSED UNDEPLOYED');
+    const found = await h.installer().recover(ENGINE);
+    if (found === undefined || typeof found === 'string') throw new Error(String(found));
+    expect(ended(answerOf(found.outcome))).toEqual(old ? FAILED : ['rolled_back', 'interrupted']);
+    expect(h.store()).toEqual(before.store);
+    expect(h.states()).toBe(old ? 'UNDEPLOYED PAUSED UNDEPLOYED' : before.states);
+    expect(deploysOf(h, ONE)).toBe(old ? 1 : 2);
+  });
+
+  it.each([
+    [1, 'rolled_back', 'STARTED PAUSED UNDEPLOYED'],
+    [2, 'rollback_failed', 'UNDEPLOYED PAUSED UNDEPLOYED'],
+  ])('a person’s roll back whose deploy fails %i time(s): %s', async (times, status, states) => {
+    const h = await harness();
+    const { data, installer } = await run(h);
+    expect(data.status).toBe('installed');
+    h.fake.failingDeploys.set(ONE, times);
+    const answer = answerOf(await installer.rollback(ENGINE, h.command(), h.args));
+    expect([answer.status, h.states()]).toEqual([status, states]);
+    expect(deploysOf(h, ONE)).toBe(3);
+  });
+
+  it('a channel somebody undeployed before its redeploy is left alone, and never “as before”', async () => {
+    const h = await harness();
+    h.fake.fault = (method, p) => {
+      if (method === 'POST' && p.endsWith('/_deploy'))
+        (h.fake.channels[1] as { deployed: boolean }).deployed = false;
+      return undefined;
+    };
+    const { data } = await run(h);
+    expect(ended(data)).toEqual(FAILED);
+    expect(h.states()).toBe('STARTED UNDEPLOYED UNDEPLOYED');
+    expect([deploysOf(h, ONE), deploysOf(h, TWO)]).toEqual([2, 0]);
   });
 });
 

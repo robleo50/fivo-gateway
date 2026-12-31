@@ -54,6 +54,11 @@ const backupSchema = z.strictObject({
   made_at: z.number().int().positive(),
   local: z.array(entrySchema),
   trusted: z.array(entrySchema),
+  /**
+   * Written when a roll back failed: the channels that were deployed before. A later roll
+   * back of a person finds one of them undeployed and must not say that all is as before.
+   */
+  deployed_before: z.array(z.string().regex(UUID)).max(4000).optional(),
 });
 /** A backup, open in memory. Its keys never leave the gateway. */
 export type StoreBackup = z.infer<typeof backupSchema>;

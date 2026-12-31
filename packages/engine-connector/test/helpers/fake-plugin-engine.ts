@@ -138,8 +138,17 @@ export class FakePluginEngine {
   onDefinitionPut: ((channelId: string, n: number) => void) | undefined;
   #definitionGets = 0;
   #definitionPuts = 0;
-  /** Controls (by `action:channelId`) that answer 500 and do nothing. */
+  /**
+   * Controls (by `action:channelId`) that answer 500 and do nothing; a deploy that fails
+   * leaves the channel UNDEPLOYED, as Mirth 4.5.2 does.
+   */
   readonly failingControls = new Set<string>();
+  /** The next n deploys of a channel fail as on Mirth 4.5.2: 204, and it is UNDEPLOYED. */
+  readonly failingDeploys = new Map<string, number>();
+  /** The saved revision of a channel that has no definition here. */
+  readonly revisions = new Map<string, number>();
+  /** The code of the one code template, linked to every channel; undefined: answers 500. */
+  templateCode: string | undefined = 'made-up template';
   serverId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
   user = 'made-up-user';
   password = 'made-up-pass phrase&=1';
@@ -376,6 +385,13 @@ export class FakePluginEngine {
     return true;
   }
 
+  /** A deploy that failed: the channel was undeployed first and did not come up. */
+  #failDeploy(path: string): void {
+    const id = /^\/api\/channels\/([0-9a-f-]{36})\/_deploy$/.exec(path)?.[1];
+    const channel = this.channels.find((one) => one.id === id);
+    if (channel !== undefined) channel.deployed = false;
+  }
+
   // --- http ------------------------------------------------------------------------------
 
   #handle(request: IncomingMessage, body: string, response: ServerResponse): void {
@@ -414,7 +430,10 @@ export class FakePluginEngine {
       setTimeout(() => this.act(method, path, body, url.search), this.lateMs);
       return void request.socket.destroy();
     }
-    if (typeof fault === 'number') return send(fault, { status: 'made-up' });
+    if (typeof fault === 'number') {
+      this.#failDeploy(path);
+      return send(fault, { status: 'made-up' });
+    }
     const answer = this.act(method, path, body, url.search);
     if (fault === 'drop_after') return void request.socket.destroy();
     send(answer.status, answer.body, answer.type);
@@ -451,7 +470,11 @@ export class FakePluginEngine {
     const held = /^\/api\/channels\/([0-9a-f-]{36})$/.exec(path)?.[1];
     if (held !== undefined && (method === 'GET' || method === 'PUT')) {
       if (method === 'GET') this.onDefinitionGet?.(held, ++this.#definitionGets);
-      const current = this.definitions.get(held);
+      const current =
+        this.definitions.get(held) ??
+        (method === 'GET' && this.channels.some((one) => one.id === held)
+          ? { channel: { id: held, revision: this.revisions.get(held) ?? 1 } }
+          : undefined);
       if (current === undefined) return { status: 404, body: { status: '404' } };
       if (method === 'GET') {
         return { status: 200, body: xmlOfText(JSON.stringify(current)), type: 'application/xml' };
@@ -469,6 +492,18 @@ export class FakePluginEngine {
     }
     if (method === 'GET') {
       if (path === '/api/server/version') return { status: 200, body: '4.5.2', type: 'text/plain' };
+      if (path === '/api/codeTemplateLibraries' || path === '/api/codeTemplates') {
+        if (this.templateCode === undefined) return { status: 500 };
+        const id = '99999999-7777-4333-8444-555555555555';
+        return {
+          status: 200,
+          type: 'application/xml',
+          body:
+            path === '/api/codeTemplates'
+              ? `<list><codeTemplate version="4.5.2"><id>${id}</id><name>made-up</name><revision>1</revision><properties class="com.mirth.connect.model.codetemplates.BasicCodeTemplateProperties"><type>FUNCTION</type><code>${this.templateCode}</code></properties></codeTemplate></list>`
+              : `<list><codeTemplateLibrary version="4.5.2"><id>${id}</id><name>made-up</name><revision>1</revision><includeNewChannels>true</includeNewChannels><enabledChannelIds/><disabledChannelIds/><codeTemplates><codeTemplate version="4.5.2"><id>${id}</id></codeTemplate></codeTemplates></codeTemplateLibrary></list>`,
+        };
+      }
       if (path === '/api/extensions/plugins') {
         const entry =
           this.pluginVersion === undefined
@@ -514,7 +549,16 @@ export class FakePluginEngine {
     const channel = this.channels.find((one) => one.id === control?.[1]);
     if (method === 'POST' && control !== null && channel !== undefined) {
       const action = control[2] as string;
-      if (this.failingControls.has(`${action}:${channel.id}`)) return { status: 500 };
+      if (this.failingControls.has(`${action}:${channel.id}`)) {
+        this.#failDeploy(path);
+        return { status: 500 };
+      }
+      const failing = this.failingDeploys.get(channel.id) ?? 0;
+      if (action === 'deploy' && failing > 0) {
+        this.failingDeploys.set(channel.id, failing - 1);
+        this.#failDeploy(path);
+        return { status: 204 };
+      }
       return this.control(action, channel) ? { status: 204 } : { status: 500 };
     }
     return { status: 404, body: { status: '404' } };

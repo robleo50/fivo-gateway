@@ -99,6 +99,15 @@ const journalSchema = z.strictObject({
         state: z.enum(['STARTED', 'PAUSED', 'STOPPED']),
         /** True once its redeploy was about to be sent. */
         redeploy_begun: z.boolean(),
+        /**
+         * What was saved when the command began: the channel's revision (an install's and a
+         * person's roll back; an assignment has its sealed copy) and a digest of the code
+         * templates linked to it. A channel that is not deployed shows neither, and a roll
+         * back deploys one again only when both are the same. Not there (an older gateway's
+         * journal, or it could not be read): not known, so it is not deployed.
+         */
+        revision: z.number().int().min(0).optional(),
+        templates: z.string().regex(FINGERPRINT).optional(),
       }),
     )
     .max(2000),
