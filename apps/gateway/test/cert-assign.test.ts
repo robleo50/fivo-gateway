@@ -34,6 +34,7 @@ import { RenewalRunner } from '../src/renewals';
 import { RenewalStore } from '../src/renewal-store';
 import { StateDir } from '../src/state';
 import { StoreBackups } from '../src/store-backups';
+import { WATCH_CASES, watchTraffic } from './helpers/watch-traffic';
 
 // M29 C3b (openspec/changes/m29-assign-certificate-person, tasks 2.1 to 2.5): `certificate.assign`
 // against the fake plugin engine, through the real session, pin and allow-list. Keys and
@@ -555,6 +556,42 @@ describe('an assignment that works', () => {
     expect(h.stateOf()).toBe('UNDEPLOYED');
     const plugins = pluginsOf(h.held(), 0)[BLOCK] as Json;
     expect(plugins.serverCertificateAlias).toBe('new-one');
+  });
+});
+
+describe('the watch, with counters as a real engine moves them', () => {
+  it.each(WATCH_CASES)('$name', async (one) => {
+    const h = await harness();
+    const before = h.held();
+    const listener = one.side === 'listener';
+    if (listener) h.flags.probe = false;
+    const change: CertAssignChange = listener
+      ? { server_certificate: ref('new-one', fresh) }
+      : {
+          trusted_certificates: [ref('partner-2', o2)],
+          revocation_checks_off: true,
+          hostname_check_off: true,
+        };
+    const traffic = watchTraffic(h.fake, listener ? [0, 0] : [0, 1], one);
+    const data = answerOf(
+      await h
+        .installer(traffic.wrap, { watchMs: one.watchMs })
+        .assign(ENGINE, h.command(), h.args(change, { meta_data_id: listener ? 0 : 1 })),
+    );
+    expect(stepsOf(data)).toContain(`verify:${one.verify}`);
+    if (one.verify === 'failed') {
+      expect([data.status, data.reason_code]).toEqual(['rolled_back', 'verify_failed']);
+      // The old settings are back: two saves on, the same content.
+      const expected = structuredClone(before);
+      expected.channel.revision += 2;
+      expect(comparable(h.held())).toEqual(comparable(expected));
+    } else {
+      expect(data).toMatchObject({ status: 'assigned', reason_code: null, check: 'not_probed' });
+      expect(h.held().channel.revision).toBe(before.channel.revision + 1);
+    }
+    expect(h.stateOf()).toBe('STARTED');
+    if (one.readings !== undefined) expect(traffic.readings()).toBe(one.readings);
+    else expect(traffic.readings()).toBeGreaterThan(2);
   });
 });
 

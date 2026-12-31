@@ -2070,11 +2070,12 @@ export class CertInstaller {
           state: comesUp,
           facts: {
             initialState: at.facts.initialState,
-            // Watched, never probed: the connector as a sender, whatever it is.
+            // Watched, never probed, each side by its own counter: without an address a
+            // listener is not probed.
             connectors:
               connector === undefined || connector.kind === 'other'
                 ? []
-                : [{ ...connector, kind: 'sender' as const, host: null, port: null }],
+                : [{ ...connector, host: null, port: null }],
           },
         };
         const print = { old_fingerprint: '', new_fingerprint: '' };
@@ -2832,7 +2833,8 @@ export class CertInstaller {
    * After the redeploys. A listener that presented the old certificate must present the new
    * one; one that presented another does not use this alias and must present the new one or
    * the same as before. Listeners that could not be probed and every sender are watched,
-   * all at the same time.
+   * all at the same time. A message passed when a sender SENT it or a listener RECEIVED it:
+   * a sender's RECEIVED also rises with each message that only joins its queue.
    */
   async #verify(
     run: Run,
@@ -2843,7 +2845,7 @@ export class CertInstaller {
   ): Promise<StepOutcome> {
     if (plans.length === 0) return 'skipped';
     const { session } = run;
-    const watched = new Set<string>();
+    const watched = new Map<string, 'SENT' | 'RECEIVED'>();
     const listeners: { host: string; port: number; before: string }[] = [];
     for (const plan of plans) {
       for (const one of plan.facts.connectors) {
@@ -2851,7 +2853,9 @@ export class CertInstaller {
         const before = probed.get(key) ?? null;
         if (one.kind === 'listener' && before !== null && one.host !== null && one.port !== null) {
           listeners.push({ host: one.host, port: one.port, before });
-        } else if (one.kind !== 'other') watched.add(key);
+        } else if (one.kind !== 'other') {
+          watched.set(key, one.kind === 'listener' ? 'RECEIVED' : 'SENT');
+        }
       }
     }
     // The first reading of the watch is taken after the last redeploy.
@@ -2870,14 +2874,15 @@ export class CertInstaller {
     }
     if (watched.size === 0) return 'ok';
     const connectorsOf = (statuses: readonly DashboardStatus[]) => {
-      const out = new Map<string, { sent: number; error: number; queued: number }>();
+      const out = new Map<string, { passed: number; error: number; queued: number }>();
       for (const status of statuses) {
         if (status.state === 'UNDEPLOYED') continue;
         for (const one of status.connectors) {
           const key = `${status.channelId}:${one.metaDataId}`;
-          if (!watched.has(key)) continue;
+          const passes = watched.get(key);
+          if (passes === undefined) continue;
           out.set(key, {
-            sent: count(one.statistics, 'SENT') + count(one.statistics, 'RECEIVED'),
+            passed: count(one.statistics, passes),
             error: count(one.statistics, 'ERROR'),
             queued: one.queued,
           });
@@ -2891,14 +2896,17 @@ export class CertInstaller {
       const over = Date.now() >= watchUntil;
       const now = connectorsOf(await session.channelStatuses());
       idle = true;
-      for (const key of watched) {
+      for (const key of watched.keys()) {
         const a = start.get(key);
         const b = now.get(key);
-        // No longer deployed, an error more, or a queue that grew while nothing was sent
-        // (a sender with a queue shows a refused TLS connection as queued, not as an error).
+        // No longer deployed, or an error more: at once.
         if (a === undefined || b === undefined) return 'failed';
-        if (b.error > a.error || (b.queued > a.queued && b.sent <= a.sent)) return 'failed';
-        if (b.sent > a.sent) idle = false;
+        if (b.error > a.error) return 'failed';
+        // A queue that grew while nothing was sent: a sender with a queue shows a refused TLS
+        // connection as queued, not as an error. Only at the end of the watch: one reading
+        // can catch a healthy sender between "queued" and "sent".
+        if (over && b.queued > a.queued && b.passed <= a.passed) return 'failed';
+        if (b.passed > a.passed) idle = false;
       }
       if (over) break;
       if (this.#deps.now() >= stopAt) return 'failed';

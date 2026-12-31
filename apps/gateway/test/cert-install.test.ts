@@ -32,6 +32,7 @@ import type { LogFields } from '../src/log';
 import { RenewalStore } from '../src/renewal-store';
 import { StateDir } from '../src/state';
 import { StoreBackups } from '../src/store-backups';
+import { WATCH_CASES, watchTraffic } from './helpers/watch-traffic';
 
 // M15 R3 (tasks 4.2 to 4.4, 4.8 to 4.12): the install and the roll back against the fake
 // plugin, through the real session, pin and allow-list. Keys and certificates are made in
@@ -535,6 +536,30 @@ describe('refused before any write', () => {
   });
 });
 
+describe('the watch, with counters as a real engine moves them', () => {
+  it.each(WATCH_CASES)('$name', async (one) => {
+    const h = await harness();
+    // The connector under test is the only one that is watched.
+    const listener = one.side === 'listener';
+    if (listener) {
+      h.flags.probe = false;
+      h.facts.set(pluginChannelId(2), { initialState: 'PAUSED', connectors: [] });
+    }
+    const before = { store: h.store(), states: h.states() };
+    const traffic = watchTraffic(h.fake, listener ? [0, 0] : [1, 1], one);
+    const installer = h.installer(traffic.wrap, { watchMs: one.watchMs });
+    const data = answerOf(await installer.install(ENGINE, h.command(), h.args));
+    expect(stepsOf(data)).toContain(`verify:${one.verify}`);
+    expect([data.status, data.reason_code]).toEqual(
+      one.verify === 'failed' ? ['rolled_back', 'verify_failed'] : ['installed', null],
+    );
+    if (one.verify === 'failed') expect(h.store()).toEqual(before.store);
+    expect(h.states()).toBe(before.states);
+    if (one.readings !== undefined) expect(traffic.readings()).toBe(one.readings);
+    else expect(traffic.readings()).toBeGreaterThan(2);
+  });
+});
+
 describe('a fault after the first write', () => {
   type H = Awaited<ReturnType<typeof harness>>;
   const isPut = (target: string) => (p: string) => p === target;
@@ -661,8 +686,11 @@ describe('a fault after the first write', () => {
       (h) => {
         h.fake.fault = (_m, p) => {
           const sender = h.fake.channels[1]?.connectors[1];
-          if (p === '/api/channels/statuses' && sender !== undefined && h.puts() === 2)
+          if (p === '/api/channels/statuses' && sender !== undefined && h.puts() === 2) {
+            // As a real engine counts: a message that joins the queue was received first.
+            sender.received++;
             sender.queued++;
+          }
           return undefined;
         };
       },

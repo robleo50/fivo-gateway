@@ -46,6 +46,8 @@ export interface PluginConnector {
   metaDataId: number;
   name: string;
   state: ChannelState;
+  /** What came in. A real sender counts a message here before it is sent or queued. */
+  received: number;
   sent: number;
   error: number;
   queued: number;
@@ -300,8 +302,9 @@ export class FakePluginEngine {
   // --- channels --------------------------------------------------------------------------
 
   #status(channel: PluginChannel): Record<string, unknown> {
-    const counts = (sent: number, error: number) => ({
+    const counts = (received: number, sent: number, error: number) => ({
       entry: [
+        { 'com.mirth.connect.donkey.model.message.Status': 'RECEIVED', long: received },
         { 'com.mirth.connect.donkey.model.message.Status': 'SENT', long: sent },
         { 'com.mirth.connect.donkey.model.message.Status': 'ERROR', long: error },
       ],
@@ -314,10 +317,11 @@ export class FakePluginEngine {
       name: channel.name,
       state: channel.deployed ? channel.state : 'UNDEPLOYED',
       statistics: counts(
+        total((one) => one.received),
         total((one) => one.sent),
         total((one) => one.error),
       ),
-      lifetimeStatistics: counts(0, 0),
+      lifetimeStatistics: counts(0, 0, 0),
       queueEnabled: false,
       queued: total((one) => one.queued),
       statusType: 'CHANNEL',
@@ -333,8 +337,8 @@ export class FakePluginEngine {
               ...base,
               name: one.name,
               state: one.state,
-              statistics: counts(one.sent, one.error),
-              lifetimeStatistics: counts(0, 0),
+              statistics: counts(one.received, one.sent, one.error),
+              lifetimeStatistics: counts(0, 0, 0),
               queueEnabled: one.queueEnabled,
               queued: one.queued,
               statusType: one.metaDataId === 0 ? 'SOURCE_CONNECTOR' : 'DESTINATION_CONNECTOR',
@@ -518,5 +522,14 @@ export class FakePluginEngine {
 }
 
 function connector(metaDataId: number, name: string, state: ChannelState): PluginConnector {
-  return { metaDataId, name, state, sent: 0, error: 0, queued: 0, queueEnabled: false };
+  return {
+    metaDataId,
+    name,
+    state,
+    received: 0,
+    sent: 0,
+    error: 0,
+    queued: 0,
+    queueEnabled: false,
+  };
 }
