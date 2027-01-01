@@ -321,6 +321,21 @@ describe('the facts pass', () => {
     );
   });
 
+  it('M40: keeps each channel’s message limit as last read, with its time; none is not the same as not given', async () => {
+    const engine = new FakeInventoryEngine(3);
+    const inventory = inventoryOf(engine, ENGINE);
+    expect(inventory.sync.pruneLimits(ENGINE)).toBeUndefined();
+    engine.channels.get(channelId(2))!.listMetadata = 'none';
+    await inventory.pass();
+    const read = inventory.sync.pruneLimits(ENGINE);
+    inventory.stop();
+    expect(read?.at).toBeGreaterThan(0);
+    expect(read?.channels.get(channelId(1).toLowerCase())).toEqual({ days: 30, errored: false });
+    // The engine gave nothing about this channel: its limit is not known.
+    expect(read?.channels.has(channelId(2).toLowerCase())).toBe(false);
+    expect(read?.channels.has(channelId(3).toLowerCase())).toBe(true);
+  });
+
   it('makes no detail call for an unchanged channel and exactly one for a changed one', async () => {
     const engine = new FakeInventoryEngine(3);
     const inventory = inventoryOf(engine, ENGINE);

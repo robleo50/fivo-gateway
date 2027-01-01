@@ -44,7 +44,6 @@ import {
   CONNECTIONS_SQL,
   DatabaseFailure,
   DatabaseSession,
-  SELF_TEST_ROLE_SQL,
   failureOf,
   locksSql,
 } from './engine-database';
@@ -68,7 +67,13 @@ export function supportingFailureOf(error: unknown): SupportingFailure {
   if (error instanceof SupportingFailure) return error;
   const { code, sqlstate } = failureOf(error);
   return new SupportingFailure(
-    code as Exclude<DatabaseErrorCode, 'not_an_engine_database'>,
+    // M40 tells "no TLS" apart for an engine's own database; here it is `tls_failed`, as before.
+    code === 'tls_not_offered'
+      ? 'tls_failed'
+      : (code as Exclude<
+          DatabaseErrorCode,
+          'not_an_engine_database' | 'tls_not_offered' | 'not_same_machine'
+        >),
     sqlstate,
   );
 }
@@ -140,6 +145,29 @@ const WORDS_ARE_LABELS_SQL = `$4::text[] <@ ${ENUM_LABELS_SQL}
 
 // ---------------------------------------------------------------------------------------------
 // The self-test
+
+/**
+ * The login's own attributes, memberships and what it owns. Catalog only. The engine's own
+ * database has another test since M40 (engine-database.ts): there the login may read everything.
+ */
+const SELF_TEST_ROLE_SQL = `
+SELECT r.rolsuper, r.rolcreatedb, r.rolcreaterole, r.rolreplication, r.rolbypassrls,
+  (SELECT count(*) FROM pg_catalog.pg_auth_members m
+     WHERE m.member = r.oid OR m.roleid = r.oid)::int AS memberships,
+  ((SELECT count(*) FROM pg_catalog.pg_class c WHERE c.relowner = r.oid)
+   + (SELECT count(*) FROM pg_catalog.pg_proc p WHERE p.proowner = r.oid)
+   + (SELECT count(*) FROM pg_catalog.pg_namespace s WHERE s.nspowner = r.oid)
+   + (SELECT count(*) FROM pg_catalog.pg_database d WHERE d.datdba = r.oid))::int AS owned,
+  (SELECT count(*) FROM pg_catalog.pg_default_acl d, LATERAL aclexplode(d.defaclacl) a
+     WHERE a.grantee = r.oid)::int AS default_acls,
+  (EXISTS (SELECT 1 FROM pg_catalog.pg_namespace n, LATERAL aclexplode(n.nspacl) a
+     WHERE ${NOT_SYSTEM} AND a.grantee = r.oid AND a.privilege_type = 'CREATE')
+   OR has_database_privilege(r.oid, current_database(), 'CREATE')) AS can_create,
+  EXISTS (SELECT 1 FROM pg_catalog.pg_namespace n, LATERAL aclexplode(n.nspacl) a
+     WHERE n.nspname = $1 AND a.grantee = 0 AND a.privilege_type = 'CREATE') AS public_can_create,
+  current_setting('server_version_num')::int AS version_num,
+  current_setting('transaction_read_only') = 'on' AS read_only
+FROM pg_catalog.pg_roles r WHERE r.rolname = current_user`;
 
 /**
  * Every right on a table, view or sequence outside the system schemas beyond the list, with its

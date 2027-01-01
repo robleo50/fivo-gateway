@@ -18,6 +18,7 @@ import {
   runChannelSave,
   runChannelImport,
   runChannelRollback,
+  runPruningLimits,
   runDefinitionUpdate,
   EngineAlertError,
   runEngineAlertCreate,
@@ -46,6 +47,10 @@ import {
   CHANNEL_SAVE_TOOL,
   channelCreateArgsSchema,
   channelSaveArgsSchema,
+  fromWireLimits,
+  pruningLimitArgsSchema,
+  SAVE_UNVERIFIED,
+  toWireLimits,
   CODE_TEMPLATE_ROLLBACK_TOOL,
   codeTemplateRollbackArgsSchema,
   CHANGE_TIME_SENTENCES,
@@ -197,6 +202,13 @@ export interface RunnerDeps {
 const isServerSettingsWrite = (tool: string): boolean =>
   tool === SERVER_SETTINGS_UPDATE_TOOL || tool === SERVER_SETTINGS_ROLLBACK_TOOL;
 
+/**
+ * M40 slice 4: the third form of `channel.update`, a change of the pruning limits. The key alone
+ * decides, so a frame that mixes two forms meets one strict schema and is refused.
+ */
+const isLimitsChange = (command: Pick<CommandBody, 'tool' | 'args'>): boolean =>
+  command.tool === CHANNEL_SAVE_TOOL && Object.hasOwn(command.args, 'limits');
+
 export class CommandRunner {
   readonly #deps: RunnerDeps;
   /** Command id -> deadline. Kept on disk so a restart cannot replay a command. */
@@ -290,6 +302,8 @@ export class CommandRunner {
         outcome = await this.#engineAlert(command, command.tool, command.engine_id);
       } else if (isEngineRollbackTool(command.tool) || isEngineUpdateTool(command.tool)) {
         outcome = await this.#settings(command, command.engine_id);
+      } else if (isLimitsChange(command)) {
+        outcome = await this.#pruningLimits(command, command.engine_id);
       } else if (command.tool === CHANNEL_SAVE_TOOL && command.issued_by === undefined) {
         outcome = await this.#save(command, command.engine_id);
       } else if (isUpdateTool(command.tool) || command.tool === CODE_TEMPLATE_ROLLBACK_TOOL) {
@@ -418,6 +432,11 @@ export class CommandRunner {
       );
       return refused === undefined ? { command } : refuse(refused);
     }
+    // M40 slice 4: a change of the pruning limits is a person's alone. Any other issuer's command
+    // that names `limits` is refused whole, before the checks of an update look at it.
+    if (isLimitsChange(command) && command.issued_by !== undefined) {
+      return refuse('tool_not_allowed');
+    }
     // M38 C1a: an agent's change of a channel, or of the code channels share, only while this
     // engine's signed configuration says `open`: not while the organization's switch is at No,
     // and not on an engine whose channels are locked to AI. A missing word counts as locked.
@@ -485,7 +504,8 @@ export class CommandRunner {
     // is written as it is, is never taken from a person.
     if (command.tool === CHANNEL_SAVE_TOOL && command.issued_by === undefined) {
       if (!engine.controls_enabled) return refuse('controls_disabled');
-      if (!channelSaveArgsSchema.safeParse(command.args).success) return refuse('bad_args');
+      const schema = isLimitsChange(command) ? pruningLimitArgsSchema : channelSaveArgsSchema;
+      if (!schema.safeParse(command.args).success) return refuse('bad_args');
       return { command };
     }
     // M10 AC6b2a: an agent's update of a channel's code, of a code template or (M20 U8a) of
@@ -770,6 +790,61 @@ export class CommandRunner {
         restored: answer.restored,
       },
     };
+  }
+
+  /**
+   * M40 slice 4: a person's change of a channel's pruning limits (engine-connector
+   * pruning-limits.ts). The frame holds numbers; the definition is read, edited and written here
+   * and leaves the gateway in no form. The result carries the limits the engine holds at the end,
+   * when they were read, and the two revisions, also when it failed.
+   */
+  async #pruningLimits(
+    command: CommandBody,
+    engineId: string,
+  ): Promise<Omit<Payload<'result'>, 'command_id' | 'at'>> {
+    // The check again, where the call is made: never an agent's, never the system's.
+    if (command.issued_by !== undefined) return { status: 'refused', reason: 'tool_not_allowed' };
+    const { hubNow, log } = this.#deps;
+    const session = this.#deps.session(engineId);
+    if (session === undefined) return { status: 'failed', reason: 'engine_not_ready' };
+    const args = pruningLimitArgsSchema.safeParse(command.args);
+    if (!args.success) return { status: 'refused', reason: 'bad_args' };
+    if (this.#cancelled.has(command.id)) return { status: 'cancelled' };
+    // Commands that change an engine never run late.
+    if (command.deadline <= hubNow()) return { status: 'refused', reason: 'deadline_passed' };
+    const {
+      expected_revision: expectedRevision,
+      was,
+      prune_errored: pruneErrored,
+      set,
+    } = args.data.limits;
+    let answer;
+    try {
+      answer = await runPruningLimits(
+        session,
+        args.data.channel_id,
+        { expectedRevision, was: fromWireLimits(was), pruneErrored, set: fromWireLimits(set) },
+        { maxDefinitionBytes: BACKUP_LIMITS.maxDefinitionBytes },
+      );
+    } catch {
+      // Not one of the known ends, so nobody knows how far it came. Never the error's text.
+      log.warn('pruning_limits.failed', { command_id: command.id, code: SAVE_UNVERIFIED });
+      return { status: 'failed', reason: SAVE_UNVERIFIED };
+    } finally {
+      this.#deps.afterControl(engineId);
+    }
+    const data = {
+      pruning_limits: {
+        held: answer.held === null ? null : toWireLimits(answer.held),
+        revision_before: answer.revisionBefore,
+        revision_after: answer.revisionAfter,
+      },
+    };
+    if (answer.failed !== null) {
+      log.warn('pruning_limits.failed', { command_id: command.id, code: answer.failed });
+      return { status: 'failed', reason: answer.failed, data };
+    }
+    return { status: 'ok', data };
   }
 
   /**

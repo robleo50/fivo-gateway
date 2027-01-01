@@ -2,11 +2,16 @@
  * M30 L3: the scheduled pass over an engine's own database, and the live read of one recipe.
  *
  *   - The fast set (reachable, connections, locks, slow_queries, queue_age) every five
- *     minutes; the slow set (storage, pruning) on the first pass and then every hour.
- *   - Each engine starts at its own offset inside the interval, from a hash of its id, so no
- *     two engines start together.
+ *     minutes; the slow set (storage, disk, pruning) on the first pass and then every hour. In
+ *     it a channel past its message limit is counted at most every six hours (M40).
+ *   - At the gateway's start each engine begins at its own offset inside the interval, from a
+ *     hash of its id, so no two engines start together. A connection that is set or changed
+ *     later starts within seconds, with both sets, whatever wait was running (M40).
+ *   - One timer per engine: setting it always clears the one before.
  *   - A pass never overlaps itself or a live read: one connection per engine at a time. A slow
  *     or failing database doubles the wait, up to an hour.
+ *   - What a pass found about a connection that was changed or removed meanwhile is dropped: it
+ *     is not sent and does not set the wait. The changed one gets its own pass right after.
  *   - The pass does not use the engine's web service at all, so it runs when the engine does
  *     not answer: "database up, engine down" is one of the questions.
  *
@@ -16,6 +21,7 @@ import { createHash } from 'node:crypto';
 import {
   AGENT_CONTROL_LEVELS,
   DATABASE_FAST_RECIPES,
+  DATABASE_OLDER_THAN,
   DATABASE_SLOW_RECIPES,
   ENGINE_DATABASE_LIMITS,
   ENGINE_DATABASE_READ,
@@ -29,6 +35,7 @@ import {
 } from '@fivo/protocol';
 import type {
   DatabaseLogin,
+  DatabaseLoginFacts,
   DatabaseProfile,
   DatabaseRecipe,
   EngineConfig,
@@ -38,8 +45,23 @@ import type {
   SafeKind,
 } from '@fivo/protocol';
 import { z } from 'zod';
-import { DatabaseSession, failureOf, needsChannels, runRecipe, selfTest } from './engine-database';
-import type { DatabaseLimits, SelfTest, SessionOptions } from './engine-database';
+import {
+  DatabaseSession,
+  failureOf,
+  needsChannels,
+  runOlderThan,
+  runRecipe,
+  selfTest,
+} from './engine-database';
+import type {
+  CountMade,
+  DatabaseLimits,
+  PruneLimits,
+  RecipeContext,
+  SelfTest,
+  SessionOptions,
+} from './engine-database';
+import type { FileSystem } from './engine-database-disk';
 import type { Logger } from './log';
 
 type Limits = DatabaseLimits;
@@ -52,15 +74,24 @@ export interface EngineDatabaseDeps {
   log: Logger;
   limits?: Partial<Limits>;
   trace?: SessionOptions['trace'];
+  /** M40: the pruning limits of the engine's channels, from the newest inventory read. */
+  pruneLimits?: (engineId: string) => PruneLimits | undefined;
+  /** Tests choose the drives; the gateway uses the real file system. */
+  files?: FileSystem;
 }
 
 interface Memory {
   profile: DatabaseProfile;
   timer: NodeJS.Timeout | undefined;
-  busy: boolean;
+  /** The profile was set or changed and no pass has begun with it yet. */
+  changed: boolean;
   pass: number;
   /** When the slow set last ran (this gateway's clock); 0 is never. */
   slowAt: number;
+  /** The last slow set had no usable limits: it runs again as soon as there are some. */
+  limitsMissing: boolean;
+  /** The counts past the limit made on this connection: a changed one starts an empty map. */
+  counts: Map<string, CountMade>;
   /** Intervals to wait on top of one, after a slow or failed pass. */
   backoff: number;
 }
@@ -70,6 +101,10 @@ export function passOffsetMs(engineId: string, intervalMs: number): number {
   const digest = createHash('sha256').update(engineId).digest();
   return digest.readUInt32BE(0) % intervalMs;
 }
+
+/** A connection that was just set or changed is tried this soon, plus a small spread. */
+export const CHANGED_START_MS = 1_000;
+const CHANGED_SPREAD_MS = 2_000;
 
 const BACKOFF_CODES = new Set([
   'connect_failed',
@@ -81,6 +116,7 @@ const BACKOFF_CODES = new Set([
   // the customer's log: these wait longer too. A changed profile ends the wait.
   'auth_failed',
   'tls_failed',
+  'tls_not_offered',
   'certificate_mismatch',
   'no_login',
   'login_too_wide',
@@ -104,6 +140,10 @@ export class EngineDatabaseSync {
   readonly #deps: EngineDatabaseDeps;
   readonly #limits: Limits;
   readonly #engines = new Map<string, Memory>();
+  /** Engines with a connection open now. By id, so a removed and re-added engine is one. */
+  readonly #busy = new Set<string>();
+  /** The gateway's first config was taken: what comes after it is a change. */
+  #started = false;
 
   constructor(deps: EngineDatabaseDeps) {
     this.#deps = deps;
@@ -113,30 +153,43 @@ export class EngineDatabaseSync {
   /** The engines of the signed config. One without a `database` profile has no pass. */
   configure(engines: readonly EngineConfig[]): void {
     const seen = new Set<string>();
+    const first = !this.#started;
+    this.#started = true;
     for (const engine of engines) {
       if (engine.database === undefined) continue;
       seen.add(engine.engine_id);
       const known = this.#engines.get(engine.engine_id);
       if (known !== undefined) {
-        // A new profile (an address, a TLS choice, a login sealed again) is tried at the next turn.
-        if (JSON.stringify(known.profile) !== JSON.stringify(engine.database)) known.backoff = 0;
-        known.profile = engine.database;
+        // A new profile (an address, a TLS choice, a login sealed again) is tried now, not at
+        // the end of a wait that an earlier one earned.
+        if (JSON.stringify(known.profile) !== JSON.stringify(engine.database)) {
+          known.profile = engine.database;
+          known.changed = true;
+          known.backoff = 0;
+          known.slowAt = 0;
+          known.counts = new Map();
+          this.#scheduleSoon(engine.engine_id, known);
+        }
         continue;
       }
       const memory: Memory = {
         profile: engine.database,
         timer: undefined,
-        busy: false,
+        changed: !first,
         pass: 0,
         slowAt: 0,
+        limitsMissing: false,
+        counts: new Map(),
         backoff: 0,
       };
       this.#engines.set(engine.engine_id, memory);
-      this.#schedule(
-        engine.engine_id,
-        memory,
-        passOffsetMs(engine.engine_id, this.#limits.fastIntervalMs),
-      );
+      if (first) {
+        this.#schedule(
+          engine.engine_id,
+          memory,
+          passOffsetMs(engine.engine_id, this.#limits.fastIntervalMs),
+        );
+      } else this.#scheduleSoon(engine.engine_id, memory);
     }
     for (const [engineId, memory] of this.#engines) {
       if (seen.has(engineId)) continue;
@@ -155,11 +208,33 @@ export class EngineDatabaseSync {
     this.#engines.clear();
   }
 
+  #context(engineId: string, counts: RecipeContext['counts']): RecipeContext {
+    return {
+      ...(counts === undefined ? {} : { counts }),
+      engineId,
+      now: this.#deps.now,
+      pruneLimits: this.#deps.pruneLimits?.(engineId),
+      ...(this.#deps.files === undefined ? {} : { files: this.#deps.files }),
+    };
+  }
+
+  /** Whether the engine's pruning limits were read recently enough to count with. */
+  #limitsUsable(engineId: string, now: number): boolean {
+    const at = this.#deps.pruneLimits?.(engineId)?.at;
+    return at !== undefined && Math.abs(now - at) <= this.#limits.pruneLimitsMaxAgeMs;
+  }
+
+  /** Sets the engine's one timer: a timer that was running is cleared. */
   #schedule(engineId: string, memory: Memory, delayMs: number): void {
+    clearTimeout(memory.timer);
     memory.timer = setTimeout(() => {
       void this.tick(engineId);
     }, delayMs);
     memory.timer.unref();
+  }
+
+  #scheduleSoon(engineId: string, memory: Memory): void {
+    this.#schedule(engineId, memory, CHANGED_START_MS + passOffsetMs(engineId, CHANGED_SPREAD_MS));
   }
 
   /** One turn of an engine's timer: a pass, then the next turn. */
@@ -171,7 +246,9 @@ export class EngineDatabaseSync {
       pass = await this.runPass(engineId);
     } finally {
       if (this.#engines.get(engineId) === memory) {
-        this.#schedule(engineId, memory, this.#limits.fastIntervalMs * (1 + memory.backoff));
+        // Changed during the pass, or the turn found a read or an older pass running.
+        if (memory.changed) this.#scheduleSoon(engineId, memory);
+        else this.#schedule(engineId, memory, this.#limits.fastIntervalMs * (1 + memory.backoff));
       }
     }
     return pass;
@@ -179,15 +256,23 @@ export class EngineDatabaseSync {
 
   /**
    * One pass, sent as one frame. Undefined when the engine has no profile or a pass or a read
-   * is running (nothing overlaps). Never throws.
+   * is running (nothing overlaps), and when the profile was changed or removed meanwhile.
+   * Never throws.
    */
   async runPass(engineId: string): Promise<EngineDatabasePass | undefined> {
     const memory = this.#engines.get(engineId);
-    if (memory === undefined || memory.busy) return undefined;
-    memory.busy = true;
+    if (memory === undefined || this.#busy.has(engineId)) return undefined;
+    this.#busy.add(engineId);
+    memory.changed = false;
     const started = performance.now();
     const now = this.#deps.now();
-    const slow = memory.slowAt === 0 || now - memory.slowAt >= this.#limits.slowIntervalMs;
+    // After a start the first pass can come before the first inventory read; the counts then do
+    // not wait an hour for the next slow set.
+    const usable = this.#limitsUsable(engineId, now);
+    const slow =
+      memory.slowAt === 0 ||
+      now - memory.slowAt >= this.#limits.slowIntervalMs ||
+      (memory.limitsMissing && usable);
     const recipes: DatabaseRecipe[] = [
       ...DATABASE_FAST_RECIPES,
       ...(slow ? DATABASE_SLOW_RECIPES : []),
@@ -205,7 +290,11 @@ export class EngineDatabaseSync {
       const run = await this.#run(engineId, memory, recipes, slow);
       pass = { ...pass, ...run };
     } finally {
-      memory.busy = false;
+      this.#busy.delete(engineId);
+    }
+    if (this.#engines.get(engineId) !== memory || memory.changed) {
+      this.#deps.log.info('engine_database.pass_dropped', { engine_id: engineId });
+      return undefined;
     }
     pass.took_ms = Math.round(performance.now() - started);
     // A slow or unreachable database is asked less often; a quick pass ends the wait.
@@ -221,7 +310,10 @@ export class EngineDatabaseSync {
     memory.backoff = strained
       ? Math.min(this.#limits.maxBackoff - 1, Math.max(1, memory.backoff * 2))
       : 0;
-    if (slow && pass.outcome === 'ok') memory.slowAt = now;
+    if (slow && pass.outcome === 'ok') {
+      memory.slowAt = now;
+      memory.limitsMissing = !usable;
+    }
     this.#deps.log[pass.outcome === 'ok' ? 'info' : 'warn']('engine_database.pass', {
       engine_id: engineId,
       outcome: pass.outcome,
@@ -253,11 +345,13 @@ export class EngineDatabaseSync {
     const { session, test } = opened;
     try {
       const answers: Record<string, RecipeAnswer> = {};
+      const context = this.#context(engineId, memory.counts);
       for (const recipe of recipes) {
-        answers[recipe] = await runRecipe(recipe, session, test, this.#limits);
+        answers[recipe] = await runRecipe(recipe, session, test, this.#limits, context);
       }
       return {
         outcome: 'ok',
+        login: test.login,
         channels: test.coverage,
         public_can_create: test.publicCanCreate,
         recipes: answers,
@@ -267,7 +361,7 @@ export class EngineDatabaseSync {
     }
   }
 
-  /** Connects and runs the self-test. A login that is too wide never gets a session back. */
+  /** Connects and runs the self-test. A login that is refused never gets a session back. */
   async #open(
     engineId: string,
     memory: Memory,
@@ -275,12 +369,15 @@ export class EngineDatabaseSync {
   ): Promise<
     { session: DatabaseSession; test: SelfTest } | { failed: Partial<EngineDatabasePass> }
   > {
+    // Known as soon as the login's roles are read: said also when something after it fails.
+    let seen: DatabaseLoginFacts | undefined;
     const failed = (error: unknown): { failed: Partial<EngineDatabasePass> } => {
       const failure = failureOf(error);
       return {
         failed: {
           outcome: 'failed',
           code: failure.code,
+          ...(seen === undefined ? {} : { login: seen }),
           ...(failure.sqlstate === undefined ? {} : { sqlstate: failure.sqlstate }),
         },
       };
@@ -306,19 +403,26 @@ export class EngineDatabaseSync {
     }
     let test: SelfTest;
     try {
-      test = await selfTest(session, { rotate: memory.pass, sizes, limits: this.#limits });
+      test = await selfTest(session, {
+        sizes,
+        limits: this.#limits,
+        onLogin: (facts) => {
+          seen = facts;
+        },
+      });
     } catch (error) {
       await session.close();
       return failed(error);
     }
     if (test.tooWide.length > 0) {
-      // Closed before anything else: no recipe runs on a login that can read more.
+      // Closed before anything else: no recipe runs on a login that can write or administer.
       await session.close();
       return {
         failed: {
           outcome: 'login_too_wide',
           code: 'login_too_wide',
           too_wide: test.tooWide,
+          login: test.login,
           public_can_create: test.publicCanCreate,
         },
       };
@@ -347,13 +451,13 @@ export class EngineDatabaseSync {
     const memory = this.#engines.get(engine.engine_id);
     let data: EngineDatabaseReadResult;
     if (memory === undefined) data = { ...base, outcome: 'failed', code: 'not_supported' };
-    else if (memory.busy) data = { ...base, outcome: 'failed', code: 'busy' };
+    else if (this.#busy.has(engine.engine_id)) data = { ...base, outcome: 'failed', code: 'busy' };
     else {
-      memory.busy = true;
+      this.#busy.add(engine.engine_id);
       try {
         const opened = await this.#open(engine.engine_id, memory, recipe === 'storage');
         if ('failed' in opened) {
-          const { outcome, code, sqlstate, too_wide: tooWide } = opened.failed;
+          const { outcome, code, sqlstate, too_wide: tooWide, login } = opened.failed;
           const publicCanCreate = opened.failed.public_can_create;
           data = {
             ...base,
@@ -361,16 +465,36 @@ export class EngineDatabaseSync {
             ...(code === undefined ? {} : { code }),
             ...(sqlstate === undefined ? {} : { sqlstate }),
             ...(tooWide === undefined ? {} : { too_wide: tooWide }),
+            ...(login === undefined ? {} : { login }),
             ...(publicCanCreate === undefined ? {} : { public_can_create: publicCanCreate }),
           };
         } else {
           try {
-            const answer = await runRecipe(recipe, opened.session, opened.test, this.#limits);
+            const { channel_id: channelId, days, errored } = parsed.data;
+            const answer =
+              recipe === DATABASE_OLDER_THAN
+                ? // All three are there: the arguments' schema refuses the recipe without them.
+                  await runOlderThan(
+                    opened.session,
+                    opened.test,
+                    { channelId: channelId ?? '', days: days ?? 0, errored: errored === true },
+                    this.#limits,
+                  )
+                : await runRecipe(
+                    recipe,
+                    opened.session,
+                    opened.test,
+                    this.#limits,
+                    this.#context(engine.engine_id, 'never'),
+                  );
             data = {
               ...base,
               outcome: 'ok',
+              login: opened.test.login,
               public_can_create: opened.test.publicCanCreate,
-              ...(needsChannels(recipe) ? { channels: opened.test.coverage } : {}),
+              ...(recipe === DATABASE_OLDER_THAN || needsChannels(recipe)
+                ? { channels: opened.test.coverage }
+                : {}),
               answer,
             };
           } finally {
@@ -378,7 +502,7 @@ export class EngineDatabaseSync {
           }
         }
       } finally {
-        memory.busy = false;
+        this.#busy.delete(engine.engine_id);
       }
     }
     const checked = engineDatabaseReadResultSchema.safeParse(data);

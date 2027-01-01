@@ -1,10 +1,12 @@
 /**
- * M30 L3: the setup script a customer's database administrator runs on the engine's own
- * PostgreSQL database, and the lists the gateway's self-test holds the login to.
+ * The login Fivo's gateway reads an engine's own PostgreSQL database with.
  *
- * One text, shipped with the gateway (`fivo-gateway database-setup-script`) and shown in the
- * app. It holds no password and no name of a customer. The script and the self-test read the
- * same column lists from here, so they cannot drift apart.
+ * Since M40 (Rob, 2026-12-30) the database administrator makes a login that is a member of
+ * pg_read_all_data and pg_monitor; the statements for it are at the end of this file. The
+ * script below is M30's: it makes a login limited to the health columns. It is in no screen any
+ * more. `fivo-gateway database-setup-script` still prints it for a customer who wants the
+ * limited login, and a login it made keeps working. It holds no password and no name of a
+ * customer.
  */
 
 /** The login the script makes when the administrator does not choose another name. */
@@ -70,7 +72,11 @@ const list = (columns: readonly string[]): string => columns.map((c) => `'${c}'`
  * The script. Run it as a superuser, connected to the engine's database; run it again after
  * new channels were made. It is one transaction: it finishes whole or changes nothing.
  */
-export const ENGINE_DATABASE_SETUP_SQL = `-- Fivo: a read-only health login for the engine's own PostgreSQL database.
+export const ENGINE_DATABASE_SETUP_SQL = `-- Fivo: a LIMITED read-only login for the engine's own PostgreSQL database.
+--
+-- Optional. Fivo is normally set up with a login that is a member of pg_read_all_data and
+-- pg_monitor (the engine's page, Database). Use this script only for a login that must not be
+-- able to read message content.
 --
 -- Run as a superuser, connected to the ENGINE'S database (psql, pgAdmin or DBeaver).
 -- Run it again whenever channels were added: a new channel has new tables, and the login
@@ -220,3 +226,41 @@ BEGIN
 END
 $fivo$;
 `;
+
+// ---------------------------------------------------------------------------------------------
+// M40: the login without a script. One place for the statements: the page shows them, and the
+// gateway's tests run them on PostgreSQL 14, 16 and 18.
+
+/** What stands where the password goes. The administrator replaces it in their own tool. */
+export const ENGINE_DATABASE_PASSWORD_PLACEHOLDER = '<choose-a-password>';
+/** What stands where the login's name goes: Fivo does not know the name (it is sealed). */
+export const ENGINE_DATABASE_LOGIN_PLACEHOLDER = '<login>';
+
+/** Makes the login, on PostgreSQL 14 and newer. Two statements; no password in them. */
+export const engineDatabaseLoginSql = (login: string = ENGINE_DATABASE_DEFAULT_LOGIN): string =>
+  `CREATE ROLE ${login} LOGIN PASSWORD '${ENGINE_DATABASE_PASSWORD_PLACEHOLDER}';
+GRANT pg_read_all_data, pg_monitor TO ${login};`;
+
+/** What to grant instead on PostgreSQL 13 and older, which has no pg_read_all_data. */
+export const engineDatabaseOldServerSql = (
+  login: string = ENGINE_DATABASE_LOGIN_PLACEHOLDER,
+  schema = 'public',
+  engineRole = '<engine-login>',
+): string =>
+  `GRANT USAGE ON SCHEMA ${schema} TO ${login};
+GRANT SELECT ON ALL TABLES IN SCHEMA ${schema} TO ${login};
+ALTER DEFAULT PRIVILEGES FOR ROLE ${engineRole} IN SCHEMA ${schema} GRANT SELECT ON TABLES TO ${login};
+GRANT pg_monitor TO ${login};`;
+
+/**
+ * The statement that lets roles take effect that the login holds and does not inherit. Up to
+ * PostgreSQL 15 that is the login's own setting; from 16 on it is an option of each grant.
+ */
+export const engineDatabaseInheritSql = (
+  versionNum: number,
+  roles: readonly string[],
+  login: string = ENGINE_DATABASE_LOGIN_PLACEHOLDER,
+): string =>
+  versionNum >= 160000
+    ? `GRANT ${roles.join(', ')} TO ${login} WITH INHERIT TRUE;`
+    : `ALTER ROLE ${login} INHERIT;`;

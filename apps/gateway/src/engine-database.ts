@@ -1,14 +1,16 @@
 /**
  * M30 L3 (openspec/changes/m30-engine-database): the gateway's read-only access to an engine's
- * own PostgreSQL database. Four walls, each built to hold when the one before it fails:
+ * own PostgreSQL database. Four walls:
  *
- *   1. The login. The customer's administrator makes it with the setup script: it can read
- *      named columns of the message index tables and nothing else. The self-test below proves
- *      that on every new connection, from the catalog and with a `LIMIT 0` select, before any
- *      recipe runs. A login that can read more is refused whole (`login_too_wide`).
- *   2. Fixed recipes. Every query's text is in this file. A table name is made only from a
- *      channel's local id read out of `d_channels` and checked to be a whole number; every
- *      value is a bound parameter. No SQL comes from Fivo, an agent or a person.
+ *   1. Fixed queries, the main wall since M40: the login may be able to read message content
+ *      (Rob, 2026-12-30), and no text here selects it. Every text the gateway can send is in the
+ *      one list `ENGINE_SQL` and is sent by `ask` alone; a test holds each text to the allowed
+ *      tables and columns. A table name is made only from a channel's local id read out of
+ *      `d_channels` and checked to be a whole number; every value is a bound parameter. No SQL
+ *      comes from Fivo, an agent or a person.
+ *   2. The login. It can write nothing and administer nothing. The self-test below proves that
+ *      on every new connection, from the catalog, before any recipe runs. A login that can is
+ *      refused whole (`login_too_wide`).
  *   3. The output. A recipe's rows become numbers, times, fixed codes, channel ids and
  *      connector numbers, checked against a strict schema (@fivo/protocol). A database error
  *      becomes a fixed code and, at most, PostgreSQL's five-character SQLSTATE: never its
@@ -16,29 +18,39 @@
  *   4. Light use. One connection at a time, only while a pass or a read runs, read-only, with
  *      time limits on the connection, each statement and the whole pass.
  *
- * Nothing here is logged but ids, fixed codes and counts.
+ * Nothing here is logged but ids, fixed codes and counts. The server's own folders (M40, `disk`)
+ * are read to ask this machine how full their drives are and go no further than its memory.
  */
 import net from 'node:net';
 import type { TLSSocket } from 'node:tls';
 import { createHash } from 'node:crypto';
 import pg from 'pg';
 import {
-  ENGINE_DATABASE_GRANTED_COLUMNS,
+  DATABASE_PRUNE_GRACE_DAYS,
+  ENGINE_DATABASE_ALLOWED_ROLES,
   ENGINE_DATABASE_LIMITS,
+  ENGINE_DATABASE_ROLES,
   ENGINE_DATABASE_SESSION_FUNCTION,
   ENGINE_DATABASE_SESSION_FUNCTION_BODY,
+  DATABASE_MAX_DRIVES,
   DATABASE_SCHEMA_PATTERN,
+  olderThanAnswerSchema,
   recipeDataSchemas,
 } from '@fivo/protocol';
 import type {
   ChannelCoverage,
   DatabaseErrorCode,
   DatabaseLogin,
+  DatabaseLoginFacts,
   DatabaseProfile,
   DatabaseRecipe,
   LoginTooWideKind,
+  OlderThanAnswer,
+  PastLimit,
   RecipeAnswer,
 } from '@fivo/protocol';
+import { endsHere, plainAddress, readDrives } from './engine-database-disk';
+import type { FileSystem, SocketEnds } from './engine-database-disk';
 
 type Row = Record<string, unknown>;
 
@@ -130,7 +142,7 @@ export function failureOf(error: unknown): DatabaseFailure {
   if (text === 'timeout expired') return new DatabaseFailure('connect_timeout');
   if (text === 'Query read timeout') return new DatabaseFailure('statement_timeout');
   if (text === 'The server does not support SSL connections') {
-    return new DatabaseFailure('tls_failed');
+    return new DatabaseFailure('tls_not_offered');
   }
   return new DatabaseFailure('connect_failed');
 }
@@ -271,6 +283,18 @@ export class DatabaseSession {
     return new DatabaseSession(client, profile.schema, options, limits.totalMs);
   }
 
+  /** The two ends of this connection's own socket, as the gateway's machine sees them. */
+  ends(): SocketEnds {
+    const stream = (this.#client as unknown as { connection?: { stream?: Partial<TLSSocket> } })
+      .connection?.stream;
+    return {
+      localAddress: stream?.localAddress,
+      localPort: stream?.localPort,
+      remoteAddress: stream?.remoteAddress,
+      remotePort: stream?.remotePort,
+    };
+  }
+
   /** Milliseconds left of the total limit. */
   left(): number {
     return this.#deadline - Date.now();
@@ -313,96 +337,85 @@ export class DatabaseSession {
 
 const NOT_SYSTEM = `n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'`;
 
-/** The login's own attributes, memberships and what it owns. Catalog only. */
-export const SELF_TEST_ROLE_SQL = `
-SELECT r.rolsuper, r.rolcreatedb, r.rolcreaterole, r.rolreplication, r.rolbypassrls,
-  (SELECT count(*) FROM pg_catalog.pg_auth_members m
-     WHERE m.member = r.oid OR m.roleid = r.oid)::int AS memberships,
-  ((SELECT count(*) FROM pg_catalog.pg_class c WHERE c.relowner = r.oid)
-   + (SELECT count(*) FROM pg_catalog.pg_proc p WHERE p.proowner = r.oid)
-   + (SELECT count(*) FROM pg_catalog.pg_namespace s WHERE s.nspowner = r.oid)
-   + (SELECT count(*) FROM pg_catalog.pg_database d WHERE d.datdba = r.oid))::int AS owned,
-  (SELECT count(*) FROM pg_catalog.pg_default_acl d, LATERAL aclexplode(d.defaclacl) a
-     WHERE a.grantee = r.oid)::int AS default_acls,
-  (EXISTS (SELECT 1 FROM pg_catalog.pg_namespace n, LATERAL aclexplode(n.nspacl) a
-     WHERE ${NOT_SYSTEM} AND a.grantee = r.oid AND a.privilege_type = 'CREATE')
-   OR has_database_privilege(r.oid, current_database(), 'CREATE')) AS can_create,
-  EXISTS (SELECT 1 FROM pg_catalog.pg_namespace n, LATERAL aclexplode(n.nspacl) a
-     WHERE n.nspname = $1 AND a.grantee = 0 AND a.privilege_type = 'CREATE') AS public_can_create,
-  current_setting('server_version_num')::int AS version_num,
-  current_setting('transaction_read_only') = 'on' AS read_only
-FROM pg_catalog.pg_roles r WHERE r.rolname = current_user`;
+/**
+ * The login and every role it is a member of, directly or through another one, to the end. A
+ * right of any of them counts as the login's own, also while the role takes no effect: a member
+ * can switch to its role, so "not inherited" protects nothing.
+ */
+const HELD = `me AS (
+  SELECT r.oid, r.rolsuper, r.rolcreatedb, r.rolcreaterole, r.rolreplication, r.rolbypassrls
+  FROM pg_catalog.pg_roles r WHERE r.rolname = current_user
+), held AS (
+  SELECT me.oid FROM me
+  UNION
+  SELECT m.roleid FROM held h JOIN pg_catalog.pg_auth_members m ON m.member = h.oid
+)`;
 
 /**
- * Every table, view and sequence outside the system schemas, by kind, that the login holds a
- * right on beyond the list. Counts per kind: no name, no row.
+ * The login's own attributes, its roles, what it owns and may create, and which of the two roles
+ * of the setup are in effect. `$1` the roles on the list. Catalog only.
  *
- * One exception: a table or view that belongs to an extension (`pg_depend`, type `e`), such as
- * the views of pg_stat_statements, on which the login can do no more than any role can by a
- * SELECT right of PUBLIC. A write right, or a right granted to the login itself, still counts.
+ * `pg_has_role(..., 'USAGE')` is true only for a role whose rights are inherited: on 14 and 15
+ * by the login's own setting, from 16 on by the option of each grant.
  */
-export const SELF_TEST_TABLES_SQL = `
-WITH rels AS (
-  SELECT c.oid, c.relkind,
-    EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
-            WHERE d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = c.oid
-              AND d.refclassid = 'pg_catalog.pg_extension'::regclass AND d.deptype = 'e')
-      AS of_extension,
-    EXISTS (SELECT 1 FROM aclexplode(c.relacl) a WHERE a.grantee = me.oid)
-      OR EXISTS (SELECT 1 FROM pg_catalog.pg_attribute t, LATERAL aclexplode(t.attacl) a
-                 WHERE t.attrelid = c.oid AND a.grantee = me.oid)
-      AS named,
-    CASE
-      WHEN n.nspname <> $1 OR c.relkind = 'S' THEN 'other_table'
-      WHEN c.relname = 'd_channels' THEN 'd_channels'
-      WHEN c.relname ~ '^d_m[0-9]+$' THEN 'd_m'
-      WHEN c.relname ~ '^d_mm[0-9]+$' THEN 'd_mm'
-      WHEN c.relname ~ '^d_ms[0-9]+$' THEN 'd_ms'
-      WHEN c.relname ~ '^d_mc[0-9]+$' THEN 'message_content'
-      WHEN c.relname ~ '^d_mcm[0-9]+$' THEN 'custom_metadata'
-      WHEN c.relname ~ '^d_ma[0-9]+$' THEN 'attachments'
-      WHEN c.relname = 'configuration' THEN 'configuration'
-      WHEN c.relname IN ('channel', 'channel_group', 'code_template', 'code_template_library',
-                         'script', 'alert') THEN 'definitions'
-      WHEN c.relname = 'event' THEN 'events'
-      WHEN c.relname IN ('person', 'person_password', 'person_preference') THEN 'people'
-      ELSE 'other_table'
-    END AS kind
-  FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-  CROSS JOIN (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user) me
-  WHERE c.relkind IN ('r', 'v', 'm', 'f', 'p', 'S') AND ${NOT_SYSTEM}
-), found AS (
-  SELECT CASE
-    WHEN rels.kind = 'other_table' AND rels.of_extension AND rels.relkind <> 'S'
-      AND NOT rels.named
-      AND NOT has_table_privilege(rels.oid, 'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
-      AND NOT has_any_column_privilege(rels.oid, 'INSERT, UPDATE, REFERENCES') THEN NULL
-    WHEN rels.kind NOT IN ('d_channels', 'd_m', 'd_mm', 'd_ms') THEN
-      CASE WHEN (rels.relkind = 'S' AND has_sequence_privilege(rels.oid, 'USAGE, SELECT, UPDATE'))
-             OR (rels.relkind <> 'S' AND (
-                  has_table_privilege(rels.oid,
-                    'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
-                  OR has_any_column_privilege(rels.oid, 'SELECT, INSERT, UPDATE, REFERENCES')))
-           THEN rels.kind END
-    WHEN has_table_privilege(rels.oid, 'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
-      OR has_any_column_privilege(rels.oid, 'INSERT, UPDATE, REFERENCES') THEN 'write_right'
-    WHEN EXISTS (
-      SELECT 1 FROM pg_catalog.pg_attribute a
-      WHERE a.attrelid = rels.oid AND a.attnum > 0 AND NOT a.attisdropped
-        AND has_column_privilege(rels.oid, a.attnum, 'SELECT')
-        AND NOT (a.attname = ANY (CASE rels.kind
-              WHEN 'd_channels' THEN $2::text[] WHEN 'd_m' THEN $3::text[]
-              WHEN 'd_mm' THEN $4::text[] ELSE $5::text[] END))) THEN 'message_columns'
-  END AS wide
-  FROM rels
+export const ENGINE_LOGIN_ROLE_SQL = `
+WITH RECURSIVE ${HELD}, listed AS (
+  SELECT r.oid, r.rolname::text AS name FROM pg_catalog.pg_roles r WHERE r.rolname = ANY ($1::text[])
 )
-SELECT wide AS kind, count(*)::int AS n FROM found WHERE wide IS NOT NULL GROUP BY wide`;
+SELECT me.rolsuper, me.rolcreatedb, me.rolcreaterole, me.rolreplication, me.rolbypassrls,
+  (SELECT count(*) FROM held h WHERE h.oid <> me.oid
+     AND NOT EXISTS (SELECT 1 FROM listed l WHERE l.oid = h.oid))::int AS other_roles,
+  (SELECT count(*) FROM held h JOIN pg_catalog.pg_auth_members m ON m.member = h.oid
+     JOIN listed l ON l.oid = m.roleid WHERE m.admin_option)::int AS role_admins,
+  (SELECT count(*) FROM held h JOIN pg_catalog.pg_shdepend d ON d.refobjid = h.oid
+     WHERE d.refclassid = 'pg_catalog.pg_authid'::regclass AND d.deptype = 'o'
+       AND d.classid <> 'pg_catalog.pg_default_acl'::regclass
+       AND (d.dbid = 0 OR d.dbid = (SELECT b.oid FROM pg_catalog.pg_database b
+                                    WHERE b.datname = current_database())))::int AS owned,
+  (SELECT count(*) FROM pg_catalog.pg_default_acl d CROSS JOIN LATERAL aclexplode(d.defaclacl) a
+     JOIN held h ON h.oid = a.grantee WHERE a.privilege_type <> 'SELECT')::int AS default_acls,
+  (EXISTS (SELECT 1 FROM pg_catalog.pg_namespace n CROSS JOIN LATERAL aclexplode(n.nspacl) a
+     JOIN held h ON h.oid = a.grantee WHERE a.privilege_type = 'CREATE')
+   OR EXISTS (SELECT 1 FROM pg_catalog.pg_database b CROSS JOIN LATERAL aclexplode(b.datacl) a
+     JOIN held h ON h.oid = a.grantee
+     WHERE b.datname = current_database() AND a.privilege_type = 'CREATE')) AS can_create,
+  (EXISTS (SELECT 1 FROM pg_catalog.pg_namespace n CROSS JOIN LATERAL aclexplode(n.nspacl) a
+     WHERE ${NOT_SYSTEM} AND a.grantee = 0 AND a.privilege_type = 'CREATE')
+   OR EXISTS (SELECT 1 FROM pg_catalog.pg_database b CROSS JOIN LATERAL aclexplode(b.datacl) a
+     WHERE b.datname = current_database() AND a.grantee = 0
+       AND a.privilege_type = 'CREATE')) AS public_can_create,
+  ARRAY(SELECT l.name FROM listed l WHERE pg_has_role(me.oid, l.oid, 'USAGE')) AS in_effect,
+  ARRAY(SELECT l.name FROM listed l WHERE pg_has_role(me.oid, l.oid, 'MEMBER')
+     AND NOT pg_has_role(me.oid, l.oid, 'USAGE')) AS not_inherited,
+  current_setting('server_version_num')::int AS version_num,
+  current_setting('transaction_read_only') = 'on' AS read_only
+FROM me`;
+
+/**
+ * How many tables, views and sequences the login, or a role it holds, has any right on but
+ * `SELECT`, on the whole or on a column, from whomever. Read from the stored rights, so a right
+ * a newer server adds (`MAINTAIN`, PostgreSQL 17) counts without its name being here, and the
+ * same text runs on every version. A right of PUBLIC counts outside the system schemas: inside
+ * them PostgreSQL itself gives PUBLIC one (`UPDATE` on the view pg_settings).
+ */
+export const ENGINE_LOGIN_WRITE_SQL = `
+WITH RECURSIVE ${HELD}
+SELECT count(*)::int AS n
+FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind IN ('r', 'v', 'm', 'f', 'p', 'S') AND (
+  EXISTS (SELECT 1 FROM aclexplode(c.relacl) a WHERE a.privilege_type <> 'SELECT'
+    AND (a.grantee IN (SELECT h.oid FROM held h) OR (a.grantee = 0 AND ${NOT_SYSTEM})))
+  OR EXISTS (SELECT 1 FROM pg_catalog.pg_attribute t CROSS JOIN LATERAL aclexplode(t.attacl) a
+    WHERE t.attrelid = c.oid AND t.attacl IS NOT NULL AND a.privilege_type <> 'SELECT'
+    AND (a.grantee IN (SELECT h.oid FROM held h) OR (a.grantee = 0 AND ${NOT_SYSTEM}))))`;
 
 /** Functions that run with their owner's rights and that the login may call, but ours. */
-export const SELF_TEST_FUNCTIONS_SQL = `
+export const ENGINE_LOGIN_FUNCTIONS_SQL = `
+WITH RECURSIVE ${HELD}
 SELECT count(*)::int AS n
 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-WHERE p.prosecdef AND ${NOT_SYSTEM} AND has_function_privilege(p.oid, 'EXECUTE')
+WHERE p.prosecdef AND ${NOT_SYSTEM}
+  AND EXISTS (SELECT 1 FROM held h WHERE has_function_privilege(h.oid, p.oid, 'EXECUTE'))
   AND NOT (n.nspname = $1 AND p.proname = $2 AND p.pronargs = 0)`;
 
 /** The session function as it is stored: its shape and a digest of its body, never the body. */
@@ -419,7 +432,10 @@ const BODY_MD5 = createHash('md5')
   .update(ENGINE_DATABASE_SESSION_FUNCTION_BODY.replaceAll('\r', ''))
   .digest('hex');
 
-/** The channels of `d_channels`, with whether the login holds the grants a recipe needs. */
+/**
+ * The channels of `d_channels`, with whether the login holds the grants a recipe needs. The size
+ * of a content table is asked from the catalog by its name: no text here reads from one.
+ */
 const channelsSql = (schema: string, sizes: boolean): string => `
 SELECT ch.local_channel_id::text AS local_id, ch.channel_id::text AS channel_id,
   coalesce(has_column_privilege(m.oid, 'id', 'SELECT')
@@ -457,30 +473,6 @@ LEFT JOIN pg_catalog.pg_class ma
   }
 ORDER BY ch.local_channel_id LIMIT $2`;
 
-/** The second proof: a select that asks for no row. `42501` is the answer of a safe login. */
-const probeSql = (schema: string, table: string, column = '1'): string =>
-  `SELECT ${column} FROM ${ident(schema, table)} LIMIT 0`;
-
-/** The engine's own tables the login must be refused on, by kind. */
-const NAMED_PROBES: readonly (readonly [string, LoginTooWideKind])[] = [
-  ['configuration', 'configuration'],
-  ['channel', 'definitions'],
-  ['script', 'definitions'],
-  ['code_template', 'definitions'],
-  ['event', 'events'],
-  ['person', 'people'],
-  ['person_password', 'people'],
-];
-/** Per channel: the three content tables, and the one column of `d_mm` that is text. */
-const CHANNEL_PROBES: readonly (readonly [string, LoginTooWideKind, string?])[] = [
-  ['d_mc', 'message_content'],
-  ['d_mcm', 'custom_metadata'],
-  ['d_ma', 'attachments'],
-  ['d_mm', 'message_columns', 'connector_name'],
-];
-/** Channels whose tables get the `LIMIT 0` proof on one connection (it rotates). */
-const PROBED_CHANNELS = 4;
-
 export interface ChannelRow {
   localId: string;
   channelId: string;
@@ -491,65 +483,72 @@ export interface ChannelRow {
 }
 
 export interface SelfTest {
-  /** Empty when the login is as narrow as the setup script makes it. */
+  /** Empty when the login can only read. */
   tooWide: LoginTooWideKind[];
+  /** What the login can do: said also when it is refused. */
+  login: DatabaseLoginFacts;
   versionNum: number;
-  /** PUBLIC may create in the engine's schema: said, not refused. */
+  /** PUBLIC may create in a schema or in the database: said, not refused. */
   publicCanCreate: boolean;
+  /** pg_read_all_stats is in effect: the sessions are counted from the server's own view. */
+  activityView: boolean;
   /** The session function is there, unchanged, and may be called. */
   sessionFunction: boolean;
   channels: ChannelRow[];
   coverage: ChannelCoverage;
-  /** How many `LIMIT 0` selects ran and how many the server refused with 42501. */
-  probes: { run: number; refused: number; absent: number };
   /** The sizes could not be read (a lock or a time limit): `storage` answers this code. */
   sizesFailure?: DatabaseFailure;
 }
 
+const names = (value: unknown): string[] => {
+  if (!Array.isArray(value) || !value.every((name) => typeof name === 'string')) {
+    throw new DatabaseFailure('bad_answer');
+  }
+  return value as string[];
+};
+
 /**
- * The self-test: run on every new connection, before any recipe. It selects no row value: the
- * catalog's privilege functions first, then a `LIMIT 0` select per table as a second proof.
+ * The self-test: run on every new connection, before any recipe. It reads the catalog and
+ * selects no row value but the channels' ids. `onLogin` gets what the login can do as soon as it
+ * is known, so it is said also when something after it fails.
  */
 export async function selfTest(
   session: DatabaseSession,
-  options: { rotate?: number; sizes?: boolean; limits?: Partial<DatabaseLimits> } = {},
+  options: {
+    sizes?: boolean;
+    limits?: Partial<DatabaseLimits>;
+    onLogin?: (login: DatabaseLoginFacts) => void;
+  } = {},
 ): Promise<SelfTest> {
   const limits = { ...ENGINE_DATABASE_LIMITS, ...options.limits };
   const { schema } = session;
   const wide = new Set<LoginTooWideKind>();
-  let roleRows: Row[];
-  try {
-    roleRows = await session.query(SELF_TEST_ROLE_SQL, [schema]);
-  } catch (error) {
-    const failure = failureOf(error);
-    // 3F000: no such schema.
-    if (failure.sqlstate === '3F000') throw new DatabaseFailure('not_an_engine_database', '3F000');
-    throw failure;
-  }
-  const role = roleRows[0];
+  const role = (await ask(session, 'login_role', [[...ENGINE_DATABASE_ALLOWED_ROLES]]))[0];
   if (role === undefined || role.read_only !== true) throw new DatabaseFailure('self_test_failed');
+  const inEffect = names(role.in_effect);
+  const idle = names(role.not_inherited);
+  const login: DatabaseLoginFacts = {
+    reads: inEffect.includes('pg_read_all_data') ? 'all' : 'limited',
+    monitor: inEffect.includes('pg_monitor'),
+    not_inherited: ENGINE_DATABASE_ROLES.filter((name) => idle.includes(name)),
+  };
+  options.onLogin?.(login);
   if (role.rolsuper === true) wide.add('superuser');
   if (role.rolcreatedb === true) wide.add('create_database');
   if (role.rolcreaterole === true) wide.add('create_role');
   if (role.rolreplication === true) wide.add('replication');
   if (role.rolbypassrls === true) wide.add('bypass_row_security');
-  if (int(role.memberships) > 0) wide.add('role_membership');
+  if (int(role.other_roles) > 0) wide.add('role_membership');
+  if (int(role.role_admins) > 0) wide.add('role_admin');
   if (int(role.owned) > 0) wide.add('owns_objects');
   if (int(role.default_acls) > 0) wide.add('default_privileges');
   if (role.can_create === true) wide.add('schema_create');
   const versionNum = int(role.version_num);
   const publicCanCreate = role.public_can_create === true;
+  const activityView = inEffect.includes('pg_read_all_stats');
 
-  const granted = ENGINE_DATABASE_GRANTED_COLUMNS;
-  const tables = await session.query(SELF_TEST_TABLES_SQL, [
-    schema,
-    [...granted.d_channels],
-    [...granted.d_m],
-    [...granted.d_mm],
-    [...granted.d_ms],
-  ]);
-  for (const row of tables) wide.add(row.kind as LoginTooWideKind);
-  const functions = await session.query(SELF_TEST_FUNCTIONS_SQL, [
+  if (int((await ask(session, 'login_write'))[0]?.n) > 0) wide.add('write_right');
+  const functions = await ask(session, 'login_functions', [
     schema,
     ENGINE_DATABASE_SESSION_FUNCTION,
   ]);
@@ -562,16 +561,16 @@ export async function selfTest(
     not_granted: 0,
     not_granted_ids: [],
   };
-  const probes = { run: 0, refused: 0, absent: 0 };
   if (wide.size > 0) {
     return {
       tooWide: [...wide],
+      login,
       versionNum,
       publicCanCreate,
+      activityView,
       sessionFunction: false,
       channels: [],
       coverage: empty,
-      probes,
     };
   }
 
@@ -584,7 +583,7 @@ export async function selfTest(
       // Reading a size waits for a table that is locked: then the list is read without sizes,
       // and only `storage` fails.
       try {
-        listed = await session.query(channelsSql(schema, true), [schema, limits.maxChannels + 1]);
+        listed = await ask(session, 'channel_sizes', [schema, limits.maxChannels + 1]);
       } catch (error) {
         sizesFailure = failureOf(error);
         if (sizesFailure.code !== 'lock_timeout' && sizesFailure.code !== 'statement_timeout') {
@@ -593,11 +592,13 @@ export async function selfTest(
         sizes = false;
       }
     }
-    listed ??= await session.query(channelsSql(schema, false), [schema, limits.maxChannels + 1]);
+    listed ??= await ask(session, 'channels', [schema, limits.maxChannels + 1]);
   } catch (error) {
     const failure = failureOf(error);
-    // 42P01: no such table. 42501 stays `not_granted`: the setup script was not run.
-    if (failure.sqlstate === '42P01') throw new DatabaseFailure('not_an_engine_database', '42P01');
+    // 42P01: no such table (or schema). 42501 stays `not_granted`: the login was granted nothing.
+    if (failure.sqlstate === '42P01' || failure.sqlstate === '3F000') {
+      throw new DatabaseFailure('not_an_engine_database', failure.sqlstate);
+    }
     throw failure;
   }
   const coverage: ChannelCoverage = { ...empty, not_granted_ids: [] };
@@ -639,31 +640,9 @@ export async function selfTest(
   }
   coverage.listed = channels.length;
 
-  // The second proof. A select that succeeds is a right the catalog check did not show.
-  const probe = async (table: string, kind: LoginTooWideKind, column?: string): Promise<void> => {
-    probes.run += 1;
-    try {
-      await session.query(probeSql(schema, table, column));
-      wide.add(kind);
-    } catch (error) {
-      const failure = failureOf(error);
-      if (failure.sqlstate === '42501') probes.refused += 1;
-      else if (failure.sqlstate === '42P01' || failure.sqlstate === '42703') probes.absent += 1;
-      else throw failure;
-    }
-  };
-  for (const [table, kind] of NAMED_PROBES) await probe(table, kind);
-  const start = channels.length === 0 ? 0 : (options.rotate ?? 0) % channels.length;
-  for (let i = 0; i < Math.min(PROBED_CHANNELS, channels.length); i += 1) {
-    const channel = channels[(start + i) % channels.length] as ChannelRow;
-    for (const [prefix, kind, column] of CHANNEL_PROBES) {
-      await probe(`${prefix}${channel.localId}`, kind, column);
-    }
-  }
-
   let sessionFunction = false;
   const fn = (
-    await session.query(SESSION_FUNCTION_SQL, [schema, ENGINE_DATABASE_SESSION_FUNCTION])
+    await ask(session, 'session_function', [schema, ENGINE_DATABASE_SESSION_FUNCTION])
   )[0];
   if (fn !== undefined) {
     sessionFunction =
@@ -675,13 +654,14 @@ export async function selfTest(
       fn.can_call === true;
   }
   return {
-    tooWide: [...wide],
+    tooWide: [],
+    login,
     versionNum,
     publicCanCreate,
+    activityView,
     sessionFunction,
     channels,
     coverage,
-    probes,
     ...(sizesFailure === undefined ? {} : { sizesFailure }),
   };
 }
@@ -712,52 +692,342 @@ SELECT count(DISTINCT l.pid)::int AS blocked_sessions,
 FROM pg_catalog.pg_locks l JOIN pg_catalog.pg_stat_activity a ON a.pid = l.pid
 WHERE NOT l.granted AND a.datname = current_database()`;
 
+/**
+ * The engine's own sessions from the server's view, for the role that owns `d_channels`: the same
+ * nine numbers the setup script's function gives. Never query text, an address or a name.
+ */
+export const SESSIONS_SQL = `
+SELECT count(*)::int AS sessions,
+  (count(*) FILTER (WHERE a.state = 'active'))::int AS active,
+  (count(*) FILTER (WHERE a.state = 'idle'))::int AS idle,
+  (count(*) FILTER (WHERE a.state IN ('idle in transaction', 'idle in transaction (aborted)')))::int
+    AS idle_in_transaction,
+  (count(*) FILTER (WHERE a.wait_event_type = 'Lock'))::int AS waiting,
+  (count(*) FILTER (WHERE a.state = 'active'
+     AND clock_timestamp() - a.query_start > interval '30 seconds'))::int AS running_over_30s,
+  (count(*) FILTER (WHERE a.state = 'active'
+     AND clock_timestamp() - a.query_start > interval '300 seconds'))::int AS running_over_300s,
+  coalesce(floor(extract(epoch FROM
+    max(clock_timestamp() - a.query_start) FILTER (WHERE a.state = 'active')) * 1000), 0)::bigint
+    AS longest_running_ms,
+  coalesce(floor(extract(epoch FROM max(clock_timestamp() - a.xact_start)) * 1000), 0)::bigint
+    AS longest_transaction_ms
+FROM pg_catalog.pg_stat_activity a
+WHERE a.datname = current_database() AND a.usesysid = (
+  SELECT c.relowner FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = $1 AND c.relname = 'd_channels' AND c.relkind IN ('r', 'p'))`;
+
+/** The same numbers from the function of the setup script, for a login without the view. */
 export const slowQueriesSql = (schema: string): string => `
-SELECT sessions, active, idle, idle_in_transaction, waiting, running_over_30s, running_over_300s,
-  longest_running_ms, longest_transaction_ms
-FROM ${ident(schema, ENGINE_DATABASE_SESSION_FUNCTION)}()`;
+SELECT f.sessions, f.active, f.idle, f.idle_in_transaction, f.waiting, f.running_over_30s,
+  f.running_over_300s, f.longest_running_ms, f.longest_transaction_ms
+FROM ${ident(schema, ENGINE_DATABASE_SESSION_FUNCTION)}() f`;
 
 /** Per connector with a queue: how many (counted to a cap) and the oldest of those. */
 export const queueAgeSql = (schema: string, localId: string): string => `
 SELECT s.metadata_id::int AS connector, q.queued,
   floor(extract(epoch FROM q.oldest) * 1000)::bigint AS oldest_ms
-FROM (SELECT DISTINCT metadata_id FROM ${ident(schema, `d_ms${localId}`)}
-      WHERE metadata_id IS NOT NULL) s
+FROM (SELECT DISTINCT ms.metadata_id FROM ${ident(schema, `d_ms${localId}`)} ms
+      WHERE ms.metadata_id IS NOT NULL) s
 CROSS JOIN LATERAL (
   SELECT count(*)::int AS queued, min(x.received_date) AS oldest
-  FROM (SELECT received_date FROM ${ident(schema, `d_mm${localId}`)}
-        WHERE id = s.metadata_id AND status = 'Q' LIMIT $1) x) q
+  FROM (SELECT mm.received_date FROM ${ident(schema, `d_mm${localId}`)} mm
+        WHERE mm.id = s.metadata_id AND mm.status = 'Q' LIMIT $1) x) q
 WHERE q.queued > 0
 ORDER BY 1 LIMIT $2`;
 
 /** The oldest message and an estimate of how many: two index probes and the catalog. */
 export const pruningSql = (schema: string, localId: string): string => `
 SELECT floor(extract(epoch FROM o.received_date) * 1000)::bigint AS oldest_ms, o.id AS min_id,
-  (SELECT x.id FROM ${ident(schema, `d_m${localId}`)} x ORDER BY x.id DESC LIMIT 1) AS max_id,
+  (SELECT last.id FROM ${ident(schema, `d_m${localId}`)} last ORDER BY last.id DESC LIMIT 1) AS max_id,
   (SELECT c.reltuples::bigint FROM pg_catalog.pg_class c
      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
      WHERE n.nspname = $1 AND c.relname = $2) AS estimate
-FROM (SELECT id, received_date FROM ${ident(schema, `d_m${localId}`)}
-      ORDER BY id ASC LIMIT 1) o`;
+FROM (SELECT m.id, m.received_date FROM ${ident(schema, `d_m${localId}`)} m
+      ORDER BY m.id ASC LIMIT 1) o`;
 
-/** Every recipe's SQL as it is sent, for a made-up channel 1 (docs and the EXPLAIN test). */
-export function recipeSqlTexts(schema: string, versionNum: number): Record<string, string> {
-  return {
-    reachable: REACHABLE_SQL,
-    connections: CONNECTIONS_SQL,
-    locks: locksSql(versionNum),
-    slow_queries: slowQueriesSql(schema),
-    queue_age: queueAgeSql(schema, '1'),
-    storage: channelsSql(schema, true),
-    pruning: pruningSql(schema, '1'),
-    channels: channelsSql(schema, false),
-  };
+/**
+ * M40: the messages past the channel's message limit, from the lowest id up to a cap, and why the
+ * engine's pruner would leave them. `$1` how long ago a message must have been received, `$2` the
+ * cap, `$3` whether the channel's pruner takes messages with an error too.
+ *
+ * As the pruner does (the trial in design.md): the date is that of the source row in `d_mm`
+ * (`id` 0), which a reprocessed message gets anew, and a message stays when it is not processed or
+ * when any of its rows is queued, pending or received only.
+ */
+export const pastLimitSql = (schema: string, localId: string): string => `
+SELECT count(*)::int AS past_limit,
+  (count(*) FILTER (WHERE s.with_error))::int AS with_error,
+  (count(*) FILTER (WHERE s.queued))::int AS queued,
+  (count(*) FILTER (WHERE s.received OR NOT m.processed))::int AS unfinished,
+  (count(*) FILTER (WHERE m.processed AND NOT s.received AND NOT s.queued
+     AND ($3::boolean OR NOT s.with_error)))::int AS removable
+FROM (SELECT mm.message_id AS id FROM ${ident(schema, `d_mm${localId}`)} mm
+      WHERE mm.id = 0 AND mm.received_date < now() - $1::interval
+      ORDER BY mm.message_id LIMIT $2) o
+JOIN ${ident(schema, `d_m${localId}`)} m ON m.id = o.id
+CROSS JOIN LATERAL (
+  SELECT coalesce(bool_or(x.status = 'E'), false) AS with_error,
+    coalesce(bool_or(x.status IN ('Q', 'P')), false) AS queued,
+    coalesce(bool_or(x.status = 'R'), false) AS received
+  FROM ${ident(schema, `d_mm${localId}`)} x WHERE x.message_id = o.id) s`;
+
+/**
+ * M40: whether the server's own view of this connection is the gateway's: the server's address
+ * and port and the client's port. A forwarded port or a tunnel shows other values. One boolean
+ * comes back; the gateway's values go in as `$1` to `$3`. Null (a local socket) is not a yes.
+ */
+export const SAME_MACHINE_SQL = `
+SELECT coalesce(inet_server_addr() = $1::inet AND inet_server_port() = $2::int
+  AND inet_client_port() = $3::int, false) AS same_machine`;
+
+/**
+ * M40: the server's data folder and the places of the tablespaces the engine's database uses, but
+ * the server's own two (they are in the data folder). Asked only after the answer above is yes;
+ * what comes back stays in the gateway's memory. `$1` how many.
+ *
+ * The data folder is a setting only `pg_read_all_settings` may see (`pg_monitor` holds it). A login
+ * without it gets null, not an error: an error would stay in the server's log at each pass. The role
+ * is found in `pg_roles`, as a server before PostgreSQL 10 has none of this name, and naming it
+ * there would be an error too.
+ */
+export const FOLDERS_SQL = `
+SELECT CASE WHEN (SELECT pg_has_role(current_user, r.oid, 'USAGE') FROM pg_catalog.pg_roles r
+      WHERE r.rolname = 'pg_read_all_settings')
+    THEN current_setting('data_directory') END AS data_folder, ARRAY(
+  SELECT pg_tablespace_location(t.oid) FROM pg_catalog.pg_tablespace t
+  WHERE pg_tablespace_location(t.oid) <> ''
+    AND (t.oid IN (SELECT c.reltablespace FROM pg_catalog.pg_class c)
+      OR t.oid = (SELECT d.dattablespace FROM pg_catalog.pg_database d
+                  WHERE d.datname = current_database()))
+  ORDER BY t.oid LIMIT $1) AS tablespaces`;
+
+/** What a text is made from: nothing of it comes from a person, an agent or Fivo's app. */
+export interface SqlParts {
+  schema: string;
+  versionNum: number;
+  /** A channel's local id out of `d_channels`, checked to be a whole number. */
+  localId: string;
+}
+
+/**
+ * The one list of every SQL text the gateway can send for an engine's database. `ask` below is
+ * the only sender, and engine-database-sql.test.ts holds each text to the allowed tables and
+ * columns. A text that is not here cannot be sent.
+ */
+export const ENGINE_SQL = {
+  // The self-test.
+  login_role: () => ENGINE_LOGIN_ROLE_SQL,
+  login_write: () => ENGINE_LOGIN_WRITE_SQL,
+  login_functions: () => ENGINE_LOGIN_FUNCTIONS_SQL,
+  session_function: () => SESSION_FUNCTION_SQL,
+  channels: ({ schema }) => channelsSql(schema, false),
+  // The recipes. `channel_sizes` is `storage`.
+  channel_sizes: ({ schema }) => channelsSql(schema, true),
+  reachable: () => REACHABLE_SQL,
+  connections: () => CONNECTIONS_SQL,
+  locks: ({ versionNum }) => locksSql(versionNum),
+  slow_queries: () => SESSIONS_SQL,
+  slow_queries_function: ({ schema }) => slowQueriesSql(schema),
+  queue_age: ({ schema, localId }) => queueAgeSql(schema, localId),
+  pruning: ({ schema, localId }) => pruningSql(schema, localId),
+  past_limit: ({ schema, localId }) => pastLimitSql(schema, localId),
+  same_machine: () => SAME_MACHINE_SQL,
+  folders: () => FOLDERS_SQL,
+} as const satisfies Record<string, (parts: SqlParts) => string>;
+export type EngineSqlName = keyof typeof ENGINE_SQL;
+
+/** Sends one text of the list: the only place that sends anything to an engine's database. */
+function ask(
+  session: DatabaseSession,
+  name: EngineSqlName,
+  values: readonly unknown[] = [],
+  parts: Partial<Omit<SqlParts, 'schema'>> = {},
+): Promise<Row[]> {
+  const localId = parts.localId ?? '0';
+  if (!LOCAL_ID.test(localId)) throw new DatabaseFailure('bad_answer');
+  const text: (parts: SqlParts) => string = ENGINE_SQL[name];
+  return session.query(
+    text({ schema: session.schema, versionNum: parts.versionNum ?? 0, localId }),
+    values,
+  );
 }
 
 export const needsChannels = (recipe: DatabaseRecipe): boolean =>
   recipe === 'queue_age' || recipe === 'storage' || recipe === 'pruning';
 
 type Limits = DatabaseLimits;
+
+/** M40: the pruning limits of an engine's channels, as the gateway last read them from it. */
+export interface PruneLimits {
+  /** When they were read. */
+  at: number;
+  /** By channel id in lower case. `days` null: the channel has no message limit. */
+  channels: ReadonlyMap<string, { days: number | null; errored: boolean }>;
+}
+
+/** M40: the last count of a channel past its limit that was sent to the database, and with what. */
+export interface CountMade {
+  at: number;
+  days: number;
+  errored: boolean;
+}
+
+/** M40: what a recipe needs beside the connection. */
+export interface RecipeContext {
+  /** Tells an engine's drives apart from the same drives under another engine. */
+  engineId?: string;
+  pruneLimits?: PruneLimits | undefined;
+  /**
+   * The counts made before, by channel id: one made within `pastLimitIntervalMs` with the same limit
+   * is not made again. This run writes its own in. `never`: a live read, which starts no count.
+   * Absent: every count is made (tests).
+   */
+  counts?: Map<string, CountMade> | 'never';
+  now?: () => number;
+  /** Tests choose the drives; the gateway uses the real file system. */
+  files?: FileSystem;
+}
+
+/** A limit above this is no date PostgreSQL can work out reliably, and no limit a person set. */
+const MAX_LIMIT_DAYS = 100_000;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * One channel's count past its limit; undefined when there is nothing new to say. Never throws: the
+ * oldest message (`oldest`, null for an empty channel) is already answered.
+ *
+ * The healthiest channel would cost the most, as a count that finds nothing reads every message. So
+ * no query is sent when the oldest message already gives the answer (pastLimitSchema says what that
+ * rests on), nor for a channel that was counted within the last hours.
+ */
+async function countPastLimit(
+  session: DatabaseSession,
+  channel: ChannelRow,
+  oldest: number | null,
+  known: PruneLimits | undefined,
+  now: number,
+  limits: Limits,
+  counts: RecipeContext['counts'],
+): Promise<PastLimit | undefined> {
+  const made = counts instanceof Map ? counts.get(channel.channelId) : undefined;
+  // Whatever is answered below replaces what the hub holds, so the next count is a new one.
+  if (counts instanceof Map) counts.delete(channel.channelId);
+  const limit = known?.channels.get(channel.channelId);
+  if (limit === undefined) return { state: 'limits_not_known' };
+  if (limit.days === null) return { state: 'no_message_limit' };
+  if (limit.days < 0 || limit.days > MAX_LIMIT_DAYS) return { state: 'limits_not_known' };
+  if (oldest === null || oldest >= now - (limit.days + DATABASE_PRUNE_GRACE_DAYS) * DAY_MS) {
+    return {
+      state: 'counted',
+      limit_days: limit.days,
+      errored: limit.errored,
+      past_limit: 0,
+      capped: false,
+      with_error: 0,
+      queued: 0,
+      unfinished: 0,
+      removable: 0,
+    };
+  }
+  if (!channel.mmOk) return { state: 'not_granted' };
+  if (counts === 'never') return undefined;
+  if (
+    made !== undefined &&
+    made.days === limit.days &&
+    made.errored === limit.errored &&
+    Math.abs(now - made.at) < limits.pastLimitIntervalMs
+  ) {
+    counts?.set(channel.channelId, made);
+    return undefined;
+  }
+  // Started only when it can end inside the pass, so its end never costs the recipe's answer.
+  if (session.left() < limits.statementMs) return { state: 'not_reached' };
+  // Noted before it is sent: one that runs out of time is as dear, and waits as long.
+  counts?.set(channel.channelId, { at: now, days: limit.days, errored: limit.errored });
+  try {
+    const row = (
+      await ask(
+        session,
+        'past_limit',
+        [`${limit.days + DATABASE_PRUNE_GRACE_DAYS} days`, limits.pastLimitCap, limit.errored],
+        channel,
+      )
+    )[0];
+    const past = int(row?.past_limit);
+    return {
+      state: 'counted',
+      limit_days: limit.days,
+      errored: limit.errored,
+      past_limit: past,
+      capped: past >= limits.pastLimitCap,
+      with_error: int(row?.with_error),
+      queued: int(row?.queued),
+      unfinished: int(row?.unfinished),
+      removable: int(row?.removable),
+    };
+  } catch (error) {
+    const { code } = failureOf(error);
+    if (code === 'not_granted') return { state: 'not_granted' };
+    return {
+      state:
+        code === 'statement_timeout' || code === 'lock_timeout' || code === 'time_limit'
+          ? 'not_reached'
+          : 'failed',
+    };
+  }
+}
+
+/**
+ * M40 slice 4, the live read `older_than`: the count above for one channel and any number of days,
+ * without the days of grace. The same fixed text, the same cap, the same statement limit. It is
+ * asked by a person or an agent once and never by a pass, so the wait between counts is not asked.
+ * Never throws; a channel the database does not list is `not_available`, never 0.
+ */
+export async function runOlderThan(
+  session: DatabaseSession,
+  test: SelfTest,
+  asked: { channelId: string; days: number; errored: boolean },
+  limitOverrides: Partial<Limits> = {},
+): Promise<OlderThanAnswer> {
+  const limits: Limits = { ...ENGINE_DATABASE_LIMITS, ...limitOverrides };
+  if (test.tooWide.length > 0) return { status: 'failed', code: 'login_too_wide' };
+  const channel = test.channels.find((one) => one.channelId === asked.channelId);
+  if (channel === undefined) return { status: 'failed', code: 'not_available' };
+  if (!channel.mOk || !channel.mmOk) return { status: 'failed', code: 'not_granted' };
+  const started = performance.now();
+  try {
+    const row = (
+      await ask(
+        session,
+        'past_limit',
+        [`${asked.days} days`, limits.pastLimitCap, asked.errored],
+        channel,
+      )
+    )[0];
+    const older = int(row?.past_limit);
+    const answer = olderThanAnswerSchema.safeParse({
+      status: 'ok',
+      took_ms: Math.round(performance.now() - started),
+      data: {
+        channel_id: channel.channelId,
+        days: asked.days,
+        errored: asked.errored,
+        older_than: older,
+        capped: older >= limits.pastLimitCap,
+        with_error: int(row?.with_error),
+        queued: int(row?.queued),
+        unfinished: int(row?.unfinished),
+        removable: int(row?.removable),
+      },
+    });
+    return answer.success ? answer.data : { status: 'failed', code: 'bad_answer' };
+  } catch (error) {
+    const { code, sqlstate } = failureOf(error);
+    return { status: 'failed', code, ...(sqlstate === undefined ? {} : { sqlstate }) };
+  }
+}
 
 /**
  * One channel's query. A table that is locked or slow is counted as not reached, a right that
@@ -788,16 +1058,17 @@ async function build<R extends DatabaseRecipe>(
   session: DatabaseSession,
   test: SelfTest,
   limits: Limits,
+  context: RecipeContext,
 ): Promise<unknown> {
   const { schema } = session;
   switch (recipe) {
     case 'reachable': {
       const started = performance.now();
-      await session.query(REACHABLE_SQL);
+      await ask(session, 'reachable');
       return { ms: Math.round(performance.now() - started), server_version_num: test.versionNum };
     }
     case 'connections': {
-      const row = (await session.query(CONNECTIONS_SQL))[0] ?? {};
+      const row = (await ask(session, 'connections'))[0] ?? {};
       return {
         used: int(row.used),
         used_server: int(row.used_server),
@@ -807,15 +1078,18 @@ async function build<R extends DatabaseRecipe>(
       };
     }
     case 'locks': {
-      const row = (await session.query(locksSql(test.versionNum)))[0] ?? {};
+      const row = (await ask(session, 'locks', [], test))[0] ?? {};
       return {
         blocked_sessions: int(row.blocked_sessions),
         longest_wait_ms: intOrNull(row.longest_wait_ms),
       };
     }
     case 'slow_queries': {
-      if (!test.sessionFunction) throw new DatabaseFailure('not_available');
-      const row = (await session.query(slowQueriesSql(schema)))[0] ?? {};
+      if (!test.activityView && !test.sessionFunction) throw new DatabaseFailure('not_available');
+      const row =
+        (test.activityView
+          ? await ask(session, 'slow_queries', [schema])
+          : await ask(session, 'slow_queries_function'))[0] ?? {};
       return {
         sessions: int(row.sessions),
         active: int(row.active),
@@ -851,10 +1125,7 @@ async function build<R extends DatabaseRecipe>(
         else if (session.left() < limits.statementMs) cover.not_reached += 1;
         else {
           const rows = await perChannel(cover, () =>
-            session.query(queueAgeSql(schema, channel.localId), [
-              limits.queueCountCap,
-              limits.maxConnectors,
-            ]),
+            ask(session, 'queue_age', [limits.queueCountCap, limits.maxConnectors], channel),
           );
           if (rows === undefined) continue;
           cover.channels_read += 1;
@@ -872,21 +1143,53 @@ async function build<R extends DatabaseRecipe>(
       }
       return { queues, ...cover };
     }
+    case 'disk': {
+      const ends = session.ends();
+      const server = plainAddress(ends.remoteAddress);
+      if (server === undefined || !endsHere(ends)) throw new DatabaseFailure('not_same_machine');
+      const same = await ask(session, 'same_machine', [server, ends.remotePort, ends.localPort]);
+      if (same[0]?.same_machine !== true) throw new DatabaseFailure('not_same_machine');
+      let row: Row | undefined;
+      try {
+        row = (await ask(session, 'folders', [DATABASE_MAX_DRIVES + 1]))[0];
+      } catch (error) {
+        // FOLDERS_SQL asks no setting the login may not see; a right taken away since then.
+        if (failureOf(error).code === 'not_granted') throw new DatabaseFailure('not_available');
+        throw error;
+      }
+      const tablespaces = names(row?.tablespaces);
+      if (typeof row?.data_folder !== 'string') throw new DatabaseFailure('not_available');
+      const answer = await readDrives(
+        {
+          data: row.data_folder,
+          tablespaces: tablespaces.slice(0, DATABASE_MAX_DRIVES),
+          more: tablespaces.length > DATABASE_MAX_DRIVES,
+          versionNum: test.versionNum,
+        },
+        context.engineId ?? '',
+        { ms: limits.diskMs, ...(context.files === undefined ? {} : { files: context.files }) },
+      );
+      if (typeof answer === 'string') throw new DatabaseFailure(answer);
+      return answer;
+    }
     case 'pruning': {
-      const channels: unknown[] = [];
+      const channels: {
+        row: ChannelRow;
+        answer: Record<string, unknown> & { oldest_received_at: number | null };
+      }[] = [];
       const cover = { channels_read: 0, not_granted: 0, not_reached: 0 };
       for (const channel of test.channels) {
         if (!channel.mOk) cover.not_granted += 1;
         else if (session.left() < limits.statementMs) cover.not_reached += 1;
         else {
           const rows = await perChannel(cover, () =>
-            session.query(pruningSql(schema, channel.localId), [schema, `d_m${channel.localId}`]),
+            ask(session, 'pruning', [schema, `d_m${channel.localId}`], channel),
           );
           if (rows === undefined) continue;
           const row = rows[0];
           cover.channels_read += 1;
           const estimate = row === undefined ? 0 : (intOrNull(row.estimate) ?? -1);
-          channels.push({
+          const answer = {
             channel_id: channel.channelId,
             oldest_received_at: row === undefined ? null : intOrNull(row.oldest_ms),
             messages_estimate:
@@ -896,10 +1199,34 @@ async function build<R extends DatabaseRecipe>(
                   ? estimate
                   : int(row.max_id) - int(row.min_id) + 1,
             estimate_from: row === undefined ? 'empty' : estimate > 0 ? 'statistics' : 'id_span',
-          });
+          };
+          channels.push({ row: channel, answer });
         }
       }
-      return { channels, ...cover };
+      // The counts come after every oldest message: a slow one costs no other channel its answer.
+      const now = (context.now ?? Date.now)();
+      const read = context.pruneLimits;
+      const usable =
+        read !== undefined && Math.abs(now - read.at) <= limits.pruneLimitsMaxAgeMs
+          ? read
+          : undefined;
+      for (const { row, answer } of channels) {
+        const past = await countPastLimit(
+          session,
+          row,
+          answer.oldest_received_at,
+          usable,
+          now,
+          limits,
+          context.counts,
+        );
+        if (past !== undefined) answer.past_limit = past;
+      }
+      return {
+        channels: channels.map(({ answer }) => answer),
+        limits_at: read?.at ?? null,
+        ...cover,
+      };
     }
     default:
       throw new DatabaseFailure('not_supported');
@@ -915,6 +1242,7 @@ export async function runRecipe<R extends DatabaseRecipe>(
   session: DatabaseSession,
   test: SelfTest,
   limitOverrides: Partial<Limits> = {},
+  context: RecipeContext = {},
 ): Promise<RecipeAnswer<R>> {
   const limits: Limits = { ...ENGINE_DATABASE_LIMITS, ...limitOverrides };
   if (test.tooWide.length > 0) {
@@ -922,7 +1250,7 @@ export async function runRecipe<R extends DatabaseRecipe>(
   }
   const started = performance.now();
   try {
-    const data = await build(recipe, session, test, limits);
+    const data = await build(recipe, session, test, limits, context);
     const checked = recipeDataSchemas[recipe].safeParse(data);
     if (!checked.success) return { status: 'failed', code: 'bad_answer' } as RecipeAnswer<R>;
     return {

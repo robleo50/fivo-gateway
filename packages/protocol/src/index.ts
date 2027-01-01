@@ -68,6 +68,7 @@ export * from './engine-plugin-card';
 export * from './engine-database';
 export * from './engine-database-setup';
 // M30 L3 part 2: what Fivo answers about an engine's own database.
+export * from './engine-database-answers';
 export * from './engine-database-api';
 // M30 L6: the databases beside an engine.
 export * from './supporting-databases';
@@ -147,6 +148,7 @@ export * from './message-view-hl7';
 export * from './message-view-tree';
 export * from './message-view';
 export * from './channel-save';
+export * from './pruning-limit';
 export * from './message-writes';
 export * from './engine-tab-save';
 export * from './server-settings';
@@ -1232,7 +1234,7 @@ export const COMPLIANCE_CHECK_TITLES: Readonly<Record<string, string>> = {
   'tls.chain_invalid': 'A certificate chain is not valid',
   'tls.admin_plain_http': 'The engine admin server answers without TLS',
   // M30 L3: the engine's own database. Plain words; they name no table.
-  'database.login_too_wide': 'The database login can read more than the health facts',
+  'database.login_too_wide': 'The gateway refused the database login for the rights it holds',
   'dbhealth.channels_not_granted': 'Channels the database login cannot read yet',
   'dbhealth.queue_old': 'Messages have waited in a queue for over an hour',
   'dbhealth.sessions_blocked': 'Database sessions are blocked by a lock',

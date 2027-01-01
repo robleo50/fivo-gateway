@@ -189,8 +189,8 @@ export const CHECK_RULE_SECTIONS: Readonly<Record<string, readonly CheckRuleSect
   'plugin.rule_hit.retention_short': [hipaa('164.308(a)(1)(ii)(D)')],
   'plugin.rule_hit.broken_route': [hipaa('164.308(a)(1)(ii)(D)')],
   'plugin.rule_hit.address_at_run_time': [hipaa('164.308(a)(1)(ii)(D)')],
-  // M30 L3: the login Fivo's gateway reads the engine's database with holds rights beyond
-  // the list (access control, 164.312(a)(1)). No proposed section is mapped.
+  // M30 L3, M40: the login Fivo's gateway reads the engine's database with holds rights the
+  // gateway refuses, to write or administer (access control, 164.312(a)(1)). No proposed section is mapped.
   'database.login_too_wide': [hipaa('164.312(a)(1)')],
   // The operational checks of M30 L3 (`dbhealth.*`) are not here on purpose: they give
   // evidence for no rule.

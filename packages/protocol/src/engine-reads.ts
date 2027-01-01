@@ -648,13 +648,16 @@ export function hasContentSearch(args: Record<string, unknown>): boolean {
 
 /**
  * The gateway feature a read needs with these arguments: the read's own, or for a list with
- * a content search field, `message_content` (M20 U7a). Undefined for reads of M10.
+ * a content search field, `message_content` (M20 U7a), and for the recipe `disk` of the engine's
+ * database, `engine_database_disk`, and for `older_than` `pruning_limit` (M40). Undefined for reads of M10.
  */
 export function readArgsGatewayFeature(
   command: ReadCommand,
   args: Record<string, unknown> = {},
 ): GatewayFeature | undefined {
   if (command === 'read.message_list' && hasContentSearch(args)) return 'message_content';
+  if (command === 'read.engine_database' && args.recipe === 'disk') return 'engine_database_disk';
+  if (command === 'read.engine_database' && args.recipe === 'older_than') return 'pruning_limit';
   return readEntry(command)?.minGatewayFeature;
 }
 

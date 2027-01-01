@@ -294,6 +294,7 @@ export class Gateway {
       send: (payload) => this.link.send('engine_database', payload),
       now: () => this.link.hubNow(),
       log,
+      pruneLimits: (id) => this.inventory.pruneLimits(id),
     });
     // M30 L6: the databases beside the engines. On demand only: no timer, no frame.
     this.supporting = new SupportingDatabases({

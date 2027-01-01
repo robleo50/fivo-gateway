@@ -2,10 +2,11 @@
  * M30 L3 (openspec/changes/m30-engine-database): the contracts of the read-only access to an
  * engine's own database.
  *
- * The gateway signs in to the engine's PostgreSQL database with a login that cannot read
- * message content, runs fixed queries (recipes) and sends numbers, times, fixed codes, channel
- * ids and connector numbers. Nothing else is in these schemas: no text of the database, no
- * table name, no query, no error message.
+ * The gateway signs in to the engine's PostgreSQL database with a login that cannot write, runs
+ * fixed queries (recipes) and sends numbers, times, fixed codes, channel ids and connector
+ * numbers. Nothing else is in these schemas: no text of the database, no table name, no query,
+ * no error message. The login may be able to read message content (Rob, 2026-12-30, M40); the
+ * fixed queries never select it.
  *
  * Names are chosen so that L6 can add a second kind of connection (an external database)
  * without a rename: a `connection profile` has a `kind`, and the fixed queries of one kind are
@@ -27,6 +28,16 @@ const channelId = z
 
 /** The gateway feature (gateway-labels.ts) and the frame type. */
 export const ENGINE_DATABASE_FEATURE = 'engine_database';
+/**
+ * M40: the gateway accepts a login that may read the whole database. An older gateway refuses
+ * such a login and stops reading, so nobody with one is told to widen a login.
+ */
+export const ENGINE_DATABASE_READ_ALL_FEATURE = 'engine_database_read_all';
+/**
+ * M40: the gateway knows the recipe `disk`. An older one refuses it as an argument it does not
+ * know, so the hub says "too old" itself. (The pass needs no switch: a new field is only sent.)
+ */
+export const ENGINE_DATABASE_DISK_FEATURE = 'engine_database_disk';
 /** The live read's command name (registered with the hub side of the slice). */
 export const ENGINE_DATABASE_READ = 'read.engine_database';
 
@@ -83,7 +94,7 @@ export type DatabaseProfile = z.infer<typeof databaseProfileSchema>;
 export const ENGINE_DATABASE_LIMITS = {
   /** The fast set: reachable, queue_age, locks, slow_queries, connections. */
   fastIntervalMs: 5 * 60 * 1000,
-  /** The slow set: storage, pruning. */
+  /** The slow set: storage, disk, pruning. */
   slowIntervalMs: 60 * 60 * 1000,
   connectMs: 5_000,
   statementMs: 5_000,
@@ -95,6 +106,17 @@ export const ENGINE_DATABASE_LIMITS = {
   maxChannels: 1_000,
   /** Queued rows counted per connector; at the cap the answer says `capped`. */
   queueCountCap: 50_000,
+  /** M40: messages past the limit counted per channel; at the cap the answer says `capped`. */
+  pastLimitCap: 50_000,
+  /**
+   * M40: a channel past its limit is counted again only after this, and at once when its limit, its
+   * errored setting or the connection changed: no steady load on an engine (Rob, 2026-12-30).
+   */
+  pastLimitIntervalMs: 6 * 60 * 60 * 1000,
+  /** M40: limits read from the engine longer ago than this are not used for a count. */
+  pruneLimitsMaxAgeMs: 24 * 60 * 60 * 1000,
+  /** M40: one question to the file system of the gateway's machine. */
+  diskMs: 5_000,
   /** Connectors of one channel in an answer. */
   maxConnectors: 200,
   /** Channel ids named in a `not_granted` list; the count is always whole. */
@@ -105,6 +127,15 @@ export const ENGINE_DATABASE_LIMITS = {
   slowPassMs: 20_000,
   maxBackoff: 12,
 } as const;
+
+/**
+ * Days past a channel's message limit before a message counts as left behind: the engine's
+ * pruner runs once a day or less. The gateway counts from here and the findings use it too.
+ */
+export const DATABASE_PRUNE_GRACE_DAYS = 2;
+
+/** M40: drives in one answer. */
+export const DATABASE_MAX_DRIVES = 16;
 
 // ---------------------------------------------------------------------------------------------
 // Codes
@@ -117,6 +148,8 @@ export const DATABASE_ERROR_CODES = [
   'connect_failed',
   'connect_timeout',
   'tls_failed',
+  /** M40: the server answers "no" to TLS. Before M40 this was `tls_failed` too. */
+  'tls_not_offered',
   'certificate_mismatch',
   'auth_failed',
   'login_too_wide',
@@ -124,6 +157,8 @@ export const DATABASE_ERROR_CODES = [
   'not_an_engine_database',
   'not_granted',
   'not_available',
+  /** M40: `disk` alone. The database is not proved to be on the gateway's own machine. */
+  'not_same_machine',
   'statement_timeout',
   'lock_timeout',
   'time_limit',
@@ -137,7 +172,9 @@ export type DatabaseErrorCode = (typeof DATABASE_ERROR_CODES)[number];
 export const sqlStateSchema = z.string().regex(/^[0-9A-Z]{5}$/);
 
 /**
- * What the self-test found too wide. The kinds of things, never a table's name or a value.
+ * What the self-test refused the login for. The kinds of things, never a table's name or a
+ * value. Since M40 a login is refused for what it can write or administer, not for what it can
+ * read: `LOGIN_READ_KINDS` below come only from a gateway of an older release.
  */
 export const LOGIN_TOO_WIDE_KINDS = [
   'superuser',
@@ -146,6 +183,8 @@ export const LOGIN_TOO_WIDE_KINDS = [
   'replication',
   'bypass_row_security',
   'role_membership',
+  /** M40: it could give one of the roles on the list to others. */
+  'role_admin',
   'owns_objects',
   'default_privileges',
   'schema_create',
@@ -163,6 +202,41 @@ export const LOGIN_TOO_WIDE_KINDS = [
 ] as const;
 export type LoginTooWideKind = (typeof LOGIN_TOO_WIDE_KINDS)[number];
 
+/** Kinds that name only what a login could read: sent by gateways of before M40. */
+export const LOGIN_READ_KINDS: readonly LoginTooWideKind[] = [
+  'message_columns',
+  'message_content',
+  'custom_metadata',
+  'attachments',
+  'configuration',
+  'definitions',
+  'events',
+  'people',
+  'other_table',
+];
+
+/** The two PostgreSQL roles the login is made a member of (pg_read_all_data is PostgreSQL 14's). */
+export const ENGINE_DATABASE_ROLES = ['pg_read_all_data', 'pg_monitor'] as const;
+export type EngineDatabaseRole = (typeof ENGINE_DATABASE_ROLES)[number];
+/** The roles a login may be a member of: the two, and the ones pg_monitor itself holds. */
+export const ENGINE_DATABASE_ALLOWED_ROLES = [
+  ...ENGINE_DATABASE_ROLES,
+  'pg_read_all_settings',
+  'pg_read_all_stats',
+  'pg_stat_scan_tables',
+] as const;
+
+/** M40: what the login can do, as the gateway found it after the sign-in. */
+export const databaseLoginFactsSchema = z.strictObject({
+  /** `all`: pg_read_all_data is in effect. `limited`: it reads what it was granted. */
+  reads: z.enum(['all', 'limited']),
+  /** pg_monitor is in effect. */
+  monitor: z.boolean(),
+  /** Of the two roles: the login is a member and the role takes no effect (not inherited). */
+  not_inherited: z.array(z.enum(ENGINE_DATABASE_ROLES)).max(ENGINE_DATABASE_ROLES.length),
+});
+export type DatabaseLoginFacts = z.infer<typeof databaseLoginFactsSchema>;
+
 // ---------------------------------------------------------------------------------------------
 // Recipes
 
@@ -173,6 +247,7 @@ export const DATABASE_RECIPES = [
   'slow_queries',
   'queue_age',
   'storage',
+  'disk',
   'pruning',
 ] as const;
 export type DatabaseRecipe = (typeof DATABASE_RECIPES)[number];
@@ -184,17 +259,97 @@ export const DATABASE_FAST_RECIPES: readonly DatabaseRecipe[] = [
   'slow_queries',
   'queue_age',
 ];
-export const DATABASE_SLOW_RECIPES: readonly DatabaseRecipe[] = ['storage', 'pruning'];
+export const DATABASE_SLOW_RECIPES: readonly DatabaseRecipe[] = [
+  'storage',
+  'disk',
+  // Last: its counts may use up the pass's time, and nothing may wait behind them.
+  'pruning',
+];
 
 /** The channel tables a channel recipe did not read, counted: never skipped in silence. */
 const channelCoverage = {
   /** Channels the recipe read. */
   channels_read: count,
-  /** Channels whose tables the login has no grant on (the setup script was not run again). */
+  /** Channels whose tables the login has no grant on. */
   not_granted: count,
   /** Channels not reached before the time limit. */
   not_reached: count,
 };
+
+/**
+ * M40: what became of the count of the messages past a channel's message limit. `limits_not_known`
+ * and `not_reached` are not zero: nothing was counted.
+ */
+export const PAST_LIMIT_STATES = [
+  'counted',
+  /** The channel has no message limit: nothing can be past it. */
+  'no_message_limit',
+  /** The gateway has no limits of this channel from the last day. */
+  'limits_not_known',
+  /** The count ran into a time limit or waited for a lock. */
+  'not_reached',
+  /** The login may not read a column the count needs. */
+  'not_granted',
+  'failed',
+] as const;
+export type PastLimitState = (typeof PAST_LIMIT_STATES)[number];
+
+export const pastLimitSchema = z.discriminatedUnion('state', [
+  z
+    .strictObject({
+      state: z.literal('counted'),
+      /** The channel's message limit in days, and "prune errored messages", as the count used them. */
+      limit_days: count,
+      errored: z.boolean(),
+      /**
+       * Messages whose source row was received before the limit plus DATABASE_PRUNE_GRACE_DAYS.
+       * Counted from the lowest message id up, to the cap; the numbers below are of these.
+       *
+       * 0 mostly comes without a count: the channel is empty, or its oldest message (the lowest id)
+       * is within the limit and the grace. That holds because an engine gives ids in the order it
+       * receives and a reprocess only makes the source row newer than its message. A message that
+       * kept an old date under a new id (an import) breaks it, so a few old ones may be left while
+       * this says 0. Say no more than "the oldest message is within the limit".
+       */
+      past_limit: count,
+      capped: z.boolean(),
+      /**
+       * Why the pruner may leave one. THESE THREE OVERLAP: a message can have an error at one
+       * destination and be queued at another, so they must never be added up.
+       */
+      with_error: count,
+      queued: count,
+      /** Received and never finished: `processed` is false, or a row still has the status R. */
+      unfinished: count,
+      /**
+       * What the engine's pruner would remove by the rule the trial of 2026-12-30 proved on Mirth
+       * 4.5.2 and OIE 4.7.0: finished, nothing queued, pending or received only, and no error
+       * unless `errored`. The rest, `past_limit` less this, it leaves.
+       */
+      removable: count,
+    })
+    .refine((n) => Math.max(n.with_error, n.queued, n.unfinished, n.removable) <= n.past_limit, {
+      message: 'a part is larger than the whole',
+    }),
+  z.strictObject({
+    state: z.enum(['no_message_limit', 'limits_not_known', 'not_reached', 'not_granted', 'failed']),
+  }),
+]);
+export type PastLimit = z.infer<typeof pastLimitSchema>;
+
+/** M40: what of the database a drive holds. */
+export const DATABASE_DRIVE_HOLDS = ['data', 'wal', 'tablespace'] as const;
+export type DatabaseDriveHolds = (typeof DATABASE_DRIVE_HOLDS)[number];
+/** Tells drives apart: a digest of the device number and the engine's id. Never a path or a name. */
+export const DATABASE_DRIVE_PATTERN = /^[0-9a-f]{16}$/;
+export const databaseDriveSchema = z.strictObject({
+  drive: z.string().regex(DATABASE_DRIVE_PATTERN),
+  holds: z.array(z.enum(DATABASE_DRIVE_HOLDS)).min(1).max(DATABASE_DRIVE_HOLDS.length),
+  /** Free for a normal user, which is less than the drive has free where it keeps a reserve. */
+  free_bytes: big,
+  total_bytes: big,
+});
+export type DatabaseDrive = z.infer<typeof databaseDriveSchema>;
 
 export const recipeDataSchemas = {
   reachable: z.strictObject({ ms: count, server_version_num: count }),
@@ -255,6 +410,12 @@ export const recipeDataSchemas = {
       .max(ENGINE_DATABASE_LIMITS.maxChannels),
     channels_read: count,
   }),
+  /** M40: the drives that hold the database, read only when it is on the gateway's machine. */
+  disk: z.strictObject({
+    drives: z.array(databaseDriveSchema).min(1).max(DATABASE_MAX_DRIVES),
+    /** False when a drive of the database could not be read: that one could fill first. */
+    complete: z.boolean(),
+  }),
   pruning: z.strictObject({
     channels: z
       .array(
@@ -264,9 +425,17 @@ export const recipeDataSchemas = {
           /** The planner's estimate, or the span of message ids when there is none. */
           messages_estimate: big,
           estimate_from: z.enum(['statistics', 'id_span', 'empty']),
+          /**
+           * M40. Absent: nothing new to say, and what was said before stands with its own time. A
+           * channel past its limit is counted every 6 hours, by the pass and never by a live read;
+           * and a gateway of before never sends it.
+           */
+          past_limit: pastLimitSchema.optional(),
         }),
       )
       .max(ENGINE_DATABASE_LIMITS.maxChannels),
+    /** M40: when the gateway read the limits it counted with; null when it has none. */
+    limits_at: time.nullable().optional(),
     ...channelCoverage,
   }),
 } as const satisfies Record<DatabaseRecipe, z.ZodType>;
@@ -295,6 +464,7 @@ export const recipeAnswerSchemas = {
   slow_queries: answered('slow_queries'),
   queue_age: answered('queue_age'),
   storage: answered('storage'),
+  disk: answered('disk'),
   pruning: answered('pruning'),
 } as const satisfies Record<DatabaseRecipe, z.ZodType>;
 export type RecipeAnswer<R extends DatabaseRecipe = DatabaseRecipe> = z.infer<
@@ -335,10 +505,13 @@ export const engineDatabasePayloadSchema = z.strictObject({
   code: z.enum(DATABASE_ERROR_CODES).optional(),
   sqlstate: sqlStateSchema.optional(),
   too_wide: z.array(z.enum(LOGIN_TOO_WIDE_KINDS)).max(LOGIN_TOO_WIDE_KINDS.length).optional(),
+  /** Also when the pass failed after the sign-in. A gateway of before M40 does not send it. */
+  login: databaseLoginFactsSchema.optional(),
   channels: channelCoverageSchema.optional(),
   /**
-   * Every role of the server may create in the engine's schema (a right of PUBLIC, the default
-   * up to PostgreSQL 14). A fact, not a refusal: the login holds it as every login does.
+   * Every role of the server may create in a schema (a right of PUBLIC, for `public` the
+   * default up to PostgreSQL 14) or in the database. A fact, not a refusal: the login holds it
+   * as every login does.
    */
   public_can_create: z.boolean().optional(),
   recipes: z
@@ -349,6 +522,7 @@ export const engineDatabasePayloadSchema = z.strictObject({
       slow_queries: recipeAnswerSchemas.slow_queries.optional(),
       queue_age: recipeAnswerSchemas.queue_age.optional(),
       storage: recipeAnswerSchemas.storage.optional(),
+      disk: recipeAnswerSchemas.disk.optional(),
       pruning: recipeAnswerSchemas.pruning.optional(),
     })
     .optional(),
@@ -358,18 +532,79 @@ export type EngineDatabasePass = z.infer<typeof engineDatabasePayloadSchema>;
 // ---------------------------------------------------------------------------------------------
 // The live read
 
-/** A live read names one recipe of the list, and nothing else. */
-export const engineDatabaseReadArgsSchema = z.strictObject({ recipe: z.enum(DATABASE_RECIPES) });
+/**
+ * M40 slice 4: a recipe of the live read alone, never of a pass: how many messages of one channel are
+ * older than a number of days, and what the pruner would leave of them. Asked once, by a person
+ * before a lower limit or by an agent; nothing asks it on a timer.
+ */
+export const DATABASE_OLDER_THAN = 'older_than';
+export const DATABASE_READ_RECIPES = [...DATABASE_RECIPES, DATABASE_OLDER_THAN] as const;
+export type DatabaseReadRecipe = (typeof DATABASE_READ_RECIPES)[number];
+export const DATABASE_OLDER_THAN_MAX_DAYS = 3_650;
+
+/** The three arguments `older_than` needs, and no other recipe takes. */
+export const olderThanArgs = {
+  channel_id: channelId.transform((value) => value.toLowerCase()),
+  days: z.number().int().min(1).max(DATABASE_OLDER_THAN_MAX_DAYS),
+  /** The channel's "prune errored messages": whether the pruner takes those with an error too. */
+  errored: z.boolean(),
+};
+
+/** A live read names one recipe of the list; `older_than` alone takes more, and needs all of it. */
+export const engineDatabaseReadArgsSchema = z
+  .strictObject({
+    recipe: z.enum(DATABASE_READ_RECIPES),
+    channel_id: olderThanArgs.channel_id.optional(),
+    days: olderThanArgs.days.optional(),
+    errored: olderThanArgs.errored.optional(),
+  })
+  .refine(
+    (args) =>
+      [args.channel_id, args.days, args.errored].every(
+        (value) => (value !== undefined) === (args.recipe === DATABASE_OLDER_THAN),
+      ),
+    { message: 'channel, days and errored go with older_than, and only with it' },
+  );
+
+/**
+ * The answer of `older_than`: the count of `pastLimitSchema` with the asked days and without the days
+ * of grace. `with_error`, `queued` and `unfinished` OVERLAP and are never added up.
+ */
+export const olderThanSchema = z
+  .strictObject({
+    channel_id: channelId,
+    days: count,
+    errored: z.boolean(),
+    /** Counted to the cap; the numbers below are of these. */
+    older_than: count,
+    capped: z.boolean(),
+    with_error: count,
+    queued: count,
+    unfinished: count,
+    /** What the pruner's rule removes. The rest it leaves. */
+    removable: count,
+  })
+  .refine((n) => Math.max(n.with_error, n.queued, n.unfinished, n.removable) <= n.older_than, {
+    message: 'a part is larger than the whole',
+  });
+export type OlderThan = z.infer<typeof olderThanSchema>;
+export const olderThanAnswerSchema = z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('ok'), took_ms: count, data: olderThanSchema }),
+  failure,
+]);
+export type OlderThanAnswer = z.infer<typeof olderThanAnswerSchema>;
 
 export const engineDatabaseReadResultSchema = z.strictObject({
-  recipe: z.enum(DATABASE_RECIPES),
+  recipe: z.enum(DATABASE_READ_RECIPES),
   at: time,
   outcome: z.enum(['ok', 'login_too_wide', 'failed']),
   code: z.enum(DATABASE_ERROR_CODES).optional(),
   sqlstate: sqlStateSchema.optional(),
   too_wide: z.array(z.enum(LOGIN_TOO_WIDE_KINDS)).max(LOGIN_TOO_WIDE_KINDS.length).optional(),
+  /** As in the pass. */
+  login: databaseLoginFactsSchema.optional(),
   channels: channelCoverageSchema.optional(),
-  /** As in the pass: PUBLIC may create in the engine's schema. */
+  /** As in the pass: PUBLIC may create in a schema or in the database. */
   public_can_create: z.boolean().optional(),
   answer: z
     .union([
@@ -379,7 +614,9 @@ export const engineDatabaseReadResultSchema = z.strictObject({
       recipeAnswerSchemas.slow_queries,
       recipeAnswerSchemas.queue_age,
       recipeAnswerSchemas.storage,
+      recipeAnswerSchemas.disk,
       recipeAnswerSchemas.pruning,
+      olderThanAnswerSchema,
     ])
     .optional(),
 });
@@ -388,8 +625,8 @@ export type EngineDatabaseReadResult = z.infer<typeof engineDatabaseReadResultSc
 /**
  * The L1 inventory of the live read (safe-view-inventory.ts takes it under
  * ENGINE_DATABASE_READ when the read is registered). Every string of the answer is pinned by
- * its schema: an enum, or a pattern that lets only a channel id or a five-character SQLSTATE
- * through. Those five are listed as `fixed` (ids and codes); no field is free text, and a test
+ * its schema: an enum, or a pattern that lets only a channel id, a drive's digest or a
+ * five-character SQLSTATE through. Those are listed as `fixed` (ids and codes); no field is free text, and a test
  * holds the list equal to the schema.
  */
 export const ENGINE_DATABASE_READ_INVENTORY: Readonly<Record<string, readonly string[]>> = {
@@ -399,6 +636,8 @@ export const ENGINE_DATABASE_READ_INVENTORY: Readonly<Record<string, readonly st
     'answer.sqlstate',
     'answer.data.queues[].channel_id',
     'answer.data.channels[].channel_id',
+    'answer.data.channel_id',
+    'answer.data.drives[].drive',
   ],
 };
 

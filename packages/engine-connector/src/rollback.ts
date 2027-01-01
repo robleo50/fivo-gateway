@@ -69,7 +69,7 @@ export interface RollbackAnswer {
 }
 
 /** Mirth answers the update with a boolean: `{"boolean":true}` as JSON (M1 probe), or bare. */
-function updatedOf(body: string): boolean | undefined {
+export function updatedOf(body: string): boolean | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(body.trim());

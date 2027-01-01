@@ -231,7 +231,14 @@ export function grantedColumns(counts: readonly DatabaseCount[]): GrantedColumn[
 // Codes
 
 export const SUPPORTING_DATABASE_ERROR_CODES = [
-  ...DATABASE_ERROR_CODES.filter((code) => code !== 'not_an_engine_database'),
+  // `tls_not_offered` (M40) is the engine's own database's; here it stays `tls_failed`.
+  ...DATABASE_ERROR_CODES.filter(
+    (code) =>
+      code !== 'not_an_engine_database' &&
+      code !== 'tls_not_offered' &&
+      // M40: of the engine's own database alone, as is the drive question it answers.
+      code !== 'not_same_machine',
+  ),
   /** The two functions are not there, or differ from the script's. */
   'screener_missing',
   'screener_changed',
@@ -263,7 +270,10 @@ export const SUPPORTING_DATABASE_ERROR_CODES = [
   'not_confirmed',
 ] as const;
 export type SupportingDatabaseErrorCode =
-  | Exclude<(typeof DATABASE_ERROR_CODES)[number], 'not_an_engine_database'>
+  | Exclude<
+      (typeof DATABASE_ERROR_CODES)[number],
+      'not_an_engine_database' | 'tls_not_offered' | 'not_same_machine'
+    >
   | 'screener_missing'
   | 'screener_changed'
   | 'table_missing'

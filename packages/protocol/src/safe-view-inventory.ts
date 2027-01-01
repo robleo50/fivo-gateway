@@ -288,14 +288,28 @@ const LISTED: Readonly<Record<string, Listed>> = {
     host: ['failedLoginRuns[].ipAddress'],
     text: ['findings[].evidence.{}', 'findings[].evidence.{}[]', 'users[].roleText'],
   },
-  // M30 L3: ids, numbers, times and fixed words only; the next step is Fivo's own text.
+  // M30 L3: ids, numbers, times and fixed words only; the next step is Fivo's own text. M40: so
+  // are the sentences of what needs attention and of the pruner's rule; days, and a drive's digest.
   fivo_engine_database: {
     fixed: [
+      'attention[].says',
       'channels[].contentBytesBeforeDay',
+      'channels[].growthKnownFrom',
+      'channels[].storedBytesBeforeDay',
       'connection.nextStep',
+      'disk.drives[].drive',
+      'disk.drives[].full.knownFrom',
+      'disk.full.knownFrom',
+      'disk.fullDrive',
+      'missing[].knownFrom',
       'pass.recipes.{}.data.{key}',
       'pass.recipes.{}.sqlstate',
       'pass.sqlstate',
+      'prunerRule',
+      'size.days30.beforeDay',
+      'size.days30.knownFrom',
+      'size.days7.beforeDay',
+      'size.days7.knownFrom',
     ],
   },
   // M30 L6: the names are the ones an admin gave or confirmed; the words are those of confirmed

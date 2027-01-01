@@ -9,6 +9,8 @@ import { plantedSample } from '../src/safe-view-plants';
 // M38 C1b: with a closed view nothing changes. The fixture holds the SHA-256 of the whole filtered
 // answer of every read, and of scripts, SQL, templates and settings, as the filter gave them on
 // the commit before the code view (a7fd16e8, recorded with this same file). All text is made up.
+// M40 S1 recorded read.engine_database again: its schema has the optional `login` since; without
+// that field the answer has the hash of before.
 
 const NOW = (): number => Date.UTC(2026, 11, 28, 12);
 const sha = (value: unknown): string =>

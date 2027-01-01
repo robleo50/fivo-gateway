@@ -14,7 +14,7 @@
  */
 import { z } from 'zod';
 import { isCodeViewRead, openCodeViewSchema } from './code-view';
-import { DATABASE_RECIPES } from './engine-database';
+import { DATABASE_OLDER_THAN_MAX_DAYS, DATABASE_READ_RECIPES } from './engine-database';
 import { AGENT_CEILINGS, AGENT_CONTROL_LEVELS, gatewayVersionAtLeast } from './agent-control';
 import {
   CHANNEL_SCRIPTS,
@@ -187,8 +187,16 @@ export const EngineReadToolInputSchemas: Record<string, z.ZodObject> = {
     direction: z.enum(['next', 'previous']),
     limit: z.number().int().min(1).max(200).optional(),
   }),
-  // M30 L3: one recipe by name. No SQL, no table name, no other field.
-  fivo_read_engine_database: z.strictObject({ ...base, recipe: z.enum(DATABASE_RECIPES) }),
+  // M30 L3: one recipe by name. No SQL, no table name. M40: `older_than` alone takes a channel, days
+  // and errored, and needs all three (engineDatabaseReadArgsSchema refuses anything else).
+  fivo_read_engine_database: z.strictObject({
+    ...base,
+    recipe: z.enum(DATABASE_READ_RECIPES),
+    channelRowId: channelRowId.optional(),
+    days: z.number().int().min(1).max(DATABASE_OLDER_THAN_MAX_DAYS).optional(),
+    /** Whether the pruner may remove messages with an error too, as the channel's own setting says. */
+    errored: z.boolean().optional(),
+  }),
   // M30 L6: Fivo's ids, and names the caller already has. No SQL, no condition, no value.
   fivo_check_database_structure: z.strictObject({
     ...base,
@@ -477,12 +485,18 @@ export const ENGINE_READ_TOOL_TEXT: Record<string, { title: string; description:
   fivo_read_engine_database: {
     title: 'Engine database, live',
     description:
-      'One fixed query (recipe) of the engine’s own database, run now by the gateway with a ' +
-      'login that cannot read message content: reachable, connections, locks, slow_queries, ' +
-      'queue_age, storage or pruning. No SQL can be sent. The answer holds numbers, times, ' +
-      'fixed codes, channel ids and connector numbers only; outcome login_too_wide means the ' +
-      'login was refused whole and too_wide names the kinds of rights it holds beyond the ' +
-      'list. Needs a database connection an admin set on the engine’s page; without one the ' +
+      'One fixed query (recipe) of the engine’s own database, run now by the gateway: ' +
+      'reachable, connections, locks, slow_queries, queue_age, storage, pruning, or disk (the ' +
+      'free space of the drives that hold it, when it is on the gateway’s own machine). older_than ' +
+      'counts one channel’s messages older than a number of days, before a person lowers its pruning ' +
+      'limit: it needs channelRowId, days and errored (the channel’s “prune errored messages”), and ' +
+      'no other recipe takes them. removable is what the pruner’s rule deletes; the messages with an ' +
+      'error (unless errored), in a queue or unfinished stay; capped true means at least that many. ' +
+      'It changes nothing, and no tool of an agent changes a limit. No SQL can ' +
+      'be sent, and no query selects message content. The answer holds numbers, times, ' +
+      'fixed codes, channel ids and connector numbers only; login says what the login can ' +
+      'read (all or limited); outcome login_too_wide means the login was refused whole and ' +
+      'too_wide names the kinds of rights, mostly to write or administer, it was refused for. Needs a database connection an admin set on the engine’s page; without one the ' +
       'answer is failed with not_supported. For the stored facts with their age use ' +
       `fivo_engine_database. ${COMMON}`,
   },

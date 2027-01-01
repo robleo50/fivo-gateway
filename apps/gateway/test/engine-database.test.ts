@@ -1,8 +1,16 @@
 /**
- * M30 L3: the engine database access against a real PostgreSQL.
+ * M30 L3, M40: the engine database access against a real PostgreSQL. CI runs it on 18; by hand
+ * it is run on 14, 16 and 18, because a login's roles take effect differently on each:
+ *
+ *   docker run -d --rm --name pg14 -p 127.0.0.1:55414:5432 -e POSTGRES_PASSWORD=x postgres:14
+ *   ENGINE_DB_TEST_ADMIN_URL=postgres://postgres:x@127.0.0.1:55414/postgres \
+ *     pnpm exec vitest run apps/gateway/test/engine-database.test.ts
+ *
+ * Two logins: LOGIN is one of the earlier setup script (limited), READER has the two roles and
+ * can read every planted value.
  *
  * The tables are made up here from the engine's column lists (d_channels, d_m, d_mm, d_ms and
- * the content tables), with a made-up planted value in every table the login must not read.
+ * the content tables), with a made-up planted value in every table Fivo must not select from.
  * Each result is compared with a second, independent query run as the tables' owner or as a
  * superuser. Every refusal has a positive control in the same test.
  *
@@ -19,12 +27,15 @@ import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
   DATABASE_RECIPES,
+  ENGINE_DATABASE_PASSWORD_PLACEHOLDER,
   ENGINE_DATABASE_GRANTED_COLUMNS,
   ENGINE_DATABASE_READ_INVENTORY,
   ENGINE_DATABASE_SETUP_SQL,
-  LOGIN_TOO_WIDE_KINDS,
   databaseProfileSchema,
   engineConfigSchema,
+  engineDatabaseInheritSql,
+  engineDatabaseLoginSql,
+  engineDatabaseOldServerSql,
   engineDatabasePayloadSchema,
   engineDatabaseReadResultSchema,
   stringLeaves,
@@ -41,14 +52,17 @@ import { z } from 'zod';
 import {
   DatabaseFailure,
   DatabaseSession,
+  ENGINE_SQL,
+  SESSIONS_SQL,
   failureOf,
   isLoopbackHost,
-  recipeSqlTexts,
   runRecipe,
   selfTest,
 } from '../src/engine-database';
 import { EngineDatabaseSync, passOffsetMs } from '../src/engine-database-pass';
+import type { EngineSqlName, SqlParts } from '../src/engine-database';
 import type { Logger } from '../src/log';
+import { supportingFailureOf } from '../src/supporting-database-access';
 
 const ADMIN_URL = process.env.ENGINE_DB_TEST_ADMIN_URL;
 const PRINT = process.env.ENGINE_DB_PRINT === '1';
@@ -56,7 +70,7 @@ const print = (title: string, text: string): void => {
   if (PRINT) process.stdout.write(`\n===== ${title} =====\n${text}\n`);
 };
 
-// Made-up values, one per place the login must never read. None is a real person or site.
+// Made-up values, one per place Fivo must never select from. None is a real person or site.
 const PLANTED = {
   content: 'PLANTED-CONTENT-ZIMBLETON-7731',
   custom: 'PLANTED-CUSTOM-QUORVATH-4410',
@@ -85,6 +99,7 @@ const OWNER = `eng_${suffix}`;
 const LOGIN = `fivo_reader_${suffix}`;
 const OWNER_PASSWORD = randomBytes(12).toString('hex');
 const LOGIN_PASSWORD = randomBytes(12).toString('hex');
+const READER = `fivo_all_${suffix}`;
 
 const channelDdl = (n: number): string => `
 CREATE TABLE d_m${n} (id bigint PRIMARY KEY, server_id varchar(36) NOT NULL,
@@ -147,7 +162,7 @@ INSERT INTO person (username, firstname) VALUES ('made_up', '${PLANTED.person}')
 CREATE TABLE person_password (person_id integer, password varchar(256));
 INSERT INTO person_password VALUES (1, '${PLANTED.password}');`;
 
-/** The tables the login must be refused on, with the value an owner reads there. */
+/** The tables with a planted value: the limited login is refused there, READER reads it. */
 const REFUSED: readonly (readonly [string, string, string])[] = [
   ['d_mc1', 'content', PLANTED.content],
   ['d_mcm1', 'source', PLANTED.custom],
@@ -218,6 +233,8 @@ suite(
       port,
       database: DB,
     };
+    const readAll: DatabaseLogin = { ...login, user: READER };
+    let versionNum = 0;
     const engine = (over: Record<string, unknown> = {}): EngineConfig =>
       engineConfigSchema.parse({
         engine_id: ENGINE,
@@ -249,8 +266,11 @@ suite(
         trace: (sql) => out.sql.push(sql),
       });
     /** One pass of a fresh sync (the first pass runs both sets). */
-    const onePass = async (limits: Record<string, number> = {}): Promise<EngineDatabasePass> => {
-      const s = sync(limits);
+    const onePass = async (
+      limits: Record<string, number> = {},
+      loginOf = login,
+    ): Promise<EngineDatabasePass> => {
+      const s = sync(limits, loginOf);
       s.configure([engine()]);
       try {
         const pass = await s.runPass(ENGINE);
@@ -260,8 +280,21 @@ suite(
         s.stop();
       }
     };
-    const open = (limits: Record<string, number> = {}): Promise<DatabaseSession> =>
-      DatabaseSession.open(profile, login, { limits, trace: (sql) => out.sql.push(sql) });
+    const open = (limits: Record<string, number> = {}, loginOf = login): Promise<DatabaseSession> =>
+      DatabaseSession.open(profile, loginOf, { limits, trace: (sql) => out.sql.push(sql) });
+    /**
+     * The test's server is in a container behind a published port: `disk` answers that it is not
+     * on this machine, and every other recipe answers. engine-database-local.test.ts has the
+     * server that is.
+     */
+    const answered = (
+      recipes: Partial<Record<string, unknown>> | undefined,
+      recipe: (typeof DATABASE_RECIPES)[number],
+    ): void => {
+      const answer = recipes?.[recipe] as RecipeAnswer | undefined;
+      if (recipe === 'disk') expect(answer).toEqual({ status: 'failed', code: 'not_same_machine' });
+      else expect(answer?.status, recipe).toBe('ok');
+    };
     const data = <T>(answer: RecipeAnswer | undefined): T => {
       expect(answer?.status).toBe('ok');
       return (answer as unknown as { data: T }).data;
@@ -284,6 +317,21 @@ suite(
       await owner.query('ANALYZE d_m1; ANALYZE d_mm1; ANALYZE d_ms1');
       await runSetup();
       await admin.query(`ALTER ROLE ${LOGIN} PASSWORD '${LOGIN_PASSWORD}'`);
+      versionNum = Number(
+        (await admin.query('SHOW server_version_num')).rows[0].server_version_num,
+      );
+      // The statements of the page, with the placeholders filled in.
+      if (versionNum >= 140000) {
+        await admin.query(
+          engineDatabaseLoginSql(READER).replace(
+            ENGINE_DATABASE_PASSWORD_PLACEHOLDER,
+            LOGIN_PASSWORD,
+          ),
+        );
+      } else {
+        await admin.query(`CREATE ROLE ${READER} LOGIN PASSWORD '${LOGIN_PASSWORD}'`);
+        await admin.query(engineDatabaseOldServerSql(READER, 'public', OWNER));
+      }
     }, 240_000);
 
     afterEach(async () => {
@@ -294,6 +342,7 @@ suite(
       for (const client of [...extra, owner, admin]) await client?.end().catch(() => undefined);
       await server.query(`DROP DATABASE IF EXISTS ${DB} WITH (FORCE)`);
       await server.query(`DROP ROLE IF EXISTS ${LOGIN}`);
+      await server.query(`DROP ROLE IF EXISTS ${READER}`);
       await server.query(`DROP ROLE IF EXISTS ${OWNER}`);
       await server.end();
     }, 120_000);
@@ -460,7 +509,7 @@ suite(
       print('refusal per table (SQLSTATE)', lines.join('\n'));
     });
 
-    it('passes the self-test with the narrow login: nothing too wide, every probe refused', async () => {
+    it('passes the self-test with a login of the earlier script, and says that it is limited', async () => {
       const session = await open();
       try {
         const test = await selfTest(session, { sizes: true });
@@ -472,8 +521,8 @@ suite(
           bad_ids: 0,
           over_cap: false,
         });
-        // 7 named tables and 4 per channel, all there, all refused: none absent, none allowed.
-        expect(test.probes).toEqual({ run: 19, refused: 19, absent: 0 });
+        expect(test.login).toEqual({ reads: 'limited', monitor: false, not_inherited: [] });
+        expect(test.activityView).toBe(false);
       } finally {
         await session.close();
       }
@@ -631,22 +680,53 @@ suite(
     it('prints each recipe with its plan on 200,000 messages; the queue and the oldest message come from an index', async () => {
       const reader = await connect(LOGIN, LOGIN_PASSWORD, DB);
       readers.push(reader);
-      const version = Number(
-        (await reader.query('SHOW server_version_num')).rows[0].server_version_num,
-      );
-      const texts = recipeSqlTexts('public', version);
-      const params: Record<string, unknown[]> = {
+      // Run as the limited login, which holds a right on the allowed columns alone: a text that
+      // reads another column, a whole row or a content table is refused here by PostgreSQL.
+      const parts = { schema: 'public', versionNum, localId: '1' };
+      const texts = Object.fromEntries(
+        Object.entries(ENGINE_SQL).map(([name, text]) => [
+          name,
+          (text as (p: SqlParts) => string)(parts),
+        ]),
+      ) as Record<EngineSqlName, string>;
+      for (const sql of [
+        'SELECT 1 FROM "public"."d_mc1" LIMIT 0',
+        'SELECT mm.connector_name FROM "public"."d_mm1" mm LIMIT 1',
+        'SELECT mm FROM "public"."d_mm1" mm LIMIT 1',
+      ]) {
+        const error = await reader.query(`EXPLAIN (ANALYZE) ${sql}`).then(
+          () => undefined,
+          (e: unknown) => e as { code?: string },
+        );
+        expect(error?.code, sql).toBe('42501');
+      }
+      const params: Partial<Record<EngineSqlName, unknown[]>> = {
+        login_role: [['pg_read_all_data', 'pg_monitor']],
+        login_functions: ['public', 'fivo_engine_sessions'],
+        session_function: ['public', 'fivo_engine_sessions'],
+        slow_queries: ['public'],
         queue_age: [50_000, 200],
         pruning: ['public', 'd_m1'],
-        storage: ['public', 1001],
+        channel_sizes: ['public', 1001],
         channels: ['public', 1001],
+        past_limit: ['32 days', 50_000, false],
+        same_machine: ['127.0.0.1', 5432, 40_000],
+        folders: [17],
       };
       const plans: Record<string, string> = {};
+      // The server's folder is a setting the limited login may not see: it gets no folder, and no
+      // error that would stay in the server's log at each pass.
+      const all = await connect(READER, LOGIN_PASSWORD, DB);
+      readers.push(all);
+      const hidden = await reader.query({ text: texts.folders, values: [17] });
+      expect(hidden.rows).toEqual([{ data_folder: null, tablespaces: [] }]);
+      const seen = await all.query({ text: texts.folders, values: [17] });
+      expect(typeof seen.rows[0].data_folder).toBe('string');
       for (const [recipe, sql] of Object.entries(texts)) {
         const started = performance.now();
-        const plan = await reader.query({
+        const plan = await (recipe === 'folders' ? all : reader).query({
           text: `EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) ${sql}`,
-          values: params[recipe] ?? [],
+          values: params[recipe as EngineSqlName] ?? [],
           rowMode: 'array',
         });
         const ms = Math.round(performance.now() - started);
@@ -664,159 +744,427 @@ suite(
       expect(plans.pruning).not.toMatch(/Seq Scan on d_m1/);
     });
 
-    it('refuses a login made too wide on purpose as a whole, by kind, and the script takes each right back', async () => {
-      const cases: readonly (readonly [string, LoginTooWideKind, string?])[] = [
-        [`GRANT SELECT ON d_mc1 TO ${LOGIN}`, 'message_content'],
-        [`GRANT SELECT (source) ON d_mcm2 TO ${LOGIN}`, 'custom_metadata'],
-        [`GRANT SELECT ON d_ma3 TO ${LOGIN}`, 'attachments'],
-        [`GRANT SELECT (connector_name) ON d_mm1 TO ${LOGIN}`, 'message_columns'],
-        [`GRANT INSERT ON d_m1 TO ${LOGIN}`, 'write_right'],
-        [`GRANT SELECT ON configuration TO ${LOGIN}`, 'configuration'],
-        [`GRANT SELECT ON channel TO ${LOGIN}`, 'definitions'],
-        [`GRANT SELECT ON event TO ${LOGIN}`, 'events'],
-        [`GRANT SELECT ON person_password TO ${LOGIN}`, 'people'],
-        [`GRANT pg_read_all_stats TO ${LOGIN}`, 'role_membership'],
-        [`ALTER ROLE ${LOGIN} CREATEDB`, 'create_database'],
-      ];
-      for (const [grant, kind] of cases) {
-        await admin.query(grant);
-        out.sql.length = 0;
-        const pass = await onePass();
-        expect(pass.outcome, grant).toBe('login_too_wide');
-        expect(pass.too_wide, grant).toContain(kind);
-        // No recipe ran: no recipe answer, and no statement but the self-test's catalog reads.
-        expect(pass.recipes).toBeUndefined();
-        expect(
-          out.sql.some((sql) => /d_m\d|d_mm\d|d_ms\d|fivo_engine_sessions\(\)/.test(sql)),
-        ).toBe(false);
-        expect(engineDatabasePayloadSchema.safeParse(pass).success).toBe(true);
-        await runSetup();
+    /**
+     * design.md 1, the table of the self-test: one row, one test. Each starts and ends with the
+     * control: the same login without that one right passes and every recipe answers.
+     */
+    const EXTRA = `made_up_role_${suffix}`;
+    const results: string[] = [];
+    interface Row {
+      what: string;
+      kinds: LoginTooWideKind[];
+      grant: string;
+      undo: string;
+      /** The first server version that has it. */
+      from?: number;
+    }
+    const ROWS: readonly Row[] = [
+      {
+        what: 'superuser',
+        kinds: ['superuser'],
+        grant: `ALTER ROLE ${READER} SUPERUSER`,
+        undo: `ALTER ROLE ${READER} NOSUPERUSER`,
+      },
+      {
+        what: 'create database',
+        kinds: ['create_database'],
+        grant: `ALTER ROLE ${READER} CREATEDB`,
+        undo: `ALTER ROLE ${READER} NOCREATEDB`,
+      },
+      {
+        what: 'create role',
+        kinds: ['create_role'],
+        grant: `ALTER ROLE ${READER} CREATEROLE`,
+        undo: `ALTER ROLE ${READER} NOCREATEROLE`,
+      },
+      {
+        what: 'replication',
+        kinds: ['replication'],
+        grant: `ALTER ROLE ${READER} REPLICATION`,
+        undo: `ALTER ROLE ${READER} NOREPLICATION`,
+      },
+      {
+        what: 'bypass row security',
+        kinds: ['bypass_row_security'],
+        grant: `ALTER ROLE ${READER} BYPASSRLS`,
+        undo: `ALTER ROLE ${READER} NOBYPASSRLS`,
+      },
+      {
+        what: 'owns a table',
+        kinds: ['owns_objects'],
+        grant: `CREATE TABLE made_up_owned (x integer); ALTER TABLE made_up_owned OWNER TO ${READER}`,
+        undo: 'DROP TABLE made_up_owned',
+      },
+      {
+        what: 'owns a type',
+        kinds: ['owns_objects'],
+        grant: `CREATE TYPE made_up_type AS ENUM ('a'); ALTER TYPE made_up_type OWNER TO ${READER}`,
+        undo: 'DROP TYPE made_up_type',
+      },
+      {
+        what: 'may create in a schema',
+        kinds: ['schema_create'],
+        grant: `GRANT CREATE ON SCHEMA public TO ${READER}`,
+        undo: `REVOKE CREATE ON SCHEMA public FROM ${READER}`,
+      },
+      {
+        what: 'may create in the database',
+        kinds: ['schema_create'],
+        grant: `GRANT CREATE ON DATABASE ${DB} TO ${READER}`,
+        undo: `REVOKE CREATE ON DATABASE ${DB} FROM ${READER}`,
+      },
+      {
+        what: 'INSERT on a table',
+        kinds: ['write_right'],
+        grant: `GRANT INSERT ON configuration TO ${READER}`,
+        undo: `REVOKE INSERT ON configuration FROM ${READER}`,
+      },
+      {
+        what: 'TRUNCATE on a message table',
+        kinds: ['write_right'],
+        grant: `GRANT TRUNCATE ON d_m2 TO ${READER}`,
+        undo: `REVOKE TRUNCATE ON d_m2 FROM ${READER}`,
+      },
+      {
+        what: 'UPDATE on one column',
+        kinds: ['write_right'],
+        grant: `GRANT UPDATE (value) ON configuration TO ${READER}`,
+        undo: `REVOKE UPDATE (value) ON configuration FROM ${READER}`,
+      },
+      {
+        what: 'DELETE on a view',
+        kinds: ['write_right'],
+        grant: `CREATE VIEW made_up_view AS SELECT 1 AS x; GRANT DELETE ON made_up_view TO ${READER}`,
+        undo: 'DROP VIEW made_up_view',
+      },
+      {
+        what: 'USAGE on a sequence (nextval)',
+        kinds: ['write_right'],
+        grant: `GRANT USAGE ON SEQUENCE event_id_seq TO ${READER}`,
+        undo: `REVOKE USAGE ON SEQUENCE event_id_seq FROM ${READER}`,
+      },
+      {
+        what: 'a write right of PUBLIC',
+        kinds: ['write_right'],
+        grant: 'GRANT UPDATE ON script TO PUBLIC',
+        undo: 'REVOKE UPDATE ON script FROM PUBLIC',
+      },
+      {
+        what: 'a write right on a system table',
+        kinds: ['write_right'],
+        grant: `GRANT UPDATE ON pg_catalog.pg_description TO ${READER}`,
+        undo: `REVOKE UPDATE ON pg_catalog.pg_description FROM ${READER}`,
+      },
+      {
+        what: 'a write right of a listed role',
+        kinds: ['write_right'],
+        grant: 'GRANT INSERT ON script TO pg_monitor',
+        undo: 'REVOKE INSERT ON script FROM pg_monitor',
+      },
+      {
+        what: 'MAINTAIN on a table (17 and later)',
+        kinds: ['write_right'],
+        grant: `GRANT MAINTAIN ON d_m2 TO ${READER}`,
+        undo: `REVOKE MAINTAIN ON d_m2 FROM ${READER}`,
+        from: 170000,
+      },
+      {
+        what: 'member of another role',
+        kinds: ['role_membership'],
+        grant: `CREATE ROLE ${EXTRA}; GRANT ${EXTRA} TO ${READER}`,
+        undo: `DROP ROLE ${EXTRA}`,
+      },
+      {
+        what: 'a role behind a role (pg_write_all_data)',
+        kinds: ['role_membership'],
+        grant: `CREATE ROLE ${EXTRA}; GRANT pg_write_all_data TO ${EXTRA}; GRANT ${EXTRA} TO ${READER}`,
+        undo: `DROP ROLE ${EXTRA}`,
+        from: 140000,
+      },
+      {
+        what: 'another role behind a listed role',
+        kinds: ['role_membership'],
+        grant: `CREATE ROLE ${EXTRA}; GRANT ${EXTRA} TO pg_monitor`,
+        undo: `DROP ROLE ${EXTRA}`,
+      },
+      {
+        what: 'another role, not inherited',
+        kinds: ['role_membership'],
+        grant: `CREATE ROLE ${EXTRA}; GRANT ${EXTRA} TO ${READER} WITH INHERIT FALSE`,
+        undo: `DROP ROLE ${EXTRA}`,
+        from: 160000,
+      },
+      {
+        what: 'a listed role with the admin option',
+        kinds: ['role_admin'],
+        grant: `GRANT pg_monitor TO ${READER} WITH ADMIN OPTION`,
+        undo: `REVOKE ADMIN OPTION FOR pg_monitor FROM ${READER}`,
+      },
+      {
+        what: 'default privileges with INSERT',
+        kinds: ['default_privileges'],
+        grant: `ALTER DEFAULT PRIVILEGES FOR ROLE ${OWNER} IN SCHEMA public GRANT INSERT ON TABLES TO ${READER}`,
+        undo: `ALTER DEFAULT PRIVILEGES FOR ROLE ${OWNER} IN SCHEMA public REVOKE INSERT ON TABLES FROM ${READER}`,
+      },
+      {
+        what: 'a function with its owner’s rights',
+        kinds: ['definer_function'],
+        grant: `CREATE FUNCTION made_up_definer() RETURNS integer LANGUAGE sql SECURITY DEFINER AS 'SELECT 1'`,
+        undo: 'DROP FUNCTION made_up_definer()',
+      },
+      // Accepted.
+      {
+        what: 'SELECT on a table, a column and a sequence',
+        kinds: [],
+        grant: `GRANT SELECT ON d_mc1 TO ${READER}; GRANT SELECT (value) ON configuration TO ${READER};
+          GRANT SELECT ON SEQUENCE event_id_seq TO ${READER}`,
+        undo: `REVOKE SELECT ON d_mc1 FROM ${READER}; REVOKE SELECT (value) ON configuration FROM ${READER};
+          REVOKE SELECT ON SEQUENCE event_id_seq FROM ${READER}`,
+      },
+      {
+        what: 'default privileges with SELECT',
+        kinds: [],
+        grant: `ALTER DEFAULT PRIVILEGES FOR ROLE ${OWNER} IN SCHEMA public GRANT SELECT ON SEQUENCES TO ${READER}`,
+        undo: `ALTER DEFAULT PRIVILEGES FOR ROLE ${OWNER} IN SCHEMA public REVOKE SELECT ON SEQUENCES FROM ${READER}`,
+      },
+      {
+        what: 'another role is a member of the login',
+        kinds: [],
+        grant: `CREATE ROLE ${EXTRA} CREATEDB; GRANT ${READER} TO ${EXTRA} WITH ADMIN OPTION`,
+        undo: `DROP ROLE ${EXTRA}`,
+      },
+      {
+        what: 'CREATE on the schema and the database through PUBLIC',
+        kinds: [],
+        grant: `GRANT CREATE ON SCHEMA public TO PUBLIC; GRANT CREATE ON DATABASE ${DB} TO PUBLIC`,
+        undo: `REVOKE CREATE ON SCHEMA public FROM PUBLIC; REVOKE CREATE ON DATABASE ${DB} FROM PUBLIC`,
+      },
+    ];
+    const SELF_TEST = ['login_role', 'login_write', 'login_functions'] as const;
+    it.each(ROWS)('the self-test: $what', async ({ what, kinds, grant, undo, from }) => {
+      const version = `PostgreSQL ${Math.floor(versionNum / 10000)}`;
+      if (versionNum < (from ?? 0)) {
+        results.push(`${version} | ${what} | not on this version`);
+        return;
       }
-      print('the self-test refusing a wide login', JSON.stringify(out.frames.at(-1), null, 2));
-      for (const kind of out.frames.flatMap((frame) => frame.too_wide ?? [])) {
-        expect(LOGIN_TOO_WIDE_KINDS).toContain(kind);
-      }
-      // The positive control: after the script ran again the same login passes.
-      const pass = await onePass();
-      expect(pass.outcome).toBe('ok');
-      expect(pass.recipes?.queue_age?.status).toBe('ok');
-      // A live read of a wide login answers the kinds and no recipe either.
-      await admin.query(`GRANT SELECT ON d_mc1 TO ${LOGIN}`);
-      const s = sync();
-      s.configure([engine()]);
-      const read = await s.read(engine(), { recipe: 'storage' }, 'agent');
-      s.stop();
-      await runSetup();
-      expect(read).toMatchObject({
-        status: 'ok',
-        data: { outcome: 'login_too_wide', too_wide: ['message_content'] },
-      });
-      expect((read as { data: { answer?: unknown } }).data.answer).toBeUndefined();
-    }, 120_000);
-
-    it('lets a CREATE right of PUBLIC pass as a fact, and refuses one granted to the login', async () => {
-      expect((await onePass()).public_can_create).toBe(false);
-      // As up to PostgreSQL 14: the engine's role creates its tables through PUBLIC's right only.
-      await admin.query(`REVOKE CREATE ON SCHEMA public FROM ${OWNER}`);
-      await admin.query('GRANT CREATE ON SCHEMA public TO PUBLIC');
-      try {
-        await runSetup();
-        const pass = await onePass();
-        print(
-          'PUBLIC may create',
-          JSON.stringify({
-            outcome: pass.outcome,
-            too_wide: pass.too_wide,
-            public_can_create: pass.public_can_create,
-          }),
-        );
+      const passes = async (): Promise<void> => {
+        const pass = await onePass({}, readAll);
         expect(pass.outcome).toBe('ok');
-        expect(pass.public_can_create).toBe(true);
-        const s = sync();
+        expect(pass.too_wide).toBeUndefined();
+        for (const recipe of DATABASE_RECIPES) answered(pass.recipes, recipe);
+      };
+      await passes();
+      await admin.query(grant);
+      try {
+        out.sql.length = 0;
+        const pass = await onePass({}, readAll);
+        results.push(`${version} | ${what} | ${pass.outcome} ${(pass.too_wide ?? []).join(', ')}`);
+        if (kinds.length === 0) {
+          expect(pass.outcome).toBe('ok');
+          if (what.includes('PUBLIC')) expect(pass.public_can_create).toBe(true);
+          return;
+        }
+        expect(pass).toMatchObject({ outcome: 'login_too_wide', code: 'login_too_wide' });
+        expect(pass.too_wide).toEqual(kinds);
+        // Said also when it is refused; and no recipe ran, only the three reads of the catalog.
+        expect(pass.login?.monitor).toBe(true);
+        expect(pass.recipes).toBeUndefined();
+        const parts = { schema: 'public', versionNum, localId: '0' };
+        expect(out.sql).toEqual(
+          SELF_TEST.map((name) => (ENGINE_SQL[name] as (p: SqlParts) => string)(parts)),
+        );
+        expect(engineDatabasePayloadSchema.safeParse(pass).success).toBe(true);
+      } finally {
+        await admin.query(undo);
+      }
+      await passes();
+    });
+
+    it('prints the self-test table, and a live read of a refused login answers the kinds alone', async () => {
+      print('the self-test, row by row', results.join('\n'));
+      expect(results).toHaveLength(ROWS.length);
+      await admin.query(`GRANT INSERT ON d_mc1 TO ${READER}`);
+      try {
+        const s = sync({}, readAll);
         s.configure([engine()]);
-        const read = await s.read(engine(), { recipe: 'reachable' }, 'agent');
+        const read = await s.read(engine(), { recipe: 'storage' }, 'agent');
         s.stop();
         expect(read).toMatchObject({
           status: 'ok',
-          data: { outcome: 'ok', public_can_create: true },
+          data: { outcome: 'login_too_wide', too_wide: ['write_right'], login: { monitor: true } },
         });
-        // The engine's role still makes the tables of a new channel.
-        await owner.query('CREATE TABLE made_by_the_engine (x integer)');
-        await owner.query('DROP TABLE made_by_the_engine');
-        // Control: the same right granted to the login itself is refused.
-        await admin.query(`GRANT CREATE ON SCHEMA public TO ${LOGIN}`);
-        const wide = await onePass();
-        print(
-          'CREATE granted to the login',
-          JSON.stringify({
-            outcome: wide.outcome,
-            too_wide: wide.too_wide,
-            public_can_create: wide.public_can_create,
-          }),
-        );
-        expect(wide.outcome).toBe('login_too_wide');
-        expect(wide.too_wide).toEqual(['schema_create']);
+        expect((read as { data: { answer?: unknown } }).data.answer).toBeUndefined();
       } finally {
-        await admin.query('REVOKE CREATE ON SCHEMA public FROM PUBLIC');
-        await admin.query(`GRANT CREATE ON SCHEMA public TO ${OWNER}`);
+        await admin.query(`REVOKE INSERT ON d_mc1 FROM ${READER}`);
+      }
+    });
+
+    it('accepts a login that a role with CREATEROLE made: from PostgreSQL 16 its maker is a member of it', async () => {
+      const maker = `maker_${suffix}`;
+      const made = `made_${suffix}`;
+      await admin.query(`CREATE ROLE ${maker} CREATEROLE`);
+      try {
+        await admin.query(
+          `SET ROLE ${maker}; CREATE ROLE ${made} LOGIN PASSWORD '${LOGIN_PASSWORD}'; RESET ROLE`,
+        );
+        const roles = versionNum >= 140000 ? 'pg_read_all_data, pg_monitor' : 'pg_monitor';
+        await admin.query(
+          `GRANT ${roles} TO ${made}; GRANT SELECT ON ALL TABLES IN SCHEMA public TO ${made}`,
+        );
+        const members = await admin.query(
+          `SELECT count(*)::int AS n FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid WHERE r.rolname = $1`,
+          [made],
+        );
+        expect(members.rows[0].n).toBe(versionNum >= 160000 ? 1 : 0);
+        const pass = await onePass({}, { ...login, user: made });
+        expect(pass).toMatchObject({ outcome: 'ok', login: { monitor: true } });
+      } finally {
+        await admin.query(`DROP OWNED BY ${made}; DROP ROLE ${made}; DROP ROLE ${maker}`);
+      }
+    });
+
+    it('a login of the earlier script that gets the two roles: named as without effect, then the statement of the page repairs it', async () => {
+      if (versionNum < 140000) return;
+      // A channel made after the script ran shows what the login really reads.
+      await owner.query(channelDdl(4) + channelRows(4, 12, { 1: 2 }));
+      const facts = (pass: EngineDatabasePass) => ({
+        outcome: pass.outcome,
+        login: pass.login,
+        channels: pass.channels,
+        slow: pass.recipes?.slow_queries?.status,
+        queue: data<{ queues: unknown[] }>(pass.recipes?.queue_age).queues,
+      });
+      const roles = ['pg_read_all_data', 'pg_monitor'];
+      try {
+        const before = facts(await onePass());
+        expect(before).toMatchObject({
+          outcome: 'ok',
+          login: { reads: 'limited', monitor: false, not_inherited: [] },
+          channels: { listed: 4, not_granted: 1 },
+          slow: 'ok',
+        });
+        await admin.query(`GRANT ${roles.join(', ')} TO ${LOGIN}`);
+        const trapped = facts(await onePass());
+        // Everything as before, and both roles named: never "full access".
+        expect(trapped).toEqual({
+          ...before,
+          login: { reads: 'limited', monitor: false, not_inherited: roles },
+        });
+        // The statement of the other versions repairs nothing here from 16 on.
+        if (versionNum >= 160000) {
+          await admin.query(engineDatabaseInheritSql(150000, roles, LOGIN));
+          expect((await onePass()).login?.not_inherited).toEqual(roles);
+        }
+        const line = engineDatabaseInheritSql(versionNum, roles, LOGIN);
+        await admin.query(line);
+        const after = facts(await onePass());
+        print(
+          `NOINHERIT on PostgreSQL ${Math.floor(versionNum / 10000)}`,
+          [before, trapped, after].map((f) => JSON.stringify([f.login, f.channels])).join('\n') +
+            `\n${line.replace(LOGIN, '<login>')}`,
+        );
+        expect(after).toMatchObject({
+          outcome: 'ok',
+          login: { reads: 'all', monitor: true, not_inherited: [] },
+          channels: { listed: 4, not_granted: 0 },
+        });
+      } finally {
+        await admin.query(`REVOKE ${roles.join(', ')} FROM ${LOGIN}`);
+        await owner.query(
+          `DELETE FROM d_channels WHERE local_channel_id = 4;
+           DROP TABLE d_m4, d_mm4, d_ms4, d_mc4, d_mcm4, d_ma4`,
+        );
         await runSetup();
       }
-      expect((await onePass()).outcome).toBe('ok');
+      expect((await onePass()).login).toEqual({
+        reads: 'limited',
+        monitor: false,
+        not_inherited: [],
+      });
     }, 60_000);
 
-    it('passes over a view of an extension that PUBLIC may read, and refuses the same view outside it', async () => {
-      const answer = async (title: string): Promise<EngineDatabasePass> => {
-        const pass = await onePass();
-        print(title, JSON.stringify({ outcome: pass.outcome, too_wide: pass.too_wide }));
-        return pass;
-      };
+    it('says what the login can do also when the pass fails after the sign-in', async () => {
+      const elsewhere = sync({}, { ...readAll, database: 'postgres' });
+      elsewhere.configure([engine({ database: { ...profile, database: 'postgres' } })]);
+      const pass = await elsewhere.runPass(ENGINE);
+      elsewhere.stop();
+      expect(pass).toMatchObject({
+        outcome: 'failed',
+        code: 'not_an_engine_database',
+        login: { monitor: true, not_inherited: [] },
+      });
+      // Control: without a sign-in nothing is said about the login.
+      const wrong = await onePass({}, { ...readAll, password: 'not-the-password' });
+      expect(wrong).toMatchObject({ outcome: 'failed', code: 'auth_failed' });
+      expect(wrong.login).toBeUndefined();
+    });
+
+    it('counts the sessions from the server’s view as the script’s function does', async () => {
+      // One of each: idle in a transaction, running, waiting for a lock.
+      const [idle, running, waiter] = [
+        await connect(OWNER, OWNER_PASSWORD, DB),
+        await connect(OWNER, OWNER_PASSWORD, DB),
+        await connect(OWNER, OWNER_PASSWORD, DB),
+      ];
+      extra.push(idle, running, waiter);
+      await idle.query('BEGIN');
+      await idle.query('LOCK TABLE script IN ACCESS EXCLUSIVE MODE');
+      const sleeping = running.query('SELECT pg_sleep(3)');
+      const waiting = waiter.query('SELECT count(*) FROM script');
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      const limited = await connect(LOGIN, LOGIN_PASSWORD, DB);
+      const all = await connect(READER, LOGIN_PASSWORD, DB);
+      readers.push(limited, all);
+      const byFunction = (await limited.query('SELECT * FROM public.fivo_engine_sessions()'))
+        .rows[0];
+      const byView = (await all.query(SESSIONS_SQL, ['public'])).rows[0];
+      print('sessions: function, view', JSON.stringify([byFunction, byView]));
+      expect(Object.keys(byView)).toEqual(Object.keys(byFunction));
+      for (const key of Object.keys(byFunction)) {
+        const [a, b] = [Number(byFunction[key]), Number(byView[key])];
+        if (key.startsWith('longest_')) expect(Math.abs(a - b), key).toBeLessThan(1_000);
+        else expect(b, key).toBe(a);
+      }
+      expect(byView).toMatchObject({ idle_in_transaction: 1, active: 2, waiting: 1 });
+      // Control: other roles have sessions in this database too, and they are not counted.
+      const everyone = await admin.query(
+        'SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database()',
+      );
+      expect(everyone.rows[0].n).toBeGreaterThan(byView.sessions);
+      // Control: the limited login gets no state from the view, which is why it needs the function.
+      expect((await limited.query(SESSIONS_SQL, ['public'])).rows[0].active).toBe(0);
+      await sleeping;
+      await idle.query('ROLLBACK');
+      await waiting;
+    });
+
+    it('answers tls_not_offered from a server without TLS, and the supporting databases tls_failed as before', async () => {
+      if ((await admin.query('SHOW ssl')).rows[0].ssl !== 'off') return;
+      for (const mode of [
+        { mode: 'verify' },
+        { mode: 'pin', fingerprint: Array.from({ length: 32 }, () => 'AB').join(':') },
+      ]) {
+        const s = sync({}, readAll);
+        s.configure([engine({ database: { ...profile, tls: mode } })]);
+        const pass = await s.runPass(ENGINE);
+        expect(pass).toMatchObject({ outcome: 'failed', code: 'tls_not_offered' });
+        expect(s.backoffOf(ENGINE)).toBe(1);
+        s.stop();
+      }
+      const error = await DatabaseSession.open(
+        databaseProfileSchema.parse({ ...profile, tls: { mode: 'verify' } }),
+        readAll,
+      ).catch((e: unknown) => e);
+      expect(supportingFailureOf(error).code).toBe('tls_failed');
+    });
+
+    it('accepts the views of an extension, and refuses a write right on one', async () => {
       await admin.query('CREATE EXTENSION pg_stat_statements');
       try {
-        expect((await answer('view of an extension, SELECT through PUBLIC')).outcome).toBe('ok');
-        // The same view, taken out of the extension.
-        await admin.query('ALTER EXTENSION pg_stat_statements DROP VIEW pg_stat_statements');
-        const outside = await answer('the same view outside the extension');
-        expect(outside.too_wide).toEqual(['other_table']);
-        await admin.query('ALTER EXTENSION pg_stat_statements ADD VIEW pg_stat_statements');
-        // In the extension again, but with more than a SELECT of PUBLIC.
-        for (const [grant, undo, title] of [
-          [
-            `SELECT ON pg_stat_statements TO ${LOGIN}`,
-            `SELECT ON pg_stat_statements FROM ${LOGIN}`,
-            'extension view, SELECT granted to the login',
-          ],
-          [
-            'UPDATE ON pg_stat_statements TO PUBLIC',
-            'UPDATE ON pg_stat_statements FROM PUBLIC',
-            'extension view, a write right',
-          ],
-        ] as const) {
-          await admin.query(`GRANT ${grant}`);
-          expect((await answer(title)).too_wide).toEqual(['other_table']);
-          await admin.query(`REVOKE ${undo}`);
-        }
-        expect((await onePass()).outcome).toBe('ok');
-        // The query texts, where the server loaded the library (it needs a restart to load).
-        const loaded = String(
-          (await admin.query('SHOW shared_preload_libraries')).rows[0].shared_preload_libraries,
-        );
-        if (loaded.includes('pg_stat_statements')) {
-          await owner.query('SELECT count(*) AS made_up_marker_query FROM d_channels');
-          const seen = (client: pg.Client) =>
-            client.query(
-              `SELECT count(*)::int AS rows,
-                    (count(*) FILTER (WHERE query LIKE '%made_up_marker_query%'))::int AS texts
-             FROM pg_stat_statements WHERE userid = (SELECT oid FROM pg_roles WHERE rolname = $1)`,
-              [OWNER],
-            );
-          const reader = await connect(LOGIN, LOGIN_PASSWORD, DB);
-          readers.push(reader);
-          const byLogin = (await seen(reader)).rows[0];
-          const byAdmin = (await seen(admin)).rows[0];
-          print('pg_stat_statements, another role', JSON.stringify({ byLogin, byAdmin }));
-          expect(byAdmin.texts).toBeGreaterThanOrEqual(1);
-          expect(byLogin.rows).toBeGreaterThanOrEqual(1);
-          expect(byLogin.texts).toBe(0);
+        for (const who of [login, readAll]) expect((await onePass({}, who)).outcome).toBe('ok');
+        await admin.query('GRANT UPDATE ON pg_stat_statements TO PUBLIC');
+        for (const who of [login, readAll]) {
+          expect((await onePass({}, who)).too_wide).toEqual(['write_right']);
         }
       } finally {
         await admin.query('DROP EXTENSION pg_stat_statements');
@@ -981,12 +1329,20 @@ suite(
         expect(hostile.sessions).toBe(honest.sessions);
         expect(hostile.sessions).toBeLessThan(50);
         expect(hostile.running_over_300s).toBe(0);
-        // And the gateway refuses a login that holds such a right at all.
-        const pass = await onePass();
-        expect(pass.outcome).toBe('login_too_wide');
-        expect(pass.too_wide).toContain('other_table');
+        // The gateway names every relation with its schema, so the view changes nothing for it,
+        // with the function and with the server's own view.
+        await admin.query(
+          `GRANT USAGE ON SCHEMA ${evil} TO ${READER};
+           ALTER ROLE ${READER} SET search_path = ${evil}, pg_catalog, public`,
+        );
+        for (const who of [login, readAll]) {
+          const pass = await onePass({}, who);
+          expect(pass.outcome).toBe('ok');
+          if (who === readAll && versionNum < 140000) continue;
+          expect(data<{ sessions: number }>(pass.recipes?.slow_queries).sessions).toBeLessThan(50);
+        }
       } finally {
-        await admin.query(`DROP SCHEMA ${evil} CASCADE`);
+        await admin.query(`ALTER ROLE ${READER} RESET search_path; DROP SCHEMA ${evil} CASCADE`);
       }
       expect((await onePass()).outcome).toBe('ok');
       // A function body that was changed is not called.
@@ -1001,11 +1357,13 @@ suite(
       const changed = await onePass();
       expect(changed.recipes?.slow_queries).toEqual({ status: 'failed', code: 'not_available' });
       expect(changed.recipes?.connections?.status).toBe('ok');
+      // Control: a login that may read the server's view does not need the function.
+      expect((await onePass({}, readAll)).recipes?.slow_queries?.status).toBe('ok');
       await runSetup();
       expect((await onePass()).recipes?.slow_queries?.status).toBe('ok');
     }, 60_000);
 
-    it('one pass as it leaves the gateway: strict, one at a time, and nothing planted, no SQL and no error text in any frame, answer or log line', async () => {
+    it('one pass as it leaves the gateway, with both logins: strict, one at a time, every statement on the one list, and nothing planted, no SQL and no error text in any frame, answer or log line', async () => {
       const s = sync();
       s.configure([engine()]);
       const [first, second] = await Promise.all([s.runPass(ENGINE), s.runPass(ENGINE)]);
@@ -1053,6 +1411,39 @@ suite(
         reads.push(await s.read(engine(), { recipe }, 'agent'));
       s.stop();
 
+      // The same with the login that CAN read every planted value: it selects each one itself.
+      const all = await connect(READER, LOGIN_PASSWORD, DB);
+      readers.push(all);
+      for (const [table, column, value] of [
+        ...REFUSED,
+        ['d_mm1', 'connector_name', PLANTED.connector] as const,
+      ]) {
+        const seen = await all.query(`SELECT ${column} AS v FROM ${table} LIMIT 1`);
+        expect(seen.rows[0].v, table).toContain(value);
+      }
+      const wide = sync({}, readAll);
+      wide.configure([engine()]);
+      const widePass = await wide.runPass(ENGINE);
+      expect(widePass).toMatchObject({
+        outcome: 'ok',
+        login: {
+          reads: versionNum >= 140000 ? 'all' : 'limited',
+          monitor: true,
+          not_inherited: [],
+        },
+      });
+      for (const recipe of DATABASE_RECIPES) {
+        answered(widePass?.recipes, recipe);
+        const read = await wide.read(engine(), { recipe }, 'agent');
+        expect(read).toMatchObject({
+          status: 'ok',
+          data: { outcome: 'ok', answer: { status: recipe === 'disk' ? 'failed' : 'ok' } },
+        });
+        reads.push(read);
+      }
+      wide.stop();
+      print('one full pass with the two roles', JSON.stringify(widePass, null, 2));
+
       // A failure on purpose, so an error's text had its chance to leak: a wrong password.
       const wrong = sync({}, { ...login, password: 'not-the-password' });
       wrong.configure([engine()]);
@@ -1084,20 +1475,44 @@ suite(
       const everything = JSON.stringify([out.frames, out.logs, reads]);
       expect(out.frames.length).toBeGreaterThan(10);
       expect(out.logs.length).toBeGreaterThan(10);
-      for (const word of [...planted, ...SQL_WORDS, ...ERROR_WORDS, LOGIN_PASSWORD, LOGIN, OWNER]) {
+      for (const word of [
+        ...planted,
+        ...SQL_WORDS,
+        ...ERROR_WORDS,
+        LOGIN_PASSWORD,
+        LOGIN,
+        READER,
+        OWNER,
+      ]) {
         expect(everything.includes(word), word).toBe(false);
       }
-      // Every statement the gateway sent is fixed text: no planted value, and a table name only
-      // of the fixed list or made from a whole number.
-      expect(out.sql.length).toBeGreaterThan(50);
-      for (const sql of out.sql) {
-        for (const word of planted) expect(sql.includes(word)).toBe(false);
-        for (const [, table] of sql.matchAll(/"public"\."([^"]+)"/g)) {
-          expect(table).toMatch(
-            /^(d_channels|fivo_engine_sessions|configuration|channel|script|code_template|event|person|person_password|d_(m|mm|ms|mc|mcm|ma)\d{1,18})$/,
-          );
+      // Every statement sent in this whole file is, letter for letter, a text of the one list
+      // for this server and a channel of the list; and every text of the list was sent.
+      expect(out.sql.length).toBeGreaterThan(200);
+      const allowed = new Map<string, string>();
+      for (const [name, text] of Object.entries(ENGINE_SQL)) {
+        for (const localId of ['1', '2', '3', '4']) {
+          const parts = { schema: 'public', versionNum, localId };
+          allowed.set((text as (p: SqlParts) => string)(parts), name);
         }
       }
+      const byHand = 'SELECT id FROM "public"."d_m';
+      const sent = new Set<string>();
+      for (const sql of out.sql.filter((text) => !text.startsWith(byHand))) {
+        expect(allowed.has(sql), sql).toBe(true);
+        sent.add(allowed.get(sql) ?? '');
+      }
+      // But two: the folders are asked for only on the database's own machine, and a count only
+      // with limits; engine-database-local.test.ts and -facts.test.ts send them, checked the same.
+      expect([...sent].sort()).toEqual(
+        Object.keys(ENGINE_SQL)
+          .filter((name) => name !== 'folders' && name !== 'past_limit')
+          .sort(),
+      );
+      print(
+        'statements sent',
+        `${out.sql.length}, all on the list: ${[...sent].sort().join(', ')}`,
+      );
     }, 60_000);
 
     it('answers not_supported for an engine on another database system, without a connection', async () => {
@@ -1163,13 +1578,14 @@ describe('the engine database: connection rules (no database needed)', () => {
 
   it('lists every string of the live read in the L1 inventory: ids and codes, no free text', () => {
     const leaves = stringLeaves(z.toJSONSchema(engineDatabaseReadResultSchema, { io: 'output' }));
-    // Open to the schema walker are only the strings held by a pattern: channel ids and the
-    // five-character SQLSTATE. Each is listed, as `fixed`, and nothing else is.
+    // Open to the schema walker are only the strings held by a pattern: channel ids, the
+    // five-character SQLSTATE and the 16 hex digits that tell drives apart (M40). Each is listed, as `fixed`, and nothing else is.
     const open = [...leaves].filter(([, leaf]) => leaf === 'free').map(([path]) => path);
     expect(Object.keys(ENGINE_DATABASE_READ_INVENTORY)).toEqual(['fixed']);
     expect([...(ENGINE_DATABASE_READ_INVENTORY.fixed ?? [])].sort()).toEqual([...open].sort());
     expect([...leaves].filter(([, leaf]) => leaf === 'fixed').length).toBeGreaterThan(5);
-    for (const path of open) expect(path).toMatch(/(sqlstate|channel_id|not_granted_ids\[\])$/);
+    for (const path of open)
+      expect(path).toMatch(/(sqlstate|channel_id|not_granted_ids\[\]|drives\[\]\.drive)$/);
   });
 
   it('a database error becomes a fixed code and at most its SQLSTATE, never its message', () => {

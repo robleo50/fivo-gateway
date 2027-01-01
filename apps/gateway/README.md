@@ -58,6 +58,12 @@ api side (enrollment route, CA, hub) is slice 4b.
   every 2 s until the expected state or the deadline, with a `progress` message each time;
   the result is `ok`, `timeout`, `cancelled` or `failed`.
 
+  The pruning limits of one channel (`channel.update` with `limits`, a person's command only): the
+  gateway reads the channel, compares its limits and revision with what the person saw, changes the
+  two numbers in what it has just read, saves it once and reads it again. When the engine kept
+  something else than the asked limits and nothing but the limits differs, it puts the old ones back
+  once. It never writes over another change, and the definition does not leave the gateway.
+
 - **Queue** (`src/queue.ts`): while the link is down, channel changes wait on disk, coalesced
   to the latest state per channel, and command results are kept until sent. Both are bounded
   (20,000 channel entries, 1,000 results); anything dropped is counted and shown.
@@ -108,9 +114,9 @@ fivo-gateway version
   most 90 days ago, and shows "Recovered after expiry" on the Gateways page for 7 days. When
   Fivo refuses, the log has one line, `certificate.recovery_refused`, that says to enroll the
   gateway again; the gateway asks again at most once an hour. Needs gateway 0.1.8 or newer.
-- `database-setup-script` prints the SQL script a database administrator runs on the engine's
-  own PostgreSQL database, so that Fivo can read its health with a login that cannot read
-  message content; see "Reading the engine's own database" below.
+- `database-setup-script` prints an optional SQL script: it makes a login for the engine's own
+  PostgreSQL database that is limited to the health columns, for a customer who wants that. Fivo
+  is set up without it; see "Reading the engine's own database" below.
 - `supporting-database-setup-script` is refused: supporting databases are not available yet.
   `supporting-database-remove-script` still prints the script that takes away what an earlier test
   build made; see "Reading a database beside the engine" below.
@@ -520,25 +526,53 @@ the same run and the right hash as the positive control.
 
 The gateway can read health facts from the engine's own PostgreSQL database: storage per
 channel, the oldest message, queue age, blocked sessions, long queries and connections in
-use. It never reads message content, and it cannot: the login it uses has no right on the
-content tables.
+use. The login may read the whole database, message content included. The gateway does not: it
+sends only the fixed queries of one list (`ENGINE_SQL` in `src/engine-database.ts`), and a test
+refuses a text on that list that names a content table or any column not allowed by name.
 
-1. A database administrator runs the setup script on the engine's database, as a superuser:
-   `fivo-gateway database-setup-script > fivo-setup.sql`, then `psql -d <engine database> -f
-fivo-setup.sql`. The script makes the login (`fivo_reader` unless the name at its top is
-   changed), takes back every right the login holds and grants `SELECT` on named columns of
-   `d_channels` and of each channel's `d_m`, `d_mm` and `d_ms` tables. It holds no password.
-2. The administrator sets the login's password (`\password fivo_reader` in psql) and gives it
-   to Fivo's connection form, which seals it for this gateway.
-3. After new channels are made, run the script again: a new channel's tables are answered as
-   "not granted" until then.
+1. The database administrator makes a login on the engine's PostgreSQL server, 14 or newer:
 
-On every new connection the gateway first proves the login is that narrow. A login that can
-read a content table, the configuration, channel definitions, events or users, that is a
-member of a role or owns anything, is refused whole (`login_too_wide`): the connection is closed and no query runs. A right that every
-role of the server holds anyway is not held against it: creating in the engine's schema through
-`PUBLIC` (reported as a fact, up to PostgreSQL 14 the default) and reading an extension's views. Fivo
-never asks you to change the rights of `PUBLIC` or of the engine's own role. Derby, MySQL, Oracle and SQL Server are not supported yet.
+   ```sql
+   CREATE ROLE fivo_reader LOGIN PASSWORD '<choose-a-password>';
+   GRANT pg_read_all_data, pg_monitor TO fivo_reader;
+   ```
+
+   PostgreSQL 13 and older has no `pg_read_all_data`; the engine's page says what to grant instead.
+
+2. An admin enters the user name and the password on the engine's page, Database. The browser
+   seals them for this gateway. The gateway reads within seconds and the page shows the answer.
+
+This needs a gateway with the feature `engine_database_read_all`. **An older gateway refuses such a
+login** (`login_too_wide`) and reads nothing: update the gateway first, then give the login more
+rights.
+
+On every new connection the gateway first tests the login. It is refused whole, the connection is
+closed and no query runs, when the login can do more than read: a superuser, one that may create
+databases or roles, replicate or bypass row security; one that owns anything, may create in a schema
+or the database, or may write to any table, view, column or sequence; a member of a role other than
+`pg_read_all_data`, `pg_monitor` and the three roles inside `pg_monitor`; one that may give such a
+role to others; or one that may call a function that runs with its owner's rights. Creating through
+`PUBLIC` is reported as a fact and not held against the login. Fivo never asks you to change the
+rights of `PUBLIC` or of the engine's own role.
+
+When the login holds the two roles and they have no effect (`NOINHERIT`, as the limited login has),
+the gateway reads what it can and the engine's page gives the statement that mends it.
+
+A login limited to the health columns, made by `fivo-gateway database-setup-script`, keeps working.
+A new channel's tables are answered as "not granted" for it until the script runs again.
+
+Once an hour the gateway also reads how full the drives are that hold the database, when the
+database runs on the gateway's own machine: it first checks that the connection ends here and that
+the server's data folder is here. It needs `pg_monitor` in effect. A database on another machine,
+in a container or behind a forwarded port is answered as "not on this machine". On Linux the
+gateway's account often may not look into the write-ahead log's folder; the answer then says that a
+drive is missing. A path never leaves the gateway.
+
+When a person lowers a channel's pruning limit, the page can ask once how many messages are older than
+the asked days (`older_than`): the same fixed count, with the number of days as a bound value, stopped
+at 50,000. Only the numbers leave the gateway.
+
+Derby, MySQL, Oracle and SQL Server are not supported yet.
 
 The connection is read-only, one at a time, with TLS and the server certificate checked or
 pinned (clear text only to the same machine), and with time limits. Every query is fixed text

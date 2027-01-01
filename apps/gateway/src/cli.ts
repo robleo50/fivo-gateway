@@ -77,7 +77,8 @@ const USAGE = `fivo-gateway ${VERSION}
                                            expired, recover it by proof of its key
   fivo-gateway seal-credentials --engine <engine id>
                                            seal an engine login typed at the prompt
-  fivo-gateway database-setup-script       print the script for the engine's own database${SCRIPTS_HELP}
+  fivo-gateway database-setup-script       print the optional script for a limited login on the
+                                           engine's own database${SCRIPTS_HELP}
   fivo-gateway support-bundle [--out <file>]
   fivo-gateway goodbye [--state-removed]   tell Fivo this gateway is being uninstalled (the
                                            uninstallers run it); it never revokes anything${SECOND_LOOK_HELP}
@@ -417,8 +418,8 @@ export async function runCli(args: string[], io: CliIo): Promise<number> {
       );
       return 0;
     }
-    // M30 L3: the script a database administrator runs on the engine's own PostgreSQL
-    // database. Text only: it needs no state folder, no link and no login.
+    // M30 L3: the optional script that makes a login limited to the health columns (since M40
+    // Fivo is set up with a login that may read everything). Text only: it needs no state folder, no link and no login.
     case 'database-setup-script':
       io.out(ENGINE_DATABASE_SETUP_SQL);
       return 0;

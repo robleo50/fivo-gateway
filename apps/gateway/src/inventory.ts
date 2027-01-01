@@ -52,6 +52,7 @@ import type {
   Payload,
 } from '@fivo/protocol';
 import type { CodePassList } from './code-uses';
+import type { PruneLimits } from './engine-database';
 import type { Logger } from './log';
 import { failureCode } from './poller';
 import type { ProbeChannel } from './tls-probe';
@@ -181,6 +182,26 @@ function detail(row: Row, { aliasFacts, securityFacts }: Switches): EngineFacts[
   };
 }
 
+/**
+ * M40: each channel's message limit and its "prune errored messages" (off when the engine does not
+ * give it, as the engine takes it). A channel the engine gave no metadata for is left out: its
+ * limit is not known, which is not the same as none.
+ */
+function limitsOf(channels: readonly Row[]): PruneLimits['channels'] {
+  return new Map(
+    channels
+      .filter((channel) => channel.last_modified !== null || channel.enabled !== null)
+      .map((channel) => [
+        String(channel.channel_id).toLowerCase(),
+        {
+          days:
+            typeof channel.prune_metadata_days === 'number' ? channel.prune_metadata_days : null,
+          errored: channel.prune_errored_messages === true,
+        },
+      ]),
+  );
+}
+
 interface Memory {
   /** Channel id -> the change key of the definition this gateway last sent. */
   sent: Map<string, string>;
@@ -191,6 +212,8 @@ interface Memory {
   enabled: Map<string, boolean>;
   /** M17 F1: channel id -> last-modified time, as the last pass read the list. */
   modified?: Map<string, number | null>;
+  /** M40: each channel's pruning limits, as the last pass read them from the list. */
+  pruning?: PruneLimits;
   /**
    * Channel id -> the detail reads that failed in a row for one change key, and when the last
    * one was. Recorded only by a pass whose frames went out, like `sent`.
@@ -323,6 +346,11 @@ export class InventorySync {
     return this.#engines.get(engineId)?.modified;
   }
 
+  /** M40: the pruning limits of the engine's channels as last read. Undefined until then. */
+  pruneLimits(engineId: string): PruneLimits | undefined {
+    return this.#engines.get(engineId)?.pruning;
+  }
+
   runAll(): Promise<void> {
     return Promise.all([...this.#engines.keys()].map((id) => this.run(id))).then(() => undefined);
   }
@@ -377,6 +405,7 @@ export class InventorySync {
       ]),
     );
     const startedAt = now();
+    memory.pruning = { at: startedAt, channels: limitsOf(list.channels) };
     const full = startedAt - memory.fullAt >= FULL_REFRESH_MS;
     // The HTTP status of the detail read in hand, for the log: a number, never a body.
     let answered: number | undefined;

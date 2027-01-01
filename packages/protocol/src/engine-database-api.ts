@@ -8,6 +8,7 @@
  * a connection exists and how it is doing, never where it is.
  */
 import { z } from 'zod';
+import { PruningLimitOfferSchema } from './pruning-limit';
 import {
   DATABASE_ERROR_CODES,
   DATABASE_NAME_PATTERN,
@@ -15,10 +16,24 @@ import {
   DATABASE_RECIPES,
   DATABASE_SCHEMA_PATTERN,
   DATABASE_SYSTEMS,
+  ENGINE_DATABASE_ROLES,
+  LOGIN_READ_KINDS,
   LOGIN_TOO_WIDE_KINDS,
   databaseTlsSchema,
   sqlStateSchema,
 } from './engine-database';
+import type { DatabaseErrorCode, LoginTooWideKind } from './engine-database';
+import {
+  AttentionSchema,
+  AttentionToolSchema,
+  ChannelPruningSchema,
+  DATABASE_CHANNEL_QUERY_SHAPE,
+  DatabaseChannelCountsSchema,
+  DatabaseDiskSchema,
+  DatabaseSizeSchema,
+  DiskReadingsSchema,
+  MissingFactSchema,
+} from './engine-database-answers';
 
 const Uuid = z.uuid();
 const IsoTime = z.iso.datetime();
@@ -65,8 +80,20 @@ export const EngineDatabasePassSchema = z.strictObject({
   outcome: z.enum(['ok', 'login_too_wide', 'failed']),
   code: z.enum(DATABASE_ERROR_CODES).nullable(),
   sqlstate: sqlStateSchema.nullable(),
-  /** Kinds of rights beyond the list; never a table's name. */
+  /** Kinds of rights the login was refused for; never a table's name. */
   tooWide: z.array(z.enum(LOGIN_TOO_WIDE_KINDS)),
+  /**
+   * M40: what the login can do, from the newest pass that signed in and said it. Null when the
+   * gateway is of an older release, or no pass has signed in since the connection was set.
+   */
+  login: z
+    .strictObject({
+      at: IsoTime,
+      reads: z.enum(['all', 'limited']),
+      monitor: z.boolean(),
+      notInherited: z.array(z.enum(ENGINE_DATABASE_ROLES)).max(ENGINE_DATABASE_ROLES.length),
+    })
+    .nullable(),
   publicCanCreate: z.boolean().nullable(),
   /** The newest pass that ended ok; null when none did. */
   lastOkAt: IsoTime.nullable(),
@@ -99,7 +126,10 @@ export const EngineDatabaseChannelSchema = z.strictObject({
   contentBytes: big.nullable(),
   attachmentBytes: big.nullable(),
   storageAt: IsoTime.nullable(),
-  /** Content and attachment bytes of the oldest stored day within a week; null without one. */
+  /**
+   * Content AND attachment bytes, without the message rows, of the oldest stored day within a week;
+   * null without one. Not comparable with `contentBytes` alone: compare `storedBytes` instead.
+   */
   contentBytesBefore: big.nullable(),
   contentBytesBeforeDay: z
     .string()
@@ -109,10 +139,29 @@ export const EngineDatabaseChannelSchema = z.strictObject({
   messagesEstimate: big.nullable(),
   estimateFrom: z.enum(['statistics', 'id_span', 'empty']).nullable(),
   pruningAt: IsoTime.nullable(),
+  /**
+   * M40: message, content and attachment bytes together, now (`storageAt`) and on the stored day
+   * seven days before (up to nine when a day is missing), and the difference. `comparable` false:
+   * there is no such day yet, and `growthKnownFrom` is the first day there can be.
+   */
+  storedBytes: big.nullable(),
+  storedBytesBefore: big.nullable(),
+  storedBytesBeforeDay: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .nullable(),
+  growthBytes: z.number().int().nullable(),
+  comparable: z.boolean(),
+  growthKnownFrom: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .nullable(),
+  /** M40: does pruning work, and why not (engine-database-answers.ts). */
+  pruning: ChannelPruningSchema,
 });
 export type EngineDatabaseChannel = z.infer<typeof EngineDatabaseChannelSchema>;
 
-/** The channels of one page: the largest content first. */
+/** The channels of one page. */
 export const ENGINE_DATABASE_PAGE = 50;
 
 /** The connection as a person reads it. No login, sealed or not. */
@@ -134,8 +183,26 @@ export const EngineDatabaseConnectionSchema = z.strictObject({
 });
 export type EngineDatabaseConnection = z.infer<typeof EngineDatabaseConnectionSchema>;
 
+/** M40: what page and tool both answer about the engine, worked out from the stored facts. */
+const answers = {
+  /** The facts `attention` could not use: an empty `attention` beside these is not "all fine". */
+  missing: z.array(MissingFactSchema),
+  disk: DatabaseDiskSchema,
+  size: DatabaseSizeSchema,
+  /** What this engine's pruner leaves by its rule; null for a version it was not tried on. */
+  prunerRule: z.string().max(400).nullable(),
+  channelCounts: DatabaseChannelCountsSchema,
+};
+
 /** GET /orgs/:orgId/engines/:engineId/database. */
-export const EngineDatabaseQuerySchema = z.strictObject({ cursor: Uuid.optional() });
+export const EngineDatabaseQuerySchema = z.strictObject({
+  ...DATABASE_CHANNEL_QUERY_SHAPE,
+  /** M40 slice 3: one channel by its id inside the engine, also when it is not on this page. */
+  channel: Uuid.optional(),
+});
+const PersonChannelSchema = EngineDatabaseChannelSchema.extend({
+  channelName: z.string().nullable(),
+});
 export const EngineDatabaseResponseSchema = z.strictObject({
   engineId: Uuid,
   serverTime: IsoTime,
@@ -149,8 +216,21 @@ export const EngineDatabaseResponseSchema = z.strictObject({
     .nullable(),
   /** The gateway's release knows the feature. Null: the gateway has reported no version. */
   gatewaySupports: z.boolean().nullable(),
+  /**
+   * M40: the gateway accepts a login that may read the whole database. Anything but true: the
+   * gateway is updated first, and nobody is told to widen a login.
+   */
+  gatewayReadsAll: z.boolean().nullable(),
   pass: EngineDatabasePassSchema.nullable(),
-  channels: z.array(EngineDatabaseChannelSchema.extend({ channelName: z.string().nullable() })),
+  ...answers,
+  /** M40 slice 3: what `disk.full` was measured from. For the chart; an agent gets the growth. */
+  diskReadings: DiskReadingsSchema,
+  attention: z.array(AttentionSchema),
+  channels: z.array(PersonChannelSchema),
+  /** The channel `channel` asked for; null when none was asked for or the engine has none such. */
+  channel: PersonChannelSchema.nullable(),
+  /** M40 slice 4: whether this person may change that channel's pruning limits; null: no. */
+  limitChange: PruningLimitOfferSchema.nullable(),
   nextCursor: Uuid.nullable(),
 });
 export type EngineDatabaseResponse = z.infer<typeof EngineDatabaseResponseSchema>;
@@ -196,6 +276,9 @@ export const ENGINE_DATABASE_AUDIT_ACTIONS = {
   changed: 'engine.database_connection_changed',
   switched: 'engine.database_connection_switched',
   removed: 'engine.database_connection_removed',
+  /** M40: the size of the disk as an admin typed it. Its one parameter is the number. */
+  diskSizeSet: 'engine.database_disk_size_set',
+  diskSizeCleared: 'engine.database_disk_size_cleared',
 } as const;
 
 // ---------------------------------------------------------------------------------------
@@ -205,13 +288,15 @@ export const ENGINE_DATABASE_AUDIT_ACTIONS = {
 export const EngineDatabaseToolInputShape = {
   organizationId: Uuid.optional(),
   engineId: Uuid,
-  cursor: Uuid.optional(),
+  ...DATABASE_CHANNEL_QUERY_SHAPE,
 };
 
 /** The stored facts as an agent reads them: no address, no login, no name. */
 export const EngineDatabaseToolOutputSchema = z.strictObject({
   engineId: Uuid,
   asOf: IsoTime,
+  attention: z.array(AttentionToolSchema),
+  missing: answers.missing,
   connection: z.strictObject({
     state: z.enum(DATABASE_UI_STATES),
     /** What a person does next, in Fivo's own fixed words. */
@@ -221,17 +306,25 @@ export const EngineDatabaseToolOutputSchema = z.strictObject({
     system: z.enum(DATABASE_SYSTEMS).nullable(),
   }),
   pass: EngineDatabasePassSchema.nullable(),
+  disk: answers.disk,
+  size: answers.size,
+  prunerRule: answers.prunerRule,
+  channelCounts: answers.channelCounts,
   channels: z.array(EngineDatabaseChannelSchema).max(ENGINE_DATABASE_PAGE),
   nextCursor: Uuid.nullable(),
 });
 export type EngineDatabaseToolOutput = z.infer<typeof EngineDatabaseToolOutputSchema>;
 
-/** What each state means for a person, and the next step. Fixed words; they name no table. */
+/**
+ * What each state means for a person, and the next step, when the gateway accepts a login that
+ * may read the whole database. Fixed words; they name no table. `databaseStateWords` below
+ * chooses the words for an older gateway and for the failures that have a step of their own.
+ */
 export const DATABASE_STATE_WORDS: Record<DatabaseUiState, { title: string; nextStep: string }> = {
   not_set_up: {
     title: 'Not set up',
     nextStep:
-      'An admin runs the setup script on the database server and enters the connection on the engine’s page.',
+      'The database administrator makes a login that is a member of pg_read_all_data and pg_monitor. An admin enters its user name and password on the engine’s page, Database.',
   },
   switched_off: {
     title: 'Switched off',
@@ -254,20 +347,260 @@ export const DATABASE_STATE_WORDS: Record<DatabaseUiState, { title: string; next
   },
   waiting: {
     title: 'Waiting for the first pass',
-    nextStep: 'The gateway reads the database within five minutes of getting the connection.',
+    nextStep:
+      'The gateway reads the database within seconds of getting the connection; an older gateway within five minutes.',
   },
   working: { title: 'Working', nextStep: 'Nothing to do.' },
   login_too_wide: {
-    title: 'The login can read too much',
+    title: 'The login can do more than read',
     nextStep:
-      'The gateway refused the login and read nothing. The database administrator runs the setup script again; it takes back every right beyond the list.',
+      'The gateway refused the login and read nothing. The database administrator takes away the rights named on the engine’s page, Database, or makes a new login that is a member of pg_read_all_data and pg_monitor and of nothing else.',
   },
+  // Without a code: the newest pass worked and is old. A pass that failed says why (below).
   not_reachable: {
-    title: 'Not reachable',
+    title: 'No current reading',
     nextStep:
-      'The gateway could not read the database. Check the address, the certificate choice and the login on the engine’s page, and that the database server accepts the gateway.',
+      'Fivo has had no reading of the database for more than 20 minutes. Check on the Gateways page that the engine’s gateway is connected. After a slow reading the gateway waits longer, up to an hour, before the next.',
   },
 };
+
+type DatabaseLoginView = NonNullable<z.infer<typeof EngineDatabasePassSchema>['login']>;
+
+/** What the words of a state depend on beside the state. */
+export interface DatabaseStateContext {
+  /** Whether the gateway accepts a login that may read everything; null when not known. */
+  gatewayReadsAll: boolean | null;
+  /** Of the newest pass. */
+  code?: string | null | undefined;
+  sqlstate?: string | null | undefined;
+  tooWide?: readonly LoginTooWideKind[] | undefined;
+  /** What the newest pass said about the login; an older gateway says nothing. */
+  login?: Pick<DatabaseLoginView, 'reads' | 'monitor' | 'notInherited'> | null | undefined;
+}
+
+const isReadKind = (kind: LoginTooWideKind): boolean => LOGIN_READ_KINDS.includes(kind);
+
+/**
+ * The words of a pass that failed, one entry per code, so a code without words of its own does not
+ * compile. Each says what the gateway found and a step that fits it: a step about the address, the
+ * certificate or the login only where that is what failed. A pass that got past the sign-in has
+ * proved all three.
+ */
+const FAILURE_WORDS: Record<DatabaseErrorCode, { title: string; nextStep: string }> = {
+  not_supported: DATABASE_STATE_WORDS.not_supported,
+  no_login: {
+    title: 'The gateway has no login it can use',
+    nextStep:
+      'The gateway holds no login it can open for this address. An admin enters the user name and the password again on the engine’s page, Database.',
+  },
+  clear_text_refused: {
+    title: 'A connection without encryption was refused',
+    nextStep:
+      'The gateway connects without encryption only to its own machine. An admin chooses an encrypted connection on the engine’s page, Database.',
+  },
+  connect_failed: {
+    title: 'Not reachable',
+    nextStep:
+      'The gateway got no connection to the database server. An admin checks the host and the port on the engine’s page, Database; the database administrator checks that the server runs and accepts connections from the gateway.',
+  },
+  connect_timeout: {
+    title: 'The database server did not answer',
+    nextStep:
+      'The gateway waited for a connection and got none. An admin checks the host and the port on the engine’s page, Database; the database administrator checks that the server runs and that no firewall is between it and the gateway.',
+  },
+  tls_not_offered: {
+    title: 'The server offers no encryption',
+    nextStep:
+      'Switch TLS on at the database server. When the database is on the gateway’s own machine, an admin can choose no encryption on the engine’s page, Database, instead.',
+  },
+  tls_failed: {
+    title: 'The server’s certificate was not accepted',
+    nextStep:
+      'An admin gives the certificate of the CA that signed it, or pins the server’s certificate, on the engine’s page, Database.',
+  },
+  certificate_mismatch: {
+    title: 'The server shows another certificate than the pinned one',
+    nextStep:
+      'The gateway did not send the password. When the database administrator confirms that the server’s certificate was replaced, an admin pins the new one on the engine’s page, Database. When it was not replaced, something else answers at this address.',
+  },
+  auth_failed: {
+    title: 'The server refused the login',
+    nextStep:
+      'The user name or the password is wrong, or the server does not let this login in from the gateway. An admin enters the login again on the engine’s page, Database.',
+  },
+  login_too_wide: DATABASE_STATE_WORDS.login_too_wide,
+  self_test_failed: {
+    title: 'The check of the login could not finish',
+    nextStep:
+      'The sign-in worked, but the gateway could not make sure that the session only reads, so it read nothing. The next reading tries again. When this stays, the database administrator checks whether this login’s sessions can be read-only.',
+  },
+  not_an_engine_database: {
+    title: 'This is not the engine’s database',
+    nextStep:
+      'The sign-in worked, but the engine’s channel table is not there: the name of the database or of the schema is not the engine’s. An admin checks both names on the engine’s page, Database.',
+  },
+  not_granted: {
+    title: 'The login may not read the engine’s tables',
+    nextStep:
+      'The sign-in worked. The database administrator makes the login a member of pg_read_all_data and pg_monitor, with the statements on the engine’s page, Database.',
+  },
+  not_available: {
+    title: 'The server does not give this',
+    nextStep:
+      'The sign-in worked, but the server does not let this login see what was asked. The database administrator makes it a member of pg_monitor.',
+  },
+  not_same_machine: {
+    title: 'The database is not on the gateway’s machine',
+    nextStep:
+      'The free space is read only where the gateway runs on the database’s own machine. There is nothing to correct; the other facts are read as before.',
+  },
+  statement_timeout: {
+    title: 'The database answered too slowly',
+    nextStep:
+      'The sign-in worked, but a query ran into its time limit. The gateway tries again by itself. When this stays, the database administrator looks at the load of the server.',
+  },
+  lock_timeout: {
+    title: 'A table was locked',
+    nextStep:
+      'The sign-in worked, but a query waited too long for a lock. The gateway tries again by itself. When this stays, the database administrator looks for the session that holds the lock.',
+  },
+  time_limit: {
+    title: 'The reading took too long',
+    nextStep:
+      'The sign-in worked, but the reading did not finish in its time. The gateway tries again by itself. When this stays, the database administrator looks at the load of the server.',
+  },
+  bad_answer: {
+    title: 'The answer was not understood',
+    nextStep:
+      'The database gave an answer the gateway does not know, so nothing of it is shown. The gateway tries again by itself. When this stays, tell Fivo’s support.',
+  },
+  busy: {
+    title: 'Another reading was running',
+    nextStep:
+      'Nothing to correct: the gateway runs one reading at a time for an engine. Try again.',
+  },
+  database_error: {
+    title: 'The database server answered with an error',
+    nextStep:
+      'The code beside the newest pass on the engine’s page, Database, is PostgreSQL’s own. The database administrator looks it up, and the entry in the server’s log.',
+  },
+};
+
+/** The words of a failed pass: what the login or the gateway's release changes about them. */
+function failureWords(
+  code: DatabaseErrorCode,
+  context: DatabaseStateContext,
+): { title: string; nextStep: string } {
+  const words = FAILURE_WORDS[code];
+  const old = context.gatewayReadsAll !== true;
+  const idle = context.login?.notInherited ?? [];
+  if (code === 'tls_failed' && old) {
+    // An older gateway sends one code for "no TLS" and for a certificate it did not accept.
+    return {
+      title: 'The encrypted connection failed',
+      nextStep:
+        'The database server offers no encryption, or its certificate was not accepted. Check TLS at the server, then the encryption choice on the engine’s page, Database.',
+    };
+  }
+  if (code === 'login_too_wide') return databaseStateWords('login_too_wide', context);
+  if (code === 'not_granted' && !old && idle.length > 0) {
+    return {
+      title: 'The login’s rights have no effect',
+      nextStep: `The sign-in worked, and the login is a member of ${idle.join(' and ')}, but that has no effect: it does not inherit the rights. The database administrator runs the statement on the engine’s page, Database.`,
+    };
+  }
+  if ((code === 'not_granted' || code === 'not_available') && old) {
+    return {
+      ...words,
+      nextStep:
+        'The sign-in worked. Update the engine’s gateway on the Gateways page first: its release does not accept the login Fivo is set up with now.',
+    };
+  }
+  if (code === 'database_error' && context.sqlstate === '3D000') {
+    return {
+      title: 'The server has no database of this name',
+      nextStep: 'An admin checks the name of the database on the engine’s page, Database.',
+    };
+  }
+  return words;
+}
+
+/**
+ * The words of a state for the page and the agent tool. An older gateway refuses a login that
+ * reads everything, so for one the first step is always its update and never a wider login.
+ */
+export function databaseStateWords(
+  state: DatabaseUiState,
+  context: DatabaseStateContext,
+): { title: string; nextStep: string } {
+  const words = DATABASE_STATE_WORDS[state];
+  const old = context.gatewayReadsAll !== true;
+  const kinds = context.tooWide ?? [];
+  if (state === 'working' && !old && context.login) {
+    const { reads, monitor, notInherited } = context.login;
+    if (notInherited.length > 0) {
+      return {
+        title: 'Working, with limited rights',
+        nextStep: `The login is a member of ${notInherited.join(' and ')}, but that has no effect: it does not inherit the rights. The database administrator runs the statement on the engine’s page, Database.`,
+      };
+    }
+    if (reads === 'limited') {
+      return {
+        title: 'Working, with a limited login',
+        nextStep:
+          'The login reads only what it was granted, so the tables of a new channel are not read until the database administrator grants them. A login with pg_read_all_data reads them by itself.',
+      };
+    }
+    if (!monitor) {
+      return {
+        title: 'Working, without the server’s statistics',
+        nextStep:
+          'The login may not see the sessions of others, so slow queries can be missing. The database administrator makes it a member of pg_monitor.',
+      };
+    }
+  }
+  if (state === 'not_set_up' && old) {
+    return {
+      ...words,
+      nextStep:
+        'Update the engine’s gateway on the Gateways page first: its release does not accept the login Fivo is set up with now. A login limited to the health columns works with it already.',
+    };
+  }
+  if (state === 'login_too_wide') {
+    // Up to M40 a gateway refused a login for what it could read, and for any role.
+    const forReading = kinds.filter(
+      (kind) => isReadKind(kind) || (old && kind === 'role_membership'),
+    );
+    if (old && forReading.length > 0) {
+      return {
+        title: 'The gateway refused the login',
+        nextStep:
+          'Nothing was read. This gateway’s release accepts only a login limited to the health columns. Update the gateway on the Gateways page first.' +
+          (forReading.length < kinds.length
+            ? ' The database administrator also takes away the rights to write or administer that are named on the engine’s page, Database.'
+            : ' It then tries the same login again.'),
+      };
+    }
+    if (old) {
+      return {
+        ...words,
+        nextStep:
+          'The gateway refused the login and read nothing. The database administrator takes away the rights named on the engine’s page, Database.',
+      };
+    }
+    if (kinds.length > 0 && forReading.length === kinds.length) {
+      return {
+        title: 'The login was refused before the gateway’s update',
+        nextStep: 'The gateway accepts such a login now. Its next pass tries it again.',
+      };
+    }
+  }
+  if (state === 'not_reachable') {
+    const code = DATABASE_ERROR_CODES.find((known) => known === context.code);
+    if (code !== undefined) return failureWords(code, context);
+  }
+  return words;
+}
 
 /** The hub's `error` code for an `engine_database` frame it did not store. */
 export const ENGINE_DATABASE_REJECTED = 'engine_database_rejected';

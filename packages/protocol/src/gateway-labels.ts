@@ -157,7 +157,7 @@ export const GATEWAY_FEATURE_MINIMUMS = [
   { feature: 'cert_by_hand', version: '0.1.44' },
   /**
    * M30 L3 (openspec/changes/m30-engine-database): reads the engine's own PostgreSQL database
-   * with a login that cannot read message content (the `database` profile of an engine's
+   * with fixed queries and a login limited to the health columns (the `database` profile of an engine's
    * config, the `engine_database` frame): gateway-v0.1.45, the release the M30 gate of L3, L4a
    * and the change check publishes (the newest public tag before it is gateway-v0.1.44, the
    * release of the M29 gate). Below it the hub sends no profile, whose key the strict config
@@ -234,13 +234,34 @@ export const GATEWAY_FEATURE_MINIMUMS = [
    * redesigned feature (openspec/changes/supporting-databases-redesign) sets the number.
    */
   { feature: 'supporting_databases', version: '999.0.0' },
+  /**
+   * M40 (openspec/changes/m40-database-tab): accepts a database login that may read the whole
+   * database, tells what the login can do and starts a pass at once when a connection changes.
+   * gateway-v0.1.65, the release the M40 gate publishes. The hub asks nothing by it: it only
+   * decides the words for a person, so that nobody widens a login an older gateway refuses.
+   */
+  { feature: 'engine_database_read_all', version: '0.1.65' },
+  /**
+   * M40 slice 2: knows the recipe `disk` of `read.engine_database`. An older gateway refuses the
+   * name as `bad_args`, which would read as the asker's mistake: the hub answers
+   * `gateway_too_old` instead. The same release, gateway-v0.1.65.
+   */
+  { feature: 'engine_database_disk', version: '0.1.65' },
+  /**
+   * M40 slice 4 (openspec/changes/m40-pruning-limit): takes a person's change of a channel's pruning
+   * limits (`channel.update` with `limits`) and knows the recipe `older_than`. An older gateway's
+   * strict schemas refuse both as `bad_args`, so neither is sent there. The same
+   * release, gateway-v0.1.65.
+   */
+  { feature: 'pruning_limit', version: '0.1.65' },
 ] as const satisfies readonly { feature: string; version: string }[];
 
 /**
  * Features whose minimum is a placeholder until their release is published. They are in
  * the list above, so the hub can ask for them by name, but they are kept out of the
  * `below_minimum` label: a version no gateway has would label every linked gateway.
- * Today `code_uses` (D-279) and `supporting_databases` (M30 L6, switched off): the M29 gate of C3c and C4 gave `cert_alias_facts` and `cert_by_hand` their
+ * Today `code_uses` (D-279) and `supporting_databases` (M30 L6, switched off). The M40 gate gave
+ * `engine_database_read_all`, `engine_database_disk` and `pruning_limit` their number, the M29 gate of C3c and C4 gave `cert_alias_facts` and `cert_by_hand` their
  * number, the M30 gate of L3 and L4a gave `engine_database` and `safe_view` theirs, the M32
  * gate gave `engine_plugin` its number, and the M34 gate of T2 to T4 gave
  * `connection_security_facts` its number, the M38 gate of C0 gave `connector_settings` its number, and gate B of M35 gave
