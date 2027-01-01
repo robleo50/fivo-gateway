@@ -13,6 +13,7 @@
  */
 import { z } from 'zod';
 import { ADDRESS_CHANGE_KINDS } from './address-changes';
+import { NO_CERTIFICATE_PASS, certificateStoreReasons } from './certificate-store-words';
 import { CHANNEL_CHANGE_WHO_KINDS, CHANNEL_CHANGE_WHO_TEXT_MAX } from './channel-changes';
 import { COMPLIANCE_RULE_STATUSES } from './compliance-rules';
 import {
@@ -936,6 +937,13 @@ function shapes(agent: boolean) {
           plugin: Code.nullable(),
           keystoreScan: Code.nullable(),
           truststoreScan: Code.nullable(),
+          /**
+           * Why a store was not read, as the gateway's fixed code; null where it gave none or
+           * the store was read. Absent in a pack from before these were kept: one more key
+           * and not a new format.
+           */
+          keystoreScanCode: Code.nullable().optional(),
+          truststoreScanCode: Code.nullable().optional(),
           receivedAt: Time.nullable(),
           lastCompleteAt: Time.nullable(),
         }),
@@ -1759,6 +1767,20 @@ export const EvidencePackResponseSchema = z.strictObject({
     })
     .nullable(),
   /**
+   * The certificate stores that were not read when the pack was built, per engine, each with
+   * its reason in words; an engine whose stores were all read is not listed. Null: the pack
+   * is from before the reasons were kept, or `integrity` is not `ok`.
+   */
+  certificateStores: z
+    .array(
+      z.strictObject({
+        engineId: Id,
+        engineName: z.string(),
+        reasons: z.array(z.strictObject({ what: z.string(), why: z.string() })).min(1),
+      }),
+    )
+    .nullable(),
+  /**
    * The whole document, only when the read by id asks for it (`?content=1`) and `integrity`
    * is `ok`. The create and sign-off answers and a plain read leave it out (null): a screen
    * needs the summary, not megabytes of rows.
@@ -1766,6 +1788,36 @@ export const EvidencePackResponseSchema = z.strictObject({
   content: EvidencePackContentSchema.nullable(),
 });
 export type EvidencePackResponse = z.infer<typeof EvidencePackResponseSchema>;
+
+/**
+ * What a pack says of the certificate stores that were not read, for the screen and the PDF.
+ * Undefined for a pack without the codes: it is shown as it always was.
+ */
+export function evidenceStoreReasons(
+  content: EvidencePackContent,
+): NonNullable<EvidencePackResponse['certificateStores']> | undefined {
+  const { passes } = content.sections.certificates;
+  const keeps = passes.some(
+    (pass) => pass.keystoreScanCode !== undefined || pass.truststoreScanCode !== undefined,
+  );
+  if (!keeps) return undefined;
+  const names = new Map(content.sections.inventory.engines.rows.map((e) => [e.id, e.name]));
+  return passes.flatMap((pass) => {
+    const reasons =
+      pass.code === 'ok'
+        ? certificateStoreReasons({
+            plugin: pass.plugin,
+            keystoreScan: pass.keystoreScan,
+            keystoreScanCode: pass.keystoreScanCode ?? null,
+            truststoreScan: pass.truststoreScan,
+            truststoreScanCode: pass.truststoreScanCode ?? null,
+          }).map(({ what, why }) => ({ what, why }))
+        : [{ what: 'Not known.', why: NO_CERTIFICATE_PASS }];
+    return reasons.length === 0
+      ? []
+      : [{ engineId: pass.engineId, engineName: names.get(pass.engineId) ?? 'An engine', reasons }];
+  });
+}
 
 // ---------------------------------------------------------------------------------------
 // M33 C6: readiness (GET /orgs/:orgId/compliance/evidence/readiness)

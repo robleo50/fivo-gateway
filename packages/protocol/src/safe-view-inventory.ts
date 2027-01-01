@@ -11,6 +11,11 @@
  * reads is in openspec/changes/m30-agent-data-filter/design.md.
  */
 import { z } from 'zod';
+import {
+  CERTIFICATE_PLUGIN_STATES,
+  KEYSTORE_SCAN_CODES,
+  KEYSTORE_SCAN_STATES,
+} from './certificates';
 import { codeViewOpens } from './code-view';
 import type { CodeView } from './code-view';
 import { ENGINE_DATABASE_READ_INVENTORY } from './engine-database';
@@ -20,7 +25,7 @@ import type { ReadCommand } from './engine-reads';
 import { readResultSchemas } from './engine-reads';
 import type { SafeKind } from './safe-view';
 import { safeAnswer, safeScope, stringLeaves } from './safe-view-answer';
-import type { Leaf, SafeAnswer, SafeScope } from './safe-view-answer';
+import type { FixedWords, Leaf, SafeAnswer, SafeScope } from './safe-view-answer';
 
 type Listed = Partial<Record<SafeKind, readonly string[]>>;
 
@@ -455,7 +460,9 @@ const LISTED: Readonly<Record<string, Listed>> = {
       'sections.certificates.hipaa[]',
       'sections.certificates.passes[].engineId',
       'sections.certificates.passes[].keystoreScan',
+      'sections.certificates.passes[].keystoreScanCode',
       'sections.certificates.passes[].truststoreScan',
+      'sections.certificates.passes[].truststoreScanCode',
       'sections.certificates.truststore[].engineId',
       'sections.channelChanges.basisNote',
       'sections.channelChanges.engines[].engineId',
@@ -1931,6 +1938,26 @@ const flat = (listed: Listed): Record<string, SafeKind> =>
 export const SAFE_VIEW_INVENTORY: Readonly<Record<string, Readonly<Record<string, SafeKind>>>> =
   Object.fromEntries(Object.entries(LISTED).map(([scope, listed]) => [scope, flat(listed)]));
 
+/**
+ * The evidence of a finding is a map with free keys, and its values are free text to the
+ * filter. At these keys (cert.inventory_partial) a value is shown when the whole of it is a
+ * word of the list here; anything else at the same key stays free text. The lists are the
+ * ones the wire is checked against, so a later code is covered by itself.
+ */
+export const FINDING_EVIDENCE_WORDS: FixedWords = new Map<string, readonly string[]>([
+  ['plugin', CERTIFICATE_PLUGIN_STATES],
+  ['keystore_scan', KEYSTORE_SCAN_STATES],
+  ['keystore_scan_code', KEYSTORE_SCAN_CODES],
+  ['truststore_scan', KEYSTORE_SCAN_STATES],
+  ['truststore_scan_code', KEYSTORE_SCAN_CODES],
+]);
+
+/** Where a tool's answer holds the evidence of a finding: every map named `evidence`. */
+export const findingEvidencePaths = (name: string): string[] =>
+  Object.keys(SAFE_VIEW_INVENTORY[name] ?? {})
+    .filter((path) => path.endsWith('.evidence.{}'))
+    .map((path) => path.slice(0, -'.{}'.length));
+
 const scopes = new Map<string, SafeScope>();
 
 /** The scope of a tool or read, from its JSON Schema (asked for once, then kept). */
@@ -1944,7 +1971,13 @@ export function safeScopeOf(name: string, schema: () => unknown): SafeScope {
     } catch {
       leaves = new Map();
     }
-    scope = safeScope(SAFE_VIEW_INVENTORY[name], leaves, limits, codeViewOpens(name));
+    scope = safeScope(
+      SAFE_VIEW_INVENTORY[name],
+      leaves,
+      limits,
+      codeViewOpens(name),
+      new Map(findingEvidencePaths(name).map((path) => [path, FINDING_EVIDENCE_WORDS])),
+    );
     scopes.set(name, scope);
   }
   return scope;

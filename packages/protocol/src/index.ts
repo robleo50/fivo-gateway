@@ -38,6 +38,7 @@ export * from './inventory';
 export * from './connection-security';
 // M13 CC3: certificate metadata and the `certificates` frame.
 export * from './certificates';
+export * from './certificate-store-words';
 export * from './code-reader-release';
 export * from './code-uses';
 export * from './code-view-release';

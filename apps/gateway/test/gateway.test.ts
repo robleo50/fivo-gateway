@@ -30,11 +30,18 @@ const stamped = (value: { channel: Record<string, unknown> }) => {
   const { channel } = asRead(value) as { channel: Record<string, unknown> };
   return { channel: { ...channel, exportData: STAMPED } };
 };
-import { AI_CHANNEL_CHANGE_TOOLS, fromBase64Url, sealCredentials } from '@fivo/protocol';
+import {
+  AI_CHANNEL_CHANGE_TOOLS,
+  fromBase64Url,
+  joinCertificates,
+  sealCredentials,
+} from '@fivo/protocol';
+import type { Payload } from '@fivo/protocol';
 import { generateSigningKeyPair } from '@fivo/protocol/signing';
 import { FakeEngine } from '../../../packages/engine-connector/test/helpers/fake-engine';
 import { runCli, supportBundle } from '../src/cli';
 import { Gateway } from '../src/gateway';
+import type { GatewayOptions } from '../src/gateway';
 import { backoffDelay } from '../src/link';
 import { fileLogger } from '../src/log';
 import { DiskQueue } from '../src/queue';
@@ -2246,5 +2253,54 @@ describe('M23: the address a stored login was sealed for', () => {
     }
     expect(engine.logins).toBe(2);
     expect(withheld()).toEqual([]);
+  });
+});
+
+describe('why the certificate stores of an engine are not read', () => {
+  const codesOf = (frame: Payload<'certificates'>) => {
+    const pass = joinCertificates([frame.data]);
+    return [pass?.keystore_scan_code, pass?.truststore_scan_code];
+  };
+  const start = async (over: Partial<GatewayOptions>) => {
+    await enrolled();
+    hub.setConfig([await engineConfig('eng-1')]);
+    gateway = new Gateway({
+      state,
+      version: 'test',
+      log: fileLogger(state),
+      statusPort: 0,
+      timing,
+      ...over,
+    });
+    await gateway.start();
+    await hub.waitFor('snapshot', (snapshot) => snapshot.channels !== null);
+    // The pass alone: the fake engine has none of the facts that an inventory pass reads first.
+    await gateway.certificates.run('eng-1', gateway.pool.get('eng-1')!, []);
+  };
+
+  it('an engine on another machine: its own code, older words after a refusal, and no host in a frame', async () => {
+    await start({ placeOfEngine: async () => 'another_machine' });
+    const first = await hub.waitFor('certificates', () => true);
+    expect(codesOf(first)).toEqual(['engine_on_another_machine', 'engine_on_another_machine']);
+    // The hub of before the code answers as it does for any pass that does not check.
+    hub.send('error', {
+      code: 'certificates_rejected',
+      message: 'the certificates of this pass were not stored',
+      engine_id: 'eng-1',
+    });
+    const second = await hub.waitFor('certificates', (f) => f.pass !== first.pass);
+    expect(codesOf(second)).toEqual(['no_properties', 'no_properties']);
+    for (const frame of [first, second]) {
+      expect(frame.data).not.toContain(new URL(engine.url).host);
+      expect(frame.data).not.toContain('127.0.0.1');
+    }
+    expect(state.read(FILES.log)).toContain('engine_not_on_this_host');
+  });
+
+  it('a name that is not known to be elsewhere stays no_properties', async () => {
+    await start({ placeOfEngine: async () => 'unknown' });
+    const frame = await hub.waitFor('certificates', () => true);
+    expect(codesOf(frame)).toEqual(['no_properties', 'no_properties']);
+    expect(state.read(FILES.log)).toContain('engine_address_not_resolved');
   });
 });

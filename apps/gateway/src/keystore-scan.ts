@@ -185,26 +185,61 @@ export function isThisHost(baseUrl: string): boolean {
   return ownAddresses().has(host);
 }
 
+/**
+ * Where an engine runs, as far as its address says. `unknown`: no address, or a name that did
+ * not resolve (in time), or one that gives both an address of this machine and another.
+ */
+export type EnginePlace = 'this_machine' | 'another_machine' | 'unknown';
+
 export type HostLookup = (host: string) => Promise<readonly { address: string }[]>;
 const systemLookup: HostLookup = (host) => dns.promises.lookup(host, { all: true });
 const LOOKUP_TIMEOUT_MS = 3000;
 
 /**
- * `isThisHost`, and for a name it does not know: whether the name resolves, as this machine
- * resolves it (DNS and the hosts file), to a loopback address or to an address of one of
- * this machine's interfaces. That covers the full name of a machine whose own name is the
- * short one, an alias and a hosts-file entry. A name that does not resolve in time is not
- * this host. Only an address is compared; nothing is connected to.
+ * An address in the form `os.networkInterfaces` gives: no zone, and an IPv4 address that is
+ * written as IPv6 (`::ffff:7f00:1`) as IPv4.
  */
-export async function resolvesToThisHost(
+const plainAddress = (address: string): string => {
+  const text = address.toLowerCase().replace(/%.*$/, '');
+  const dotted = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(text);
+  if (dotted) return dotted[1] as string;
+  const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(text);
+  if (!hex) return text;
+  const [high, low] = [
+    Number.parseInt(hex[1] as string, 16),
+    Number.parseInt(hex[2] as string, 16),
+  ];
+  return [high >> 8, high & 255, low >> 8, low & 255].join('.');
+};
+
+/** Where addresses are: all here, all elsewhere, or not to be told. */
+function placeOf(addresses: readonly string[]): EnginePlace {
+  const own = ownAddresses();
+  // `0.0.0.0` and `::` name no machine.
+  const plain = addresses.map(plainAddress);
+  if (plain.length === 0 || plain.some((a) => a === '0.0.0.0' || a === '::')) return 'unknown';
+  const here = plain.filter((address) => isLoopback(address) || own.has(address)).length;
+  return here === plain.length ? 'this_machine' : here === 0 ? 'another_machine' : 'unknown';
+}
+
+/**
+ * `isThisHost`, and for a name it does not know: where the name resolves to, as this machine
+ * resolves it (DNS and the hosts file). Every address a loopback address or one of this
+ * machine's interfaces is this machine: that covers the full name of a machine whose own name
+ * is the short one, an alias and a hosts-file entry. No address of this machine is another
+ * machine. A name that does not resolve, or not in time, is `unknown`: it is not known to be
+ * elsewhere. Only an address is compared; nothing is connected to.
+ */
+export async function placeOfEngine(
   baseUrl: string,
   lookup: HostLookup = systemLookup,
   timeoutMs = LOOKUP_TIMEOUT_MS,
-): Promise<boolean> {
-  if (isThisHost(baseUrl)) return true;
+): Promise<EnginePlace> {
+  if (isThisHost(baseUrl)) return 'this_machine';
   const host = hostOf(baseUrl);
-  // An address that is not one of ours is another machine: there is no name to look up.
-  if (host === undefined || host === '' || net.isIP(host) !== 0) return false;
+  if (host === undefined || host === '') return 'unknown';
+  // An address: there is no name to look up.
+  if (net.isIP(host) !== 0) return placeOf([host]);
   let timer: NodeJS.Timeout | undefined;
   try {
     const found = await Promise.race([
@@ -213,13 +248,9 @@ export async function resolvesToThisHost(
         timer = setTimeout(() => reject(new Error('timeout')), timeoutMs);
       }),
     ]);
-    const own = ownAddresses();
-    return (
-      found.length > 0 &&
-      found.every(({ address }) => isLoopback(address) || own.has(address.toLowerCase()))
-    );
+    return placeOf(found.map(({ address }) => address));
   } catch {
-    return false;
+    return 'unknown';
   } finally {
     clearTimeout(timer);
   }
@@ -281,14 +312,25 @@ function interpolate(value: string, properties: ReadonlyMap<string, string>): st
   return text.includes('${') ? undefined : text;
 }
 
-type FileRead = { bytes: Buffer } | { code: 'missing' | 'too_large' };
-function readCapped(file: string, max: number): FileRead {
+/** The two file calls of a scan. A seam for tests: root and Windows refuse no read by mode. */
+export interface ScanFiles {
+  size: (file: string) => number;
+  read: (file: string) => Buffer;
+}
+const localFiles: ScanFiles = {
+  size: (file) => fs.statSync(file).size,
+  read: (file) => fs.readFileSync(file),
+};
+type FileRead = { bytes: Buffer } | { code: 'missing' | 'refused' | 'too_large' };
+function readCapped(file: string, max: number, files: ScanFiles): FileRead {
   try {
-    if (fs.statSync(file).size > max) return { code: 'too_large' };
-    const bytes = fs.readFileSync(file);
+    if (files.size(file) > max) return { code: 'too_large' };
+    const bytes = files.read(file);
     return bytes.length > max ? { code: 'too_large' } : { bytes };
-  } catch {
-    return { code: 'missing' };
+  } catch (error) {
+    // Only the system's own word for "you may not" counts as refused; the error goes nowhere.
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    return { code: code === 'EACCES' || code === 'EPERM' ? 'refused' : 'missing' };
   }
 }
 
@@ -299,7 +341,7 @@ function scanStore(
   unreadable: KeystoreScanCode,
   maxBytes: number,
 ): StoreScan {
-  const read = readCapped(file, maxBytes);
+  const read = readCapped(file, maxBytes, localFiles);
   if ('code' in read) {
     return read.code === 'too_large'
       ? noScan('failed', 'keystore_too_large')
@@ -343,38 +385,53 @@ export interface KeystoreScanOptions {
    * engine's keystore. Left out (a home from the settings file): the first home found.
    */
   httpsPort?: string | undefined;
-  /** Called when the answer is `no_properties`, with how many of `homes` held the file. */
-  onNoProperties?: (found: number) => void;
+  /** The engine's address is known to be another machine: why no home is tried. */
+  anotherMachine?: boolean;
+  /**
+   * Called when no home was the engine's, with how many of `homes` held a readable file and
+   * how many refused the look.
+   */
+  onNoProperties?: (found: number, refused: number) => void;
+  /** Test seam of the reads of `conf/mirth.properties`. */
+  files?: ScanFiles;
 }
 
 /**
- * The fields of the gateway's local log line for a `no_properties` answer: why, and which
+ * The fields of the gateway's local log line when no home was the engine's: why, and which
  * folders were tried. Folder names and counts only: no file content, no address, no value.
  */
 export function noPropertiesLog(input: {
   /** The settings file names a home for this engine. */
   homeSetting: boolean;
   engineKnown: boolean;
-  thisHost: boolean;
+  place: EnginePlace;
   homes: readonly string[];
-  /** How many of the homes held a `mirth.properties`. */
+  /** How many of the homes held a readable `mirth.properties`. */
   found: number;
+  /** How many of the homes refused the look for it. */
+  refused: number;
 }): LogFields {
-  const reason = input.homeSetting
-    ? 'home_setting_has_no_properties'
-    : !input.engineKnown
-      ? 'engine_unknown'
-      : !input.thisHost
-        ? 'engine_not_on_this_host'
-        : input.found > 0
-          ? 'no_home_on_the_engine_port'
-          : 'no_default_home_has_properties';
+  const reason =
+    input.refused > 0
+      ? 'properties_not_readable'
+      : input.homeSetting
+        ? 'home_setting_has_no_properties'
+        : !input.engineKnown
+          ? 'engine_unknown'
+          : input.place === 'another_machine'
+            ? 'engine_not_on_this_host'
+            : input.place === 'unknown'
+              ? 'engine_address_not_resolved'
+              : input.found > 0
+                ? 'no_home_on_the_engine_port'
+                : 'no_default_home_has_properties';
   return {
     reason,
     home_from: input.homeSetting ? 'settings' : 'defaults',
     tried_count: input.homes.length,
     tried: input.homes.join(' | ').slice(0, 2000),
     with_properties: input.found,
+    refused: input.refused,
   };
 }
 
@@ -386,9 +443,17 @@ export function scanKeystores(options: KeystoreScanOptions): HostScan {
   if (!options.enabled) return { keystore: noScan('off'), truststore: noScan('off') };
   const maxBytes = options.maxBytes ?? KEYSTORE_MAX_BYTES;
   const found: { home: string; properties: Map<string, string> }[] = [];
+  let refused = 0;
   for (const candidate of options.homes) {
-    const read = readCapped(path.join(candidate, 'conf', 'mirth.properties'), PROPERTIES_MAX_BYTES);
-    if ('code' in read) continue;
+    const read = readCapped(
+      path.join(candidate, 'conf', 'mirth.properties'),
+      PROPERTIES_MAX_BYTES,
+      options.files ?? localFiles,
+    );
+    if ('code' in read) {
+      if (read.code === 'refused') refused++;
+      continue;
+    }
     found.push({ home: candidate, properties: parseProperties(read.bytes.toString('utf8')) });
     // The file holds the store password: its bytes are not kept past the parse.
     read.bytes.fill(0);
@@ -408,11 +473,16 @@ export function scanKeystores(options: KeystoreScanOptions): HostScan {
   const count = found.length;
   found.length = 0;
   if (home === undefined || properties === undefined) {
-    options.onNoProperties?.(count);
-    return {
-      keystore: noScan('unavailable', 'no_properties'),
-      truststore: noScan('unavailable', 'no_properties'),
-    };
+    options.onNoProperties?.(count, refused);
+    // What is known, and nothing more: a missing file and a name that does not resolve are
+    // neither a refused read nor another machine.
+    const code: KeystoreScanCode =
+      refused > 0
+        ? 'properties_unreadable'
+        : options.anotherMachine === true
+          ? 'engine_on_another_machine'
+          : 'no_properties';
+    return { keystore: noScan('unavailable', code), truststore: noScan('unavailable', code) };
   }
   return {
     keystore: scanEngineKeystore(home, properties, maxBytes),

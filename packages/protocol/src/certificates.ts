@@ -51,7 +51,12 @@ export const KEYSTORE_SCAN_STATES = ['ok', 'unavailable', 'failed', 'off'] as co
 export type KeystoreScanState = (typeof KEYSTORE_SCAN_STATES)[number];
 /** Why a keystore read failed or was unavailable. Fixed words, never a path or a message. */
 export const KEYSTORE_SCAN_CODES = [
+  /** No settings file of the engine was found, and the gateway cannot say more. */
   'no_properties',
+  /** The engine's address is known to be another machine than the gateway's. */
+  'engine_on_another_machine',
+  /** Looking for the engine's settings file was refused (file rights). */
+  'properties_unreadable',
   'no_keystore_path',
   'keystore_unreadable',
   'keystore_too_large',
@@ -62,6 +67,15 @@ export const KEYSTORE_SCAN_CODES = [
   'truststore_unreadable',
 ] as const;
 export type KeystoreScanCode = (typeof KEYSTORE_SCAN_CODES)[number];
+/**
+ * The codes a hub of before 2027 does not know, each with the older word that is still true.
+ * Such a hub refuses the whole pass for one of them, so the gateway says the older word to it
+ * (apps/gateway/src/certificates.ts). A new code goes in here too.
+ */
+export const KEYSTORE_SCAN_CODE_BEFORE: Partial<Record<KeystoreScanCode, KeystoreScanCode>> = {
+  engine_on_another_machine: 'no_properties',
+  properties_unreadable: 'no_properties',
+};
 
 export const CERTIFICATES_MAX = 5000;
 const count = z.number().int().nonnegative().max(1_000_000);
@@ -198,9 +212,35 @@ export const EngineCertificateResponseSchema = z.strictObject({
   channelCount: z.number().int().nonnegative(),
 });
 export type EngineCertificateResponse = z.infer<typeof EngineCertificateResponseSchema>;
+/** A code as stored. Not the enum: a hub that was rolled back can hold a newer one. */
+const storedScanCode = z
+  .string()
+  .regex(/^[a-z_]{1,64}$/)
+  .nullable();
+/**
+ * How the engine's last certificate pass went, and how many certificates are stored per
+ * source: what `certificateStoreReasons` makes its words from. States, fixed codes and counts.
+ */
+export const EngineCertificateStoresSchema = z.strictObject({
+  receivedAt: z.string(),
+  plugin: z.enum(CERTIFICATE_PLUGIN_STATES),
+  keystoreScan: z.enum(KEYSTORE_SCAN_STATES),
+  keystoreScanCode: storedScanCode,
+  truststoreScan: z.enum(KEYSTORE_SCAN_STATES),
+  truststoreScanCode: storedScanCode,
+  stored: z.strictObject({
+    plugin: z.number().int().nonnegative(),
+    handshake: z.number().int().nonnegative(),
+    engineKeystore: z.number().int().nonnegative(),
+    javaTruststore: z.number().int().nonnegative(),
+  }),
+});
+export type EngineCertificateStores = z.infer<typeof EngineCertificateStoresSchema>;
 export const EngineCertificatesResponseSchema = z.strictObject({
   /** The database time of the read: what "days left" counts from. */
   asOf: z.string(),
+  /** Null: no certificate pass of this engine is stored. */
+  stores: EngineCertificateStoresSchema.nullable(),
   certificates: z.array(EngineCertificateResponseSchema).max(ENGINE_CERTIFICATES_MAX),
   /** The engine has more than ENGINE_CERTIFICATES_MAX certificates; the soonest are listed. */
   truncated: z.boolean(),

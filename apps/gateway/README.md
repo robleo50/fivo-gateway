@@ -298,12 +298,30 @@ Another folder, or the switch, goes in the optional
 
 `"keystoreScan": false` or `FIVO_GATEWAY_KEYSTORE_SCAN=0` turns the scan off (both stores
 then report `off`). A `settings.json` that is not valid turns it off too, with the log code
-`settings.invalid`. Where no `mirth.properties` is readable the stores report `unavailable`.
-with the code `no_properties`, and the gateway's own log gets one line,
-`certificates.no_properties`, with the reason (`engine_not_on_this_host`,
+`settings.invalid`.
+
+Where no home is the engine's, both stores report `unavailable` with one of three codes:
+
+| Code                        | When                                                                                                                                                                     |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `engine_on_another_machine` | No `mirthHome` is set and the engine's address is known to be another machine: a foreign IP address, or a name that resolved to one. By design: files are read only here |
+| `properties_unreadable`     | The look for `conf/mirth.properties` was refused (file rights) in a folder tried, and no other folder was taken as the engine's                                          |
+| `no_properties`             | Anything else: no such file, none on the engine's port, or an address that did not resolve and so is not known to be elsewhere                                           |
+
+A container is a machine of its own here. For `properties_unreadable`, give the gateway's user
+read access to the file and to the keystore it names; the settings file holds the keystore
+password, which that user can then read. Fivo never reads these files over the network.
+
+The gateway's own log gets one line, `certificates.no_properties`, with the reason
+(`engine_not_on_this_host`, `engine_address_not_resolved`, `properties_not_readable`,
 `no_default_home_has_properties`, `no_home_on_the_engine_port`,
-`home_setting_has_no_properties`) and the folders tried. The fix is then the `mirthHome`
-setting above, with the folder that holds `conf\mirth.properties`.
+`home_setting_has_no_properties`, `engine_unknown`) and the folders tried. Where the engine
+does run on this machine, the fix is the `mirthHome` setting above, with the folder that
+holds `conf\mirth.properties`.
+
+A Fivo of before these codes refuses a whole pass that has one (`certificates_rejected`). The
+gateway then sends that pass once more at once, with `no_properties` in their place (log code
+`certificates.older_words`), and keeps to that word until the next link.
 
 ### TLS handshake probe (M13 CC2)Once a day per engine, and for a channel when its revision changes, the gateway opens one TLShandshake to each of the engine's own listeners (HTTP, TCP/MLLP and Web Service listeners) andto the engine's admin server, and closes it right after the handshake. It never writes anapplication byte, so it creates no message anywhere. It records the protocol version, thecipher, the leaf certificate's fingerprint and dates, whether the chain validates and whetherthe name matches, or a fixed word (`no_tls`, `refused`, `timeout`, `dns`). The endpoints ofoutbound senders are probed only while the organization has turned partner probing on inFivo (off by default). Database, file, SFTP/FTP, JavaScript and channel connectors are neverprobed. At most 4 handshakes at once and 200 per pass, 5 seconds each.`"tlsProbe": false` in `settings.json` or `FIVO_GATEWAY_TLS_PROBE=0` turns the probe off.
 

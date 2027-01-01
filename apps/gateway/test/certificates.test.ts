@@ -7,6 +7,7 @@ import { X509Certificate, createHash } from 'node:crypto';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { certificateFields, novamapStore } from '@fivo/engine-connector';
 import type { EngineSession } from '@fivo/engine-connector';
+import { KEYSTORE_SCAN_CODES, KEYSTORE_SCAN_CODE_BEFORE } from '@fivo/protocol';
 import { joinCertificates } from '@fivo/protocol';
 import type { Payload } from '@fivo/protocol';
 import { CertificateSync, noScan } from '../src/certificates';
@@ -338,5 +339,113 @@ describe('the certificate pass', () => {
       truststore_scan: 'failed',
     });
     expect(JSON.stringify([throwing.frames, throwing.logs])).not.toContain('FAKE-cc3');
+  });
+
+  describe('a hub that does not know the newer scan codes', () => {
+    /** The link of a hub: an older one refuses a whole pass for one code it does not know. */
+    const world = (knows: { newer: boolean; stores?: boolean }) => {
+      const stored: (string | null)[][] = [];
+      const answers: string[] = [];
+      const logs: string[] = [];
+      let at = 1_000_000;
+      const write = (event: string) => logs.push(event);
+      const sync: CertificateSync = new CertificateSync({
+        send: async (frame) => {
+          const pass = joinCertificates([frame.data]);
+          const codes = [pass?.keystore_scan_code ?? null, pass?.truststore_scan_code ?? null];
+          const unknown = codes.some(
+            (code) => code === 'engine_on_another_machine' || code === 'properties_unreadable',
+          );
+          if (knows.stores === false || (unknown && !knows.newer)) {
+            answers.push('refused');
+            // The answer comes on the link, after the send.
+            setTimeout(() => void sync.rejected(frame.engine_id), 0);
+          } else {
+            answers.push('stored');
+            stored.push([...codes, String(pass?.certificates.length)]);
+          }
+          return true;
+        },
+        now: () => at,
+        log: { info: write, warn: write, error: write } as unknown as Logger,
+        scan: async () => ({
+          keystore: noScan('unavailable', 'engine_on_another_machine'),
+          truststore: noScan('unavailable', 'engine_on_another_machine'),
+        }),
+      });
+      const run = async () => {
+        at += 60_000;
+        await sync.run('engine-1', session(plugin()).session, CHANNELS);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      };
+      return { sync, run, stored, answers, logs, knows, later: (ms: number) => (at += ms) };
+    };
+    const NEWER = ['engine_on_another_machine', 'engine_on_another_machine', '2'];
+    const OLDER = ['no_properties', 'no_properties', '2'];
+
+    it('gets the refused pass again at once in the older words, with its certificates', async () => {
+      const w = world({ newer: false });
+      await w.run();
+      expect(w.answers).toEqual(['refused', 'stored']);
+      expect(w.stored).toEqual([OLDER]);
+      expect(w.logs).toContain('certificates.older_words');
+      // Stored: nothing more is due for six hours, and then no new code is tried on this link.
+      await w.run();
+      expect(w.answers).toHaveLength(2);
+      w.later(7 * 60 * 60 * 1000);
+      await w.run();
+      expect(w.answers).toEqual(['refused', 'stored', 'stored']);
+      expect(w.stored).toEqual([OLDER, OLDER]);
+    });
+
+    it('a new link tries the codes again: a newer hub stores them, an older one refuses once', async () => {
+      const w = world({ newer: false });
+      await w.run();
+      w.sync.linkUp();
+      await w.run();
+      expect(w.answers).toEqual(['refused', 'stored', 'refused', 'stored']);
+      w.knows.newer = true;
+      w.sync.linkUp();
+      await w.run();
+      expect(w.stored).toEqual([OLDER, OLDER, NEWER]);
+      // A hub that knows the codes is not asked again at each link.
+      w.sync.linkUp();
+      await w.run();
+      expect(w.answers).toHaveLength(5);
+    });
+
+    it('a pass refused for another cause is refused in both words, then waits for the next sync', async () => {
+      const w = world({ newer: true, stores: false });
+      await w.run();
+      expect(w.answers).toEqual(['refused', 'refused']);
+      // As before this change: one try at each inventory sync, and the cause is not hidden.
+      await w.run();
+      await w.run();
+      expect(w.answers).toEqual(['refused', 'refused', 'refused', 'refused']);
+      expect(w.logs.filter((event) => event === 'certificates.older_words')).toHaveLength(1);
+      w.knows.stores = true;
+      await w.run();
+      expect(w.stored).toEqual([OLDER]);
+      w.sync.linkUp();
+      await w.run();
+      expect(w.stored).toEqual([OLDER, NEWER]);
+    });
+
+    it('every code a hub of before 2027 does not know has an older word it knows', () => {
+      const before = [
+        'no_properties',
+        'no_keystore_path',
+        'keystore_unreadable',
+        'keystore_too_large',
+        'keystore_format',
+        'keystore_type_unsupported',
+        'integrity_check_failed',
+        'no_java_home',
+        'truststore_unreadable',
+      ];
+      for (const code of KEYSTORE_SCAN_CODES) {
+        expect(before, code).toContain(KEYSTORE_SCAN_CODE_BEFORE[code] ?? code);
+      }
+    });
   });
 });

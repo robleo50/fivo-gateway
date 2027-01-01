@@ -94,13 +94,20 @@ export interface SafeScope {
   maxOf: (path: string) => number | undefined;
   /** M38 C1b: whether an open code view opens the field at a path. */
   opens: (path: string) => boolean;
+  /** Whether a value of a map with free keys is, whole, a fixed word of Fivo's own at its key. */
+  fixedWord: (mapPath: string, key: string, value: string) => boolean;
 }
+
+/** Fixed words of Fivo's own in a map with free keys: key -> every value it can have. */
+export type FixedWords = ReadonlyMap<string, readonly string[]>;
 
 export function safeScope(
   listed: Readonly<Record<string, SafeKind>> | undefined,
   leaves: ReadonlyMap<string, Leaf>,
   limits: ReadonlyMap<string, number> = new Map(),
   opened: readonly string[] = [],
+  /** The path of a map with free keys -> its fixed words. */
+  words: ReadonlyMap<string, FixedWords> = new Map(),
 ): SafeScope {
   const prefixes = new Set<string>();
   for (const path of [...Object.keys(listed ?? {}), ...leaves.keys()]) {
@@ -125,6 +132,7 @@ export function safeScope(
     known: (path) => prefixes.has(path) || wholeKind(path) !== undefined,
     maxOf: (path) => limits.get(path),
     opens: (path) => opened.includes(path),
+    fixedWord: (mapPath, key, value) => words.get(mapPath)?.get(key)?.includes(value) ?? false,
   };
 }
 
@@ -204,7 +212,11 @@ export function safeAnswer<T>(
       // A map with free keys, or a key no schema names: the key is text too.
       let shown = text(key, `${path}.{key}`, 'text');
       for (let n = 2; shown in out; n++) shown = `${text(key, `${path}.{key}`, 'text')} (${n})`;
-      out[shown] = walk(child, `${path}.{}`);
+      // The whole value is a word of the fixed list of its key: shown. Else by the map's kind.
+      out[shown] =
+        typeof child === 'string' && scope.fixedWord(path, key, child)
+          ? child
+          : walk(child, `${path}.{}`);
     }
     // What holds a cut text says so, as when the read itself cut it.
     if (typeof out.truncated === 'boolean' && cuts > before) out.truncated = true;

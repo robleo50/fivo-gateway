@@ -14,6 +14,7 @@ import type { CertificateFields, EngineSession } from '@fivo/engine-connector';
 import {
   CERTIFICATES_INTERVAL_MS,
   CERTIFICATES_MAX,
+  KEYSTORE_SCAN_CODE_BEFORE,
   READ_LIMITS,
   ownershipOfSource,
   splitCertificates,
@@ -67,9 +68,33 @@ export interface CertificateDeps {
   intervalMs?: number;
 }
 
+interface EngineMemory {
+  sentAt: number | undefined;
+  pass: number;
+  /** The hub of this link refused a pass with a newer scan code: it gets the older words. */
+  olderWords: boolean;
+  /** The last pass sent, kept only while it carries a newer scan code: metadata, no key. */
+  newerPass: CertificatePass | undefined;
+}
+
+/** The pass in the words of a hub that does not know the newer scan codes. */
+const inOlderWords = (pass: CertificatePass): CertificatePass => {
+  const older = (code: KeystoreScanCode | null) =>
+    code === null ? null : (KEYSTORE_SCAN_CODE_BEFORE[code] ?? code);
+  return {
+    ...pass,
+    keystore_scan_code: older(pass.keystore_scan_code),
+    truststore_scan_code: older(pass.truststore_scan_code),
+  };
+};
+const hasNewerWords = (pass: CertificatePass): boolean =>
+  [pass.keystore_scan_code, pass.truststore_scan_code].some(
+    (code) => code !== null && KEYSTORE_SCAN_CODE_BEFORE[code] !== undefined,
+  );
+
 export class CertificateSync {
   readonly #deps: CertificateDeps;
-  readonly #engines = new Map<string, { sentAt: number | undefined; pass: number }>();
+  readonly #engines = new Map<string, EngineMemory>();
 
   constructor(deps: CertificateDeps) {
     this.#deps = deps;
@@ -83,6 +108,40 @@ export class CertificateSync {
   }
 
   /**
+   * The hub did not store a pass. A hub of before the newer scan codes refuses the whole pass
+   * for one of them, so that pass goes again at once, once, in the older words, and the
+   * passes after it do too until the link is new. A pass that had no newer code was refused
+   * for another cause, and so is one that is refused in the older words as well: nothing is
+   * sent now, the next inventory pass sends it again, as ever.
+   */
+  async rejected(engineId?: string): Promise<void> {
+    const memory = engineId === undefined ? undefined : this.#engines.get(engineId);
+    const pass = memory?.newerPass;
+    if (engineId === undefined || memory === undefined || pass === undefined) {
+      return this.forget(engineId);
+    }
+    memory.newerPass = undefined;
+    memory.olderWords = true;
+    this.#deps.log.warn('certificates.older_words', { engine_id: engineId });
+    for (const frame of splitCertificates(inOlderWords(pass), ++memory.pass)) {
+      if (!(await this.#deps.send(frame))) return this.forget(engineId);
+    }
+  }
+
+  /**
+   * A new link may be another build of the hub: an engine that got the older words is read
+   * and sent again with the codes as they are.
+   */
+  linkUp(): void {
+    for (const memory of this.#engines.values()) {
+      memory.newerPass = undefined;
+      if (!memory.olderWords) continue;
+      memory.olderWords = false;
+      memory.sentAt = undefined;
+    }
+  }
+
+  /**
    * One pass, when the last one sent is older than the interval. `channels` is the
    * inventory list of the same sync: the plugin names channels, the hub stores their ids.
    */
@@ -92,7 +151,12 @@ export class CertificateSync {
     channels: readonly { channel_id: string; name: string }[],
   ): Promise<void> {
     const { log, now, send } = this.#deps;
-    const memory = this.#engines.get(engineId) ?? { sentAt: undefined, pass: 0 };
+    const memory: EngineMemory = this.#engines.get(engineId) ?? {
+      sentAt: undefined,
+      pass: 0,
+      olderWords: false,
+      newerPass: undefined,
+    };
     this.#engines.set(engineId, memory);
     const startedAt = now();
     const interval = this.#deps.intervalMs ?? CERTIFICATES_INTERVAL_MS;
@@ -152,29 +216,30 @@ export class CertificateSync {
       host.truststore.state !== 'failed' &&
       certificates.length <= CERTIFICATES_MAX;
 
+    const read: CertificatePass = {
+      engine_id: engineId,
+      taken_at: startedAt,
+      complete,
+      plugin,
+      keystore_scan: host.keystore.state,
+      keystore_scan_code: host.keystore.code,
+      truststore_scan: host.truststore.state,
+      truststore_scan_code: host.truststore.code,
+      ...(handshake === undefined ? {} : { handshake: handshake.state }),
+      private_key_entries: host.keystore.privateKeyEntries + host.truststore.privateKeyEntries,
+      unparsed,
+      unmatched_channels: unmatched,
+      certificates: certificates.slice(0, CERTIFICATES_MAX),
+    };
+    const pass = memory.olderWords ? inOlderWords(read) : read;
     let frames: Payload<'certificates'>[];
     try {
-      frames = splitCertificates(
-        {
-          engine_id: engineId,
-          taken_at: startedAt,
-          complete,
-          plugin,
-          keystore_scan: host.keystore.state,
-          keystore_scan_code: host.keystore.code,
-          truststore_scan: host.truststore.state,
-          truststore_scan_code: host.truststore.code,
-          ...(handshake === undefined ? {} : { handshake: handshake.state }),
-          private_key_entries: host.keystore.privateKeyEntries + host.truststore.privateKeyEntries,
-          unparsed,
-          unmatched_channels: unmatched,
-          certificates: certificates.slice(0, CERTIFICATES_MAX),
-        },
-        ++memory.pass,
-      );
+      frames = splitCertificates(pass, ++memory.pass);
     } catch {
       return log.warn('certificates.failed', { engine_id: engineId, code: 'bad_certificates' });
     }
+    // Before the first frame: the hub's refusal can come while the last one is being sent.
+    memory.newerPass = hasNewerWords(pass) ? pass : undefined;
     for (const frame of frames) {
       // The link is down, or went down: the next inventory pass tries again.
       if (!(await send(frame))) return;
@@ -185,11 +250,11 @@ export class CertificateSync {
       certificates: Math.min(certificates.length, CERTIFICATES_MAX),
       complete,
       plugin,
-      keystore_scan: host.keystore.state,
-      keystore_scan_code: host.keystore.code,
-      truststore_scan: host.truststore.state,
-      truststore_scan_code: host.truststore.code,
-      private_key_entries: host.keystore.privateKeyEntries + host.truststore.privateKeyEntries,
+      keystore_scan: pass.keystore_scan,
+      keystore_scan_code: pass.keystore_scan_code,
+      truststore_scan: pass.truststore_scan,
+      truststore_scan_code: pass.truststore_scan_code,
+      private_key_entries: pass.private_key_entries,
       unparsed,
       unmatched_channels: unmatched,
       parts: frames.length,

@@ -15,6 +15,7 @@ import { certificatePassSchema, joinCertificates } from '@fivo/protocol';
 import type { Payload } from '@fivo/protocol';
 import { CertificateSync } from '../src/certificates';
 import { readStore, sniffStore } from '../src/keystore';
+import type { ScanFiles } from '../src/keystore-scan';
 import type { HostScan } from '../src/certificates';
 import {
   defaultMirthHomes,
@@ -24,7 +25,7 @@ import {
   parseProperties,
   portOf,
   readScanSettings,
-  resolvesToThisHost,
+  placeOfEngine,
   scanKeystores,
   SETTINGS_FILE,
 } from '../src/keystore-scan';
@@ -524,7 +525,7 @@ describe('the host scan', () => {
     );
   });
 
-  it('an engine named by another name of this machine is on this host', async () => {
+  it('an engine named by another name of this machine is on this machine', async () => {
     const own = Object.values(os.networkInterfaces())
       .flat()
       .map((entry) => entry?.address)
@@ -534,43 +535,128 @@ describe('the host scan', () => {
       asked.push(host);
       return Promise.resolve(addresses.map((address) => ({ address })));
     };
+    const url = 'https://engine.example.test:8443';
     // The full name of this machine, an alias, a hosts-file entry: the name resolves here.
-    expect(
-      await resolvesToThisHost('https://engine.example.test:8443', lookup(['127.0.0.1'])),
-    ).toBe(true);
+    expect(await placeOfEngine(url, lookup(['127.0.0.1']))).toBe('this_machine');
+    expect(await placeOfEngine(url, lookup(['::ffff:127.0.0.1']))).toBe('this_machine');
     if (own !== undefined) {
-      expect(await resolvesToThisHost('https://ENGINE.example.test:8443', lookup([own]))).toBe(
-        true,
+      expect(await placeOfEngine('https://ENGINE.example.test:8443', lookup([own]))).toBe(
+        'this_machine',
       );
-      // One address here and one elsewhere: the name is not this machine's alone.
-      expect(
-        await resolvesToThisHost('https://engine.example.test', lookup([own, '192.0.2.10'])),
-      ).toBe(false);
+      // One address here and one elsewhere: not this machine's alone, and not known elsewhere.
+      expect(await placeOfEngine(url, lookup([own, '192.0.2.10']))).toBe('unknown');
     }
     expect(asked.every((host) => host === 'engine.example.test')).toBe(true);
-    expect(await resolvesToThisHost('https://engine.example.test', lookup(['192.0.2.10']))).toBe(
-      false,
-    );
-    expect(await resolvesToThisHost('https://engine.example.test', lookup([]))).toBe(false);
-    expect(
-      await resolvesToThisHost('https://engine.example.test', () => Promise.reject(new Error('x'))),
-    ).toBe(false);
-    // A name that does not answer in time is not this host.
-    expect(
-      await resolvesToThisHost(
-        'https://engine.example.test',
-        () => new Promise(() => undefined),
-        20,
-      ),
-    ).toBe(false);
-    // What isThisHost knows, and a foreign address, need no lookup.
+    // What isThisHost knows needs no lookup.
     const never = () => Promise.reject(new Error('no lookup expected'));
-    expect(await resolvesToThisHost('https://127.0.0.1:8443', never)).toBe(true);
-    expect(await resolvesToThisHost('https://192.0.2.10:8443', lookup(['127.0.0.1']))).toBe(false);
-    expect(await resolvesToThisHost('not a url', lookup(['127.0.0.1']))).toBe(false);
+    expect(await placeOfEngine('https://127.0.0.1:8443', never)).toBe('this_machine');
+    expect(await placeOfEngine('https://[::ffff:127.0.0.1]:8443', never)).toBe('this_machine');
     expect(portOf('https://engine.example.test:8444')).toBe('8444');
     expect(portOf('https://engine.example.test')).toBe('443');
     expect(portOf('not a url')).toBeUndefined();
+  });
+
+  it('another machine only when it is known: a foreign address, or a name that gives one', async () => {
+    const lookup = (addresses: string[]) => () =>
+      Promise.resolve(addresses.map((address) => ({ address })));
+    const url = 'https://engine.example.test';
+    expect(await placeOfEngine(url, lookup(['192.0.2.10']))).toBe('another_machine');
+    expect(await placeOfEngine('https://192.0.2.10:8443', lookup(['127.0.0.1']))).toBe(
+      'another_machine',
+    );
+    // Not resolved, no address, too late, no address at all: not known to be elsewhere.
+    for (const answer of [
+      () => Promise.reject(new Error('ENOTFOUND')),
+      lookup([]),
+      lookup(['0.0.0.0']),
+      () => new Promise<never>(() => undefined),
+    ]) {
+      expect(await placeOfEngine(url, answer, 20)).toBe('unknown');
+    }
+    expect(await placeOfEngine('not a url', lookup(['192.0.2.10']))).toBe('unknown');
+  });
+
+  it('a home that refuses the look is properties_unreadable, a missing file is not', () => {
+    const refusing = (code: string, which: (file: string) => boolean): ScanFiles => ({
+      size: (file) => {
+        if (which(file)) throw Object.assign(new Error(`${code}: ${file}`), { code });
+        return fs.statSync(file).size;
+      },
+      read: (file) => fs.readFileSync(file),
+    });
+    const mine = home(`${PROPERTIES}\nhttps.port = 8444`, { 'appdata/keystore.jks': keystore() });
+    const locked = home(PROPERTIES, {});
+    const missing = path.join(root, 'missing');
+    const misses: [number, number][] = [];
+    const scan = (homes: string[], files: ScanFiles, httpsPort: string | undefined = '8444') =>
+      scanKeystores({
+        enabled: true,
+        homes,
+        httpsPort,
+        files,
+        onNoProperties: (found, refused) => misses.push([found, refused]),
+      });
+    const codes = ({ keystore: k, truststore: t }: HostScan) =>
+      `${k.state} ${k.code}, ${t.state} ${t.code}`;
+    const refused = 'unavailable properties_unreadable, unavailable properties_unreadable';
+    const isLocked = (file: string) => file.startsWith(locked);
+    for (const code of ['EACCES', 'EPERM']) {
+      expect(codes(scan([missing, locked], refusing(code, isLocked)))).toEqual(refused);
+    }
+    // The file can be looked at and not opened.
+    expect(
+      codes(
+        scan([locked], {
+          size: () => 10,
+          read: () => {
+            throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+          },
+        }),
+      ),
+    ).toEqual(refused);
+    // A home of settings.json (no port) that refuses, and one that only has no file.
+    expect(codes(scan([locked], refusing('EACCES', isLocked), undefined))).toEqual(refused);
+    expect(misses.splice(0)).toEqual([
+      [0, 1],
+      [0, 1],
+      [0, 1],
+      [0, 1],
+    ]);
+    const nothing = 'unavailable no_properties, unavailable no_properties';
+    expect(codes(scan([missing], refusing('EACCES', isLocked), undefined))).toEqual(nothing);
+    // Another fault of the read is no refusal.
+    expect(codes(scan([locked], refusing('EBUSY', isLocked)))).toEqual(nothing);
+    expect(misses.splice(0)).toEqual([
+      [0, 0],
+      [0, 0],
+    ]);
+    // A readable home on the engine's port wins over a refused one, whatever the order.
+    for (const homes of [
+      [locked, mine],
+      [mine, locked],
+    ]) {
+      expect(scan(homes, refusing('EACCES', isLocked)).keystore).toMatchObject({
+        state: 'ok',
+        code: null,
+      });
+    }
+    expect(misses).toEqual([]);
+    // A readable home on another port is another engine's: the refused one may be this one's.
+    expect(codes(scan([mine, locked], refusing('EACCES', isLocked), '9443'))).toEqual(refused);
+  });
+
+  it('an engine known to be on another machine has a code of its own, for both stores', () => {
+    const scan = scanKeystores({ enabled: true, homes: [], anotherMachine: true });
+    expect(`${scan.keystore.code}, ${scan.truststore.code}`).toBe(
+      'engine_on_another_machine, engine_on_another_machine',
+    );
+    expect([scan.keystore.state, scan.truststore.state]).toEqual(['unavailable', 'unavailable']);
+    expect(scanKeystores({ enabled: true, homes: [], anotherMachine: false }).keystore.code).toBe(
+      'no_properties',
+    );
+    expect(
+      scanKeystores({ enabled: false, homes: [], anotherMachine: true }).keystore,
+    ).toMatchObject({ state: 'off', code: null });
   });
 
   it('the log line of a miss names the folders tried and why, and nothing else', () => {
@@ -579,9 +665,10 @@ describe('the host scan', () => {
       noPropertiesLog({
         homeSetting: false,
         engineKnown: true,
-        thisHost: true,
+        place: 'this_machine',
         homes,
         found: 0,
+        refused: 0,
         ...over,
       });
     expect(line({})).toEqual({
@@ -590,15 +677,20 @@ describe('the host scan', () => {
       tried_count: 2,
       tried: 'C:\\Program Files\\Mirth Connect | C:\\Mirth Connect',
       with_properties: 0,
+      refused: 0,
     });
+    // The file is there and may not be read: said as that, not as a folder without the file.
+    expect(line({ refused: 1 })).toMatchObject({ reason: 'properties_not_readable', refused: 1 });
+    expect(line({ refused: 1, homeSetting: true }).reason).toBe('properties_not_readable');
+    expect(line({ place: 'unknown', homes: [] }).reason).toBe('engine_address_not_resolved');
     expect(line({ found: 2 }).reason).toBe('no_home_on_the_engine_port');
     expect(line({ found: 1 }).reason).toBe('no_home_on_the_engine_port');
-    expect(line({ thisHost: false, homes: [] })).toMatchObject({
+    expect(line({ place: 'another_machine', homes: [] })).toMatchObject({
       reason: 'engine_not_on_this_host',
       tried_count: 0,
       tried: '',
     });
-    expect(line({ engineKnown: false, thisHost: false, homes: [] }).reason).toBe('engine_unknown');
+    expect(line({ engineKnown: false, place: 'unknown', homes: [] }).reason).toBe('engine_unknown');
     expect(line({ homeSetting: true, homes: ['D:\\Engine'] })).toMatchObject({
       reason: 'home_setting_has_no_properties',
       home_from: 'settings',

@@ -50,9 +50,10 @@ import {
   noPropertiesLog,
   portOf,
   readScanSettings,
-  resolvesToThisHost,
+  placeOfEngine,
   scanKeystores,
 } from './keystore-scan';
+import type { EnginePlace } from './keystore-scan';
 import { CodeUsesSync } from './code-uses';
 import { InventorySync } from './inventory';
 import { DeploymentFacts } from './deployments';
@@ -114,8 +115,8 @@ export interface GatewayOptions {
   /** Where HTTPS_PROXY and NO_PROXY are read from. Defaults to the process environment. */
   env?: Record<string, string | undefined>;
   queueLimits?: Partial<QueueLimits>;
-  /** Test seam of the keystore scan: whether an engine's address is this machine. */
-  resolvesToThisHost?: (baseUrl: string) => Promise<boolean>;
+  /** Test seam of the keystore scan: where an engine's address is. */
+  placeOfEngine?: (baseUrl: string) => Promise<EnginePlace>;
   /** Test seams of `gateway.update`: the platform, a fake release server, the task runner. */
   update?: Pick<UpdaterOptions, 'platform' | 'installDir' | 'source' | 'run'>;
   /** Test seams of `gateway.discover_engine`: the cap, and which ports may be reached. */
@@ -642,29 +643,34 @@ export class Gateway {
     const engine = this.#config?.engines.find((e) => e.engine_id === engineId);
     const home = settings.mirthHomes.get(engineId);
     // Nothing is looked up or listed while the scan is off.
-    const thisHost =
-      settings.keystoreScan &&
-      home === undefined &&
-      engine !== undefined &&
-      (await (this.#options.resolvesToThisHost ?? resolvesToThisHost)(engine.base_url));
+    const place: EnginePlace =
+      settings.keystoreScan && home === undefined && engine !== undefined
+        ? await (this.#options.placeOfEngine ?? placeOfEngine)(engine.base_url)
+        : 'unknown';
     const homes =
-      home !== undefined ? [home] : thisHost ? defaultMirthHomes(process.platform, env) : [];
+      home !== undefined
+        ? [home]
+        : place === 'this_machine'
+          ? defaultMirthHomes(process.platform, env)
+          : [];
     return scanKeystores({
       enabled: settings.keystoreScan,
       homes,
       javaHome: env.JAVA_HOME,
       // A home from the settings file is taken as it is; the defaults are told apart by port.
       httpsPort: home === undefined && engine !== undefined ? portOf(engine.base_url) : undefined,
-      onNoProperties: (found) => {
+      anotherMachine: place === 'another_machine',
+      onNoProperties: (found, refused) => {
         // Local log only: which folders were tried and why none was the engine's home.
         this.#options.log.warn('certificates.no_properties', {
           engine_id: engineId,
           ...noPropertiesLog({
             homeSetting: home !== undefined,
             engineKnown: engine !== undefined,
-            thisHost,
+            place,
             homes,
             found,
+            refused,
           }),
         });
       },
@@ -683,6 +689,7 @@ export class Gateway {
     // After the snapshots, so the hub knows every channel row the facts refer to.
     this.codeUses.linkUp();
     this.inventory.forget();
+    this.certificates.linkUp();
     void this.inventory.runAll();
     void this.access.runAll();
     void this.plugin.runAll();
@@ -706,8 +713,9 @@ export class Gateway {
       case 'error':
         log.warn('hub.error', { code: envelope.payload.code });
         if (envelope.payload.code === CERTIFICATES_REJECTED) {
-          // The hub did not store a certificate pass: the next sync sends it again.
-          return this.certificates.forget(envelope.payload.engine_id);
+          // The hub did not store a certificate pass: a hub that does not know a newer scan
+          // code gets it again in older words, any other pass is sent again at the next sync.
+          return this.certificates.rejected(envelope.payload.engine_id);
         }
         if (envelope.payload.code === ACCESS_REJECTED) {
           // The hub did not store an access pass: its events are read again.
